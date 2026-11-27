@@ -4,7 +4,7 @@ Authoritative source for architecture and licensing mechanics.
 
 ## Current architecture (Milestone 3, 2026-11-27)
 
-- **Desktop shell and backend:** Tauri 2 + Rust in `src/desktop/` (`sshbay_lib`, v0.1.0, identifier `com.sshbay.desktop`, productName `SSHBay`). One IPC command `invoke_cmd` goes to `dispatch_command` in `commands.rs`, which delegates to `commands_extra.rs` and falls back to `extensions.rs`. The same dispatcher also serves the optional loopback web access (`web_server.rs`). `extensions.rs` + `run_with_context` in `lib.rs` define the MIT `SshbayExtension` trait / `ExtensionRegistry` seam (command dispatch, retention override, metric sample hook).
+- **Desktop shell and backend:** Tauri 2 + Rust in `src/desktop/` (`sshbay_lib`, v0.1.0, identifier `com.sshbay.desktop`, productName `SSHBay`). One IPC command `invoke_cmd` goes to `dispatch_command` in `commands.rs`, which delegates to `commands_extra.rs` and falls back to `extensions.rs`. The same dispatcher also serves the optional loopback web access (`web_server.rs`). `extensions.rs` + `run_with_context` in `lib.rs` define the Apache-2.0 `SshbayExtension` trait / `ExtensionRegistry` seam (command dispatch, retention override, metric sample hook).
 - **Storage:** SQLite (`rusqlite`, bundled) in `%LOCALAPPDATA%\SSHBay\control.sqlite3`, user-only DACL (`acl.rs`, with automatic one-time migration from legacy `Hostward` and `VpsControl` directories). Schema is explicitly versioned via `PRAGMA user_version` (`CURRENT_SCHEMA_VERSION = 2`) in `storage_schema.rs` and fails closed on newer unsupported versions.
 - **UI:** plain TypeScript + Vite + xterm.js in `src/ui/` (`sshbay-ui`). Views are functions; navigation is a fixed `ViewId` union and `SERVER_NAV` list in `chrome.ts`, routed by `view-router.ts`. A typed TS UI extension seam (`AR-02`) is scheduled for Milestone 4 alongside the private Pro build.
 - **Server side:** Python helper in `src/remote/actions/`, installed as `/usr/local/libexec/sshbay-action`, protocol version 1, verbs `capabilities`, `inspect`, `accept`, `status`.
@@ -15,11 +15,11 @@ Authoritative source for architecture and licensing mechanics.
 | Option | Pros | Cons |
 | --- | --- | --- |
 | A. One repo, Pro behind feature flags | Simplest to build | Proprietary source sits in the public repo, or flags can be flipped; high leak risk. Violates the "no accidental publication" requirement. |
-| **B. Public MIT core repo + private Pro repo that depends on a pinned core version (Approved)** | Hard physical separation; Pro code and license server config can never reach GitHub by accident; core stays contributor-friendly | Needs small extension seams in core; two release pipelines; Pro must track core versions |
+| **B. Public Apache-2.0 core repo + private Pro repo that depends on a pinned core version (Approved)** | Hard physical separation; Pro code and license server config can never reach GitHub by accident; core stays contributor-friendly | Needs small extension seams in core; two release pipelines; Pro must track core versions |
 | C. Runtime plugin DLLs | Single installer for both | Rust has no stable ABI, Windows code-signing and loading risk, large security surface, premature for v0.1 |
 
 Decision: Option B approved.
-- **Public MIT repo (`SSHBay/sshbay`):** holds only MIT-licensed core, extension boundary (`SshbayExtension`), docs, and automated tests.
+- **Public Apache-2.0 repo (`SSHBay/sshbay`):** holds only Apache-2.0 core, extension boundary (`SshbayExtension`), docs, and automated tests.
 - **Private Pro repo (`SSHBay/sshbay-pro`):** holds proprietary Pro crates/UI, `COMMERCIAL_STRATEGY.md`, licensing keys/revocation list, and commercial website source.
 - **Private personal operations archive (kept strictly outside the public repository):** holds personal server operational notes and maintenance scripts, physically separated from public git history.
 
@@ -38,7 +38,7 @@ Decision: Option B approved.
 
 ## ADR-004: Commercial licensing and offline verification (Approved; Implementation Deferred to Milestone 4)
 
-Do not implement licensing code in the public MIT repo. When implementing Pro in the private Pro repository (`SSHBay/sshbay-pro`, Milestone 4):
+Do not implement licensing code in the public Apache-2.0 repo. When implementing Pro in the private Pro repository (`SSHBay/sshbay-pro`, Milestone 4):
 
 - **Pricing & license type:** **Perpetual Fallback License + 1 Year of Pro Updates & Support** (Personal + Business/Agency seats). Buyers keep the last Pro version released before their update window expires forever.
 - **Offline activation & refund model (Option B):** 100% offline **Ed25519 signed license key** (`SBPRO1.<payload>.<signature>`) issued immediately upon purchase (zero mandatory phone-home or telemetry), paired with:

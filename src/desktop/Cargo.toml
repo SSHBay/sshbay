@@ -2,6 +2,7 @@
 name = "sshbay"
 version = "0.1.0"
 description = "SSHBay — calm native desktop workspace for managing Linux servers over OpenSSH"
+license = "Apache-2.0"
 edition = "2021"
 
 [lib]

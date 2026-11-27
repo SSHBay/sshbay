@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 pub const EDITION_ID: &str = "open-source";
 pub const EDITION_NAME: &str = "SSHBay Open Source";
-pub const LICENSE_NAME: &str = "MIT";
+pub const LICENSE_NAME: &str = "Apache-2.0";
 pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// Single central configuration point for the official SSHBay Pro URL.
@@ -113,7 +113,7 @@ mod tests {
         let info = edition_info();
         assert_eq!(info.edition, "open-source");
         assert_eq!(info.edition_name, "SSHBay Open Source");
-        assert_eq!(info.license, "MIT");
+        assert_eq!(info.license, "Apache-2.0");
         assert_eq!(info.pro_url, PRO_WEBSITE_URL);
         assert!(info.pro_url.starts_with("https://"));
         assert!(!info.is_placeholder_url);

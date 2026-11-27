@@ -31,7 +31,7 @@ Authoritative pre-public-release and per-release gate checklist. **Do not push a
 
 - [x] **Security invariants verified (`SECURITY.md`):** No credential capture, strict pinned `known_hosts`, `127.0.0.1`-only web access, root-owned allowlisted helper, outbound SSRF protections, Windows lock/suspend teardown.
 - [x] **Zero-warning Clippy CI gate enabled:** `cargo clippy --manifest-path src/desktop/Cargo.toml --all-targets -- -D warnings` enforced in `.github/workflows/ci.yml`.
-- [x] **Offline MIT & third-party license audit passes (`./scripts/Check-ReleaseGates.ps1 -Release`):** Zero GPL/AGPL/LGPL/SSPL/BUSL or unspecified licenses across Windows-target Rust crates and `package-lock.json` (`MPL-2.0` Rust transitive crates and dev-only npm tools compatible with MIT & Pro attribution).
+- [x] **Offline Apache-2.0 & third-party license audit passes (`./scripts/Check-ReleaseGates.ps1 -Release`):** Zero GPL/AGPL/LGPL/SSPL/BUSL or unspecified licenses across Windows-target Rust crates and `package-lock.json` (`MPL-2.0` Rust transitive crates and dev-only npm tools compatible with Apache-2.0 & Pro attribution).
 - [ ] **Release-tag vulnerability audit:** Run online `cargo audit` and `npm audit` before public tagging.
 
 ## 5. Automated Test & CI Quality Gates

@@ -23,5 +23,5 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ## [0.1.0-baseline] - 2026-11-27
 
 ### Added
-- Complete **SSHBay Open Source** workspace (MIT License) for managing Ubuntu Linux servers over Windows native OpenSSH (`Tauri 2 + Rust + SQLite + plain TypeScript + xterm.js + Python`).
+- Complete **SSHBay Open Source** workspace (Apache-2.0 License) for managing Ubuntu Linux servers over Windows native OpenSSH (`Tauri 2 + Rust + SQLite + plain TypeScript + xterm.js + Python`).
 - Fleet overview, 1h/24h/7d SQLite historical charts, systemd/Docker/PM2 workload viewer with bounded logs, APT package inventory, two-step dry-run/approve guided actions via root-owned allowlisted remote helper (`/usr/local/libexec/sshbay-action`), native ConPTY terminal with snippets, managed local SSH tunnels + presets, read-only remote file browser, HTTP health checks, backup attestations, `Ctrl+K` command palette, dark/light themes (WCAG 2.2 AA), loopback-only Web Access, and `SSHBay Pro` overview view (`https://sshbay.com/pro`).

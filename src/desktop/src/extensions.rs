@@ -1,5 +1,5 @@
-//! Public MIT extension boundary so commercial plugins (e.g. SSHBay Pro) can compose
-//! cleanly on top of `sshbay_lib` without the MIT core depending on proprietary code.
+//! Public Apache-2.0 extension boundary so commercial plugins (e.g. SSHBay Pro) can compose
+//! cleanly on top of `sshbay_lib` without the Open Source core depending on proprietary code.
 
 use crate::error::AppResult;
 use crate::snippets::WorkspacePrefs;

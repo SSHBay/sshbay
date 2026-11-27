@@ -1,6 +1,6 @@
 # Contributing to SSHBay
 
-Thanks for helping build **SSHBay**. The Open Source core is MIT-licensed; contributions are accepted under the same license.
+Thanks for helping build **SSHBay**. The Open Source core is licensed under **Apache-2.0**; contributions are accepted under the same license.
 
 ---
 
@@ -18,7 +18,7 @@ Thanks for helping build **SSHBay**. The Open Source core is MIT-licensed; contr
 
 ## Edition boundaries & product ethics
 
-- **SSHBay Open Source (MIT)** is complete on its own. Never gate, throttle, or degrade Open Source capabilities, and keep essential security fixes unified across editions.
+- **SSHBay Open Source (Apache-2.0)** is complete on its own. Never gate, throttle, or degrade Open Source capabilities, and keep essential security fixes unified across editions.
 - Commercial Pro extensions (`SSHBay Pro`, planned in a separate repository atop `sshbay_lib::extensions::SshbayExtension`) must not leak proprietary licensing code, keys, or unreleased Pro promises into this public repository.
 - Unbuilt Pro capabilities shown in comparisons (`src/ui/src/pro-catalog.ts`, `docs/EDITION_COMPARISON.md`) must stay marked **Planned**.
 - Official Pro link policy: `PRO_WEBSITE_URL` is centralized in `src/desktop/src/edition.rs` (`https://sshbay.com/pro`, ADR-003). External browser opens use the narrow allowlisted `open_external_link` command (`https://` only), while `open_url_in_browser` stays restricted to `http://127.0.0.1:`.

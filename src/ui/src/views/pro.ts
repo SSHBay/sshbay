@@ -32,7 +32,7 @@ export function renderProView(edition: EditionInfo, cb: ProCallbacks): HTMLEleme
     el(
       "p",
       null,
-      "SSHBay Open Source (MIT) is a complete standalone workspace for managing Linux servers over native OpenSSH. SSHBay Pro is designed for operators, freelancers, and teams managing larger fleets who want cross-server automation, proactive alerting, posture audits, and client reporting.",
+      "SSHBay Open Source (Apache-2.0) is a complete standalone workspace for managing Linux servers over native OpenSSH. SSHBay Pro is designed for operators, freelancers, and teams managing larger fleets who want cross-server automation, proactive alerting, posture audits, and client reporting.",
     ),
     el(
       "p",
@@ -122,7 +122,7 @@ export function renderProView(edition: EditionInfo, cb: ProCallbacks): HTMLEleme
             "tr",
             null,
             el("th", null, "Capability"),
-            el("th", null, "SSHBay Open Source (MIT)"),
+            el("th", null, "SSHBay Open Source (Apache-2.0)"),
             el("th", null, "SSHBay Pro"),
             el("th", null, "Pro status"),
           ),
@@ -152,7 +152,7 @@ export function renderProView(edition: EditionInfo, cb: ProCallbacks): HTMLEleme
     el(
       "ul",
       { style: "margin:0 0 0 18px;padding:0;display:flex;flex-direction:column;gap:6px;color:var(--ink-secondary);" },
-      el("li", null, "Existing Open Source capabilities remain free and unrestricted under the MIT license."),
+      el("li", null, "Existing Open Source capabilities remain free and unrestricted under the Apache-2.0 license."),
       el("li", null, "Essential security fixes always ship to both Open Source and Pro editions."),
       el("li", null, "Upgrading to Pro in the future preserves all existing servers, tags, snippets, presets, and SQLite history."),
     ),

@@ -17,7 +17,7 @@ Status values: `Implemented (OS)`, `Planned (OS)`, `Planned (Pro)`.
 
 ### Server management and fleet
 
-| Capability | Open Source (MIT) | SSHBay Pro | Status |
+| Capability | Open Source (Apache-2.0) | SSHBay Pro | Status |
 | --- | --- | --- | --- |
 | Server registry from `~/.ssh/config` aliases, search, environment tags | Yes (up to 128 servers) | Same | Implemented (OS) |
 | Pinned host-key trust, per-server View / Guided actions / Shell permissions | Yes | Same | Implemented (OS) |
@@ -26,7 +26,7 @@ Status values: `Implemented (OS)`, `Planned (OS)`, `Planned (Pro)`.
 
 ### Monitoring and history
 
-| Capability | Open Source (MIT) | SSHBay Pro | Status |
+| Capability | Open Source (Apache-2.0) | SSHBay Pro | Status |
 | --- | --- | --- | --- |
 | Live CPU, memory, disk, uptime while the app is open | Yes | Same | Implemented (OS) |
 | 1h / 24h / 7d history from local SQLite rollups (7-day retention) | Yes | Same | Implemented (OS) |
@@ -35,14 +35,14 @@ Status values: `Implemented (OS)`, `Planned (OS)`, `Planned (Pro)`.
 
 ### Health checks and alerting
 
-| Capability | Open Source (MIT) | SSHBay Pro | Status |
+| Capability | Open Source (Apache-2.0) | SSHBay Pro | Status |
 | --- | --- | --- | --- |
 | Public HTTPS health checks run on demand (private/loopback targets blocked) | Yes | Same | Implemented (OS) |
 | Scheduled background checks and external alerts (toast, webhook, email) | No | Yes | Planned (Pro) |
 
 ### Guided operations and automation
 
-| Capability | Open Source (MIT) | SSHBay Pro | Status |
+| Capability | Open Source (Apache-2.0) | SSHBay Pro | Status |
 | --- | --- | --- | --- |
 | Systemd and Docker workload inventory, bounded 60-line logs | Yes | Same | Implemented (OS) |
 | APT update view (security / Ubuntu / third-party / held) | Yes | Same | Implemented (OS) |
@@ -51,7 +51,7 @@ Status values: `Implemented (OS)`, `Planned (OS)`, `Planned (Pro)`.
 
 ### Security and compliance
 
-| Capability | Open Source (MIT) | SSHBay Pro | Status |
+| Capability | Open Source (Apache-2.0) | SSHBay Pro | Status |
 | --- | --- | --- | --- |
 | On-demand diagnostics: listening ports, firewall, sessions, top processes, container stats | Yes | Same | Implemented (OS) |
 | Windows lock/suspend closes sessions, terminals and tunnels | Yes | Same | Implemented (OS) |
@@ -59,7 +59,7 @@ Status values: `Implemented (OS)`, `Planned (OS)`, `Planned (Pro)`.
 
 ### Terminal, files and tunnels
 
-| Capability | Open Source (MIT) | SSHBay Pro | Status |
+| Capability | Open Source (Apache-2.0) | SSHBay Pro | Status |
 | --- | --- | --- | --- |
 | Native ConPTY + OpenSSH terminal, saved command snippets | Yes | Same | Implemented (OS) |
 | SSH tunnel manager (`-N -L`, up to 32 presets per server) | Yes | Same | Implemented (OS) |
@@ -68,7 +68,7 @@ Status values: `Implemented (OS)`, `Planned (OS)`, `Planned (Pro)`.
 
 ### Reporting and exports
 
-| Capability | Open Source (MIT) | SSHBay Pro | Status |
+| Capability | Open Source (Apache-2.0) | SSHBay Pro | Status |
 | --- | --- | --- | --- |
 | Operation activity log (90-day local history) | Yes | Same | Implemented (OS) |
 | Manual backup and restore-drill attestations (up to 8 per server) | Yes | Same | Implemented (OS) |
@@ -76,22 +76,23 @@ Status values: `Implemented (OS)`, `Planned (OS)`, `Planned (Pro)`.
 
 ### Workspace and team
 
-| Capability | Open Source (MIT) | SSHBay Pro | Status |
+| Capability | Open Source (Apache-2.0) | SSHBay Pro | Status |
 | --- | --- | --- | --- |
 | Command palette (`Ctrl+K`), dark / light / system themes | Yes | Same | Implemented (OS) |
 | Loopback-only "Serve in browser" with a 256-bit ephemeral token | Yes | Same | Implemented (OS) |
-| Encrypted multi-device settings sync, shared policy templates | No | Yes | Planned (Pro) |
+| Encrypted multi-device settings sync (E2EE), shared zero-secret baseline/policy packs | No | Yes | Planned (Pro) |
+| Self-hosted 24/7 headless monitor & team RBAC server + external HTTPS probes | No | Yes | Planned (Pro) |
 | Headless CLI and local automation API | Undecided | Undecided | Planned (needs owner decision) |
 
 ### AI assistance
 
-| Capability | Open Source (MIT) | SSHBay Pro | Status |
+| Capability | Open Source (Apache-2.0) | SSHBay Pro | Status |
 | --- | --- | --- | --- |
 | Opt-in assistant with bring-your-own model and redaction preview | No | Yes | Planned (Pro, low priority) |
 
 ### Licensing and support
 
-| Capability | Open Source (MIT) | SSHBay Pro | Status |
+| Capability | Open Source (Apache-2.0) | SSHBay Pro | Status |
 | --- | --- | --- | --- |
-| License | MIT | Commercial (Perpetual fallback + 1-year updates, offline Ed25519 key) | Planned (Pro, ADR-004) |
+| License | Apache-2.0 | Commercial (Perpetual fallback + 1-year updates, offline Ed25519 key) | Planned (Pro, ADR-004) |
 | Support | Community (GitHub issues) | Priority support | Planned (Pro) |

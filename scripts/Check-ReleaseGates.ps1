@@ -99,7 +99,7 @@ if ($privateLeftovers) {
     Pass "Public tree contains no docs/private or personal operational files."
 }
 
-# 5. Offline MIT & third-party license audit (Rust Windows target + npm lockfile)
+# 5. Offline Apache-2.0 & third-party license audit (Rust Windows target + npm lockfile)
 $pythonCmd = Get-Command python -ErrorAction SilentlyContinue
 $cargoCmd = Get-Command cargo -ErrorAction SilentlyContinue
 if (-not $pythonCmd -or -not $cargoCmd) {
@@ -137,8 +137,15 @@ if bad_rust or bad_npm or mpl_npm_prod:
     print("BLOCKED:", bad_rust, bad_npm, mpl_npm_prod)
     sys.exit(2)
 '@
-        $auditOut = $cargoMetaJson | & $pythonCmd.Source -c $auditScript $lockFile
-        if ($LASTEXITCODE -ne 0) {
+        $tempAuditPy = [System.IO.Path]::ChangeExtension([System.IO.Path]::GetTempFileName(), ".py")
+        try {
+            [System.IO.File]::WriteAllText($tempAuditPy, $auditScript)
+            $auditOut = $cargoMetaJson | & $pythonCmd.Source $tempAuditPy $lockFile
+            $auditExit = $LASTEXITCODE
+        } finally {
+            Remove-Item -Path $tempAuditPy -Force -ErrorAction SilentlyContinue
+        }
+        if ($auditExit -ne 0) {
             Fail "License audit flagged incompatible or unspecified dependencies: $auditOut"
         } else {
             Pass "License audit clean ($auditOut)"

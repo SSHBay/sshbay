@@ -14,7 +14,7 @@ Status legend used in all strategy docs: **Proposed** = written by the agent, no
 
 ## 1. Two editions
 
-- **SSHBay Open Source** (MIT, public GitHub): a complete, professional product. It is not a trial and not crippleware. Essential security fixes always ship to both editions.
+- **SSHBay Open Source** (Apache-2.0, public GitHub): a complete, professional product. It is not a trial and not crippleware. Essential security fixes always ship to both editions.
 - **SSHBay Pro** (commercial): substantial extra value that saves recurring time: automation, fleet efficiency, deeper analysis, reporting and professional workflows. People buy it because it is worth it, not because Open Source was made worse.
 
 Rules that bind both editions:

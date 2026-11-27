@@ -308,7 +308,7 @@ function mockState(options = {}) {
         return {
           edition: "open-source",
           editionName: "SSHBay Open Source",
-          license: "MIT",
+          license: "Apache-2.0",
           version: "0.1.0",
           proUrl: "https://sshbay.com/pro",
           isPlaceholderUrl: false,
@@ -377,7 +377,7 @@ test("plain TypeScript desktop UI covers fleet, Wave 1 features (tunnels, files,
   await expect(page.getByText(/Alert thresholds saved.*CPU 75%/)).toBeVisible();
   await expect(page.getByText("Edition & licensing")).toBeVisible();
   await expect(page.getByText("SSHBay Open Source")).toBeVisible();
-  await expect(page.getByText("MIT Open Source")).toBeVisible();
+  await expect(page.getByText("Apache-2.0 Open Source")).toBeVisible();
   await expect(page.getByText("External alert webhooks")).toHaveCount(0);
   await expect(page.getByText("Signed audit export")).toHaveCount(0);
   const autoUpd = page.getByRole("switch", { name: "Check for updates automatically on startup" });
@@ -561,7 +561,7 @@ test("empty fleet shows clean onboarding without seeded server and passes axe", 
       if (cmd === "get_alert_thresholds") return route.fulfill({ json: { cpuPercent: 90, memoryPercent: 90, diskPercent: 85 } });
       if (cmd === "get_web_access") return route.fulfill({ json: { enabled: false, running: false, configuredPort: 47323, activePort: null, bindAddress: "127.0.0.1", url: null, token: null, connectedClients: 0, lastError: null } });
       if (cmd === "get_retention") return route.fulfill({ json: { rawMetricHours: 24, minuteAggregateDays: 7, operationDays: 90, cleanupIntervalMinutes: 5, state: "ready", lastCleanupAt: null, rawSamples: 0, minuteBuckets: 0, walReclaimed: true, permanentReplayMarkers: true } });
-      if (cmd === "get_edition_info") return route.fulfill({ json: { edition: "open-source", editionName: "SSHBay Open Source", license: "MIT", version: "0.1.0", proUrl: "https://sshbay.com/pro", isPlaceholderUrl: false } });
+      if (cmd === "get_edition_info") return route.fulfill({ json: { edition: "open-source", editionName: "SSHBay Open Source", license: "Apache-2.0", version: "0.1.0", proUrl: "https://sshbay.com/pro", isPlaceholderUrl: false } });
       if (cmd === "get_extensions") return route.fulfill({ json: [] });
       if (cmd === "get_ui_prefs") return route.fulfill({ json: { timezone: "local" } });
       if (cmd === "get_update_settings") return route.fulfill({ json: { autoCheckUpdates: false, currentVersion: "0.1.0", lastCheckedAt: null, endpoint: "https://github.com/SSHBay/sshbay/releases/latest/download/latest.json" } });

@@ -20,7 +20,7 @@ export interface ComparisonRow {
 export const FALLBACK_EDITION_INFO: EditionInfo = {
   edition: "open-source",
   editionName: "SSHBay Open Source",
-  license: "MIT",
+  license: "Apache-2.0",
   version: "0.1.0",
   proUrl: "https://sshbay.com/pro",
   isPlaceholderUrl: false,
@@ -57,9 +57,23 @@ export const PRO_HIGHLIGHTS: ProHighlight[] = [
   },
   {
     id: "workspaces-sync",
-    title: "Client workspaces & encrypted BYO-storage sync",
-    summary: "Organize servers into isolated client or project workspaces with zero-knowledge end-to-end encrypted sync via your own storage folder.",
-    practicalValue: "Keeps workstation and laptop configurations synchronized without trusting a cloud SSH credential vault.",
+    title: "Client workspaces, E2EE sync & external uptime probes",
+    summary: "Organize client workspaces with Argon2id + XChaCha20-Poly1305 encrypted BYO-storage sync and external HTTPS uptime probes while SSH keys remain strictly local.",
+    practicalValue: "Keeps devices and endpoints synchronized without ever trusting a cloud vault with SSH keys.",
+    status: "planned",
+  },
+  {
+    id: "headless-team-server",
+    title: "Self-hosted 24/7 headless monitor & team server",
+    summary: "Run an optional headless monitor daemon on your own infrastructure for continuous health/TLS checks, RBAC team workspaces, and external alerts when laptops are closed.",
+    practicalValue: "Delivers 24/7 monitoring continuity inside your own network boundary on a flat self-hosted model.",
+    status: "planned",
+  },
+  {
+    id: "baseline-packs",
+    title: "Zero-secret shareable baseline & policy packs",
+    summary: "Package verified alert thresholds, snippets, tunnel templates, and allowlisted policy checklists into SHA-256 signed secret-free bundles for repeatable server onboarding.",
+    practicalValue: "Onboards new client hosts and teammates with consistent hardening standards in seconds.",
     status: "planned",
   },
 ];
@@ -103,8 +117,14 @@ export const EDITION_COMPARISON: ComparisonRow[] = [
   },
   {
     area: "Reporting & recovery records",
-    openSource: "90-day local operation log & operator-declared backup/restore attestations",
-    pro: "Exportable PDF/Markdown/CSV maintenance reports & verified snapshot freshness checks",
+    openSource: "90-day local operation log, operator notes, secret-free JSON backup & backup attestations",
+    pro: "Exportable PDF/Markdown/CSV maintenance reports, verified snapshots & shareable zero-secret baseline packs",
+    proStatus: "planned",
+  },
+  {
+    area: "24/7 team monitoring & probes",
+    openSource: "On-demand checks while desktop app is open & loopback-only Web Access",
+    pro: "Self-hosted 24/7 headless monitor & team RBAC server plus external HTTPS probes",
     proStatus: "planned",
   },
 ];

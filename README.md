@@ -19,7 +19,7 @@
   <img src="https://img.shields.io/badge/OpenSSH-native-0f172a" alt="Native OpenSSH" />
   <a href="#build-and-test-windows"><img src="https://img.shields.io/badge/WCAG-2.2%20AA-22c55e" alt="WCAG 2.2 AA" /></a>
   <a href="https://github.com/SSHBay/sshbay/actions/workflows/ci.yml"><img src="https://github.com/SSHBay/sshbay/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-2563eb" alt="MIT License" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache_2.0-2563eb" alt="Apache-2.0 License" /></a>
   <a href="CONTRIBUTING.md"><img src="https://img.shields.io/badge/PRs-welcome-38d591" alt="PRs welcome" /></a>
 </p>
 
@@ -124,4 +124,4 @@ node scripts/Capture-DocsScreenshots.mjs    # Refresh docs/assets/*.png
 
 ## Editions & License
 
-The complete Open Source workspace is released under the [MIT License](LICENSE). A commercial **[SSHBay Pro](https://sshbay.com/pro)** edition is planned (`Milestone 4+` in a separate repository) to add fleet bulk operations, proactive monitoring/alerts, posture audits, long-term retention, and client reporting on top of `sshbay_lib::extensions::SshbayExtension` without limiting or degrading any Open Source feature.
+The complete Open Source workspace is released under the [Apache License, Version 2.0](LICENSE) (with attribution and Section 6 trademark terms in [NOTICE](NOTICE)). A commercial **[SSHBay Pro](https://sshbay.com/pro)** edition is planned (`Milestone 4+` in a separate repository) to add fleet bulk operations, proactive monitoring/alerts, posture audits, long-term retention, client reporting, optional self-hosted 24/7 team monitoring, zero-knowledge E2EE sync, and shareable baseline packs on top of `sshbay_lib::extensions::SshbayExtension` without limiting or degrading any Open Source feature.
