@@ -1,0 +1,133 @@
+# SSHBay Feature Roadmap
+
+Authoritative source for prioritized work items, editions, dependencies, and current status. Strategy rules live in [PRODUCT_STRATEGY.md](PRODUCT_STRATEGY.md), edition boundaries in [EDITION_COMPARISON.md](EDITION_COMPARISON.md), and architectural trade-offs in [ARCHITECTURE_DECISIONS.md](ARCHITECTURE_DECISIONS.md).
+
+> **Collaborative Roadmap Notice:** This is a living document reviewed, refined, and reprioritized together between the owner and coding agents step by step. Every item below is **Proposed** unless explicitly marked **Approved**, **In Progress**, or **Implemented**. Do not begin implementing commercial licensing or Pro features outside explicit milestone approvals.
+
+## Status & Field Legend
+
+- **Priority:** `P0` (Critical / Next), `P1` (High), `P2` (Medium), `P3` (Low / Exploratory)
+- **Edition:** `Open Source` (MIT), `Pro` (Commercial), `Shared` (Core infrastructure benefiting both)
+- **Effort:** `S` (≤ 1–2 days), `M` (3–5 days), `L` (1–2 weeks), `XL` (2+ weeks)
+- **Status:** `Proposed`, `Approved`, `In Progress`, `Implemented`, `Deferred`
+
+---
+
+## 1. Open Source Features
+
+| ID | Item | Priority | Edition | Expected User Benefit | Effort | Dependencies | Status |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| OS-01 | Dedicated in-app "SSHBay Pro" view, sidebar entry, palette command, and Settings card | P0 | Open Source | Transparently explains Pro benefits & edition comparison from a typed status catalog without nagging | S | SH-01, AR-01 | Implemented |
+| OS-02 | Clean first-run onboarding when zero servers are registered (replacing hardcoded default seed) | P0 | Open Source | New public users start with a clear empty state and guided `~/.ssh/config` import instead of an unfamiliar alias | S | — | Implemented |
+| OS-03 | Remote helper installation wizard UX & non-Ubuntu distribution clear capability notices | P1 | Open Source | Smooths guided-actions setup on fresh Ubuntu hosts and clearly states OS/distros supported | M | — | Proposed |
+| OS-04 | Expanded SSH tunnel presets import/export & quick port-conflict preflight | P2 | Open Source | Prevents silent `-N -L` bind failures and lets solo users back up tunnel configurations locally | S | — | Proposed |
+| OS-05 | Optional local-probe endpoint support (via explicit helper allowlist) alongside public HTTPS checks | P2 | Open Source | Lets solo operators verify loopback-bound services before/after restarts without exposing ports publicly | M | AR-04 | Proposed |
+
+## 2. Pro-Exclusive Features
+
+*(Commercial & architectural foundations approved in ADR-001 & ADR-004; Pro modules will live in the private `C:\Projects\sshbay-pro` repository starting Milestone 4.)*
+
+| ID | Item | Priority | Edition | Expected User Benefit | Effort | Dependencies | Status |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| PRO-01 | Fleet Bulk Guided Operations & Staged Rollouts (canary host first, tag-group batching, aggregate dry-run manifest) | P1 | Pro | Eliminates repetitive per-server clicks when patching or restarting services across 5–50+ servers | L | AR-02, AR-04 | Approved (M4) |
+| PRO-02 | Proactive Background Monitoring, Scheduled Health/TLS Probes & External Alerting (Windows Toasts, Webhooks, Slack/Discord/Ntfy/SMTP) | P1 | Pro | Surfaces downtime, expiring TLS certs, and threshold breaches proactively while SSHBay is minimized/open | L | AR-02, SH-02 | Approved (M4) |
+| PRO-03 | Agentless Security Posture Audits, Port/Service Drift Detection & CVE Correlation | P1 | Pro | Flags newly exposed listeners, SSH hardening regressions, failed logins, and unpatched vendor CVEs across the fleet | L | AR-02 | Proposed (M5) |
+| PRO-04 | Long-Term Metric Retention (90d–1y), Capacity Forecasting & Client/Audit Exports (PDF / Markdown / CSV / JSON) | P1 | Pro | Turns local SQLite history and verified change logs into client-ready maintenance reports and disk-exhaustion forecasts | M | AR-02, AR-03 | Approved (M4) |
+| PRO-05 | Scheduled Maintenance Windows & Unattended Allowlisted Automation | P2 | Pro | Runs approved, version-pinned maintenance profiles safely within defined time windows with automatic pause on drift | XL | PRO-01, PRO-02, AR-04 | Proposed (M5) |
+| PRO-06 | Fleet-Wide Read-Only Diagnostic Runner & Multi-Host Config/Package Diffing | P2 | Pro | Compares packages, ports, sysctl, and unit states across staging vs. production or whole client fleets in one view | M | AR-02 | Proposed (M5) |
+| PRO-07 | Verified Backup & Snapshot Freshness Integrations (Restic/Borg/S3/Cloud Provider APIs) | P2 | Pro | Upgrades manual backup attestations with read-only metadata verification of real snapshot ages and sizes | L | AR-02 | Proposed |
+| PRO-08 | Validated Remote Config Editing with Diff Preview, Syntax Check (`nginx -t`, `sshd -t`, etc.) & Auto-Backup | P2 | Pro | Replaces error-prone manual terminal edits with previewed, syntax-validated, rollback-safe file edits | L | AR-04 | Proposed |
+| PRO-09 | Encrypted Multi-Device Workspace Sync (BYO Storage, E2EE) & Client/Project Workspaces | P2 | Pro | Separates client server groups cleanly and syncs non-secret workspace metadata securely across Windows machines | L | AR-02, AR-03 | Proposed |
+| PRO-10 | Advanced Container / Docker Compose Stack & Systemd Timer Operations | P3 | Pro | Extends guided visibility and safe lifecycle handoffs for Compose stacks and recurring systemd timers | L | AR-04 | Proposed |
+| PRO-11 | Headless CLI Companion (`sshbay-cli`) & Team Policy Templates | P3 | Pro | Enables scriptable local automation and standardized permission/threshold profiles across teams | L | AR-02 | Proposed |
+| PRO-12 | Privacy-First AI Operations Assistant (Opt-In, Local LLM / BYOK, Explicit Redaction Preview) | P3 | Pro | Explains journald errors, package risks, and audit findings locally after explicit user-approved redaction | M | PRO-03, PRO-06 | Proposed |
+
+## 3. Shared Technical Improvements
+
+| ID | Item | Priority | Edition | Expected User Benefit | Effort | Dependencies | Status |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| SH-01 | Central Edition Config module (`edition.rs` / `get_edition_info`) & typed feature-availability registry | P0 | Shared | Single source of truth for edition (`open-source` / `pro`), URLs, and truthful `Available` vs. `Planned` flags | S | — | Implemented |
+| SH-02 | Split large orchestrator files (`src/ui/src/main.ts`, `src/desktop/src/commands.rs`) | P0 | Shared | Prevents CI `<500` line gate breakage before adding any new views, IPC commands, or Pro extension seams | S | — | Implemented |
+| SH-03 | Explicit SQLite schema versioning (`PRAGMA user_version` / migration runner) in `storage_schema.rs` | P1 | Shared | Guarantees safe, tested schema evolution and additive `pro_*` tables without corrupting user data | M | — | Implemented |
+| SH-04 | Configurable UI timezone / date display preference (currently browser locale `en-GB` in `dom.ts`) | P2 | Shared | Lets global operators align timestamps cleanly with server UTC or local workstation time | S | — | Proposed |
+
+## 4. Security and Privacy Improvements
+
+| ID | Item | Priority | Edition | Expected User Benefit | Effort | Dependencies | Status |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| SEC-01 | Narrow allowlisted `open_external_link` command (enum key only, strict `https://`, keeping `open_url_in_browser` loopback-only) | P0 | Shared | Safely opens `https://sshbay.com/pro` without weakening loopback isolation or allowing arbitrary URL injection | S | SH-01 | Implemented |
+| SEC-02 | Pre-release secrets, personal-identifier, and private-operations separation across source, tests, and docs | P0 | Shared | Ensures zero personal aliases, keys, private ops notes, or commercial docs sit in the public MIT repo | S | — | Implemented |
+| SEC-03 | Automated dependency vulnerability & MIT license compliance audit (`Check-ReleaseGates.ps1` offline Rust + npm audit) | P1 | Shared | Verifies every transitive dependency is compatible with MIT & commercial Pro and blocks `.example` placeholder URLs | S | — | Implemented |
+| SEC-04 | Clean remote helper path & naming alignment (`sshbay-action`, `/usr/local/lib/sshbay-actions`, protocol v1) | P1 | Shared | Ships clean public branding for Ubuntu production helpers and installers ahead of `v0.1.0` | M | — | Implemented |
+
+## 5. User Experience Improvements
+
+| ID | Item | Priority | Edition | Expected User Benefit | Effort | Dependencies | Status |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| UX-01 | Calm "SSHBay Pro" showcase view matching existing dark-first / light CSS tokens and WCAG 2.2 AA standards | P0 | Open Source | Delivers an informative, respectful product comparison with keyboard navigation and zero visual clutter | S | SH-01, SEC-01 | Implemented |
+| UX-02 | Settings "Edition & licensing" card replacing the static `MIT Open Source` status pill in `settings.ts` | P0 | Shared | Provides a clean, predictable place to inspect current edition, open the Pro overview, and (later) manage licenses | S | SH-01 | Implemented |
+| UX-03 | Fleet empty-state first-run walkthrough for importing `~/.ssh/config` hosts and pinning host keys | P1 | Open Source | Reduces friction for first-time GitHub downloaders setting up OpenSSH on Windows | S | OS-02 | Proposed (M3) |
+| UX-04 | Subtle contextual Pro annotations on relevant screens (Fleet, Settings alerts, Charts, Activity) | P2 | Open Source | Educates users about Pro workflows only once those Pro features actually exist and are verified | S | PRO-01..04 | Deferred |
+
+## 6. Architecture and Infrastructure
+
+| ID | Item | Priority | Edition | Expected User Benefit | Effort | Dependencies | Status |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| AR-01 | Dual-Repo Open Core + Private Pro architecture (`ADR-001` Option B) and Rust `SshbayExtension` seam | P0 | Shared | Prevents proprietary code/credentials from ever entering the MIT repo while keeping shared code maintainable | M | SH-02 | Implemented |
+| AR-02 | TypeScript view/nav/palette/settings UI plugin registry in MIT core matching `SshbayExtension` | P1 | Shared | Lets the private Pro wrapper layer cleanly atop MIT UI without duplicating views or routing | M | AR-01, SH-02 | Approved (M4) |
+| AR-03 | Additive `pro_*` SQLite table namespace & OS ↔ Pro database round-trip preservation tests | P1 | Shared | Guarantees zero-loss upgrades from OS to Pro and safe fallback if reverting to OS | M | SH-03 | Implemented |
+| AR-04 | Backwards-compatible helper capability negotiation (`protocol: 1` preservation + additive Pro capabilities) | P2 | Shared | Allows server-side Pro automation features without breaking existing OS helper deployments | M | SEC-04 | Proposed |
+
+## 7. Testing and Quality Assurance
+
+| ID | Item | Priority | Edition | Expected User Benefit | Effort | Dependencies | Status |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| QA-01 | Playwright + `axe-core` coverage for `SSHBay Pro` view, Settings edition card, and central URL verification | P0 | Open Source | Guarantees WCAG 2.2 AA compliance (0 violations) and verifies no unimplemented features are marked available | S | OS-01 | Implemented |
+| QA-02 | Release-gate test preventing builds with `.example` placeholder URL in production release configuration | P0 | Shared | Enforces placeholder replacement automatically before public tagging (`Check-ReleaseGates.ps1 -Release`) | S | SH-01 | Implemented |
+| QA-03 | Sanitized Playwright, Python & Rust test fixtures (no personal usernames/aliases) across CI matrix | P0 | Shared | Keeps public CI reproducible and free of personal environment assumptions | S | SEC-02 | Implemented |
+| QA-04 | Automated dual-edition CI build & SQLite migration round-trip test harness (in `C:\Projects\sshbay-pro`) | P1 | Pro | Verifies both OS and Pro installers build cleanly and preserve user data across upgrades | M | AR-01, AR-03 | Proposed (M4) |
+
+## 8. Commercial Licensing and Distribution
+
+| ID | Item | Priority | Edition | Expected User Benefit | Effort | Dependencies | Status |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| COM-01 | Owner decision lock-in: Perpetual Fallback + 1yr updates, 100% offline Ed25519 + SHA-256 revocation list + 14/30d guarantee (ADR-004) | P0 | Pro | Aligns business model with local-first privacy & zero phone-home principles before engineering licensing code | S | — | Implemented |
+| COM-02 | Offline Ed25519 signed license verification (`SBPRO1`), compiled SHA-256 revocation hash list & UI license activation flow | P1 | Pro | Allows air-gapped and privacy-sensitive users to activate Pro without mandatory phone-home telemetry | M | COM-01, AR-01 | Approved (M4) |
+| COM-03 | Windows code-signing certificate & signed NSIS installers for OS and Pro (plus `winget` / GitHub Releases automation) | P1 | Shared | Eliminates Windows SmartScreen warnings and builds user trust on installation | M | COM-01 | Proposed (M3) |
+| COM-04 | Merchant of Record (Paddle / Lemon Squeezy) checkout & automated Ed25519 license key issuance webhook | P2 | Pro | Handles global VAT/sales tax and automated license key delivery with minimal operational overhead | M | COM-01, COM-02 | Proposed (M4) |
+
+## 9. Website and Marketing
+
+| ID | Item | Priority | Edition | Expected User Benefit | Effort | Dependencies | Status |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| WEB-01 | Register official domain (`sshbay.com`) and replace placeholder URL in `src/desktop/src/edition.rs` (`https://sshbay.com/pro`) | P0 | Shared | Ensures all in-app links, docs, and installer metadata point to the official brand domain | S | COM-01 | Implemented |
+| WEB-02 | Launch official SSHBay website (`https://sshbay.com` / `/pro`: screenshots, comparison, pricing, docs, changelog, support) | P1 | Shared | Ensures the in-app "Learn more about SSHBay Pro" target resolves live before public promotion | L | WEB-01, COM-01 | Proposed (M3–M5) |
+| WEB-03 | README refresh with verified screenshots, architecture overview, security model summary, and Pro link | P1 | Open Source | Improves GitHub conversion and community trust upon public launch | S | OS-02, WEB-01 | Proposed (M3) |
+
+## 10. Public Release Preparation
+
+| ID | Item | Priority | Edition | Expected User Benefit | Effort | Dependencies | Status |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| REL-01 | Complete [RELEASE_CHECKLIST.md](RELEASE_CHECKLIST.md) hygiene separation & initialize clean local Git history on `main` | P0 | Open Source | Prepares a clean, MIT-compliant repository with zero private docs, credentials, or personal operational logs | M | SEC-02, QA-03 | Implemented |
+| REL-02 | Push public GitHub repo (`github.com/sshbay`) and tag `v0.1.0` Open Source release with signed NSIS installer & checksums | P1 | Open Source | Establishes SSHBay Open Source publicly once `sshbay.com` landing page, UX onboarding & code signing are ready | S | REL-01, UX-03, WEB-03 | Proposed (M3) |
+
+## 11. Future Development Opportunities
+
+| ID | Item | Priority | Edition | Expected User Benefit | Effort | Dependencies | Status |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| FUT-01 | Debian, RHEL/Rocky/AlmaLinux, and Alpine Linux collector/helper adapters | P2 | Shared | Expands SSHBay beyond Ubuntu LTS to mixed Linux server fleets | XL | AR-04 | Proposed |
+| FUT-02 | Cross-platform desktop builds (macOS / Linux via Tauri 2) | P3 | Shared | Opens SSHBay to non-Windows operators without changing the Rust/TS architecture | XL | AR-01 | Proposed |
+| FUT-03 | Native SFTP/SCP guided file upload/download with checksum verification | P3 | Pro | Extends read-only file inspection into audited artifact transfers | L | AR-04 | Proposed |
+| FUT-04 | Hardware security key / FIDO2 SSH UX diagnostics & Tailscale/WireGuard fleet awareness | P3 | Pro | Improves visibility for modern zero-trust server access setups | M | — | Proposed |
+
+---
+
+## Milestone Sequence
+
+| Milestone | Scope | Exit Gate | Status |
+| --- | --- | --- | --- |
+| **Milestone 1** | Foundation & OSS Pro Presentation: `SH-02`, `SH-01`, `SEC-01`, `OS-01`, `OS-02`, `UX-01`, `UX-02`, `QA-01`, `QA-03` | All Cargo, Python, Vite, Playwright + axe-core, and `<500` line checks pass | **Completed** |
+| **Milestone 2** | Brand, Architecture & Commercial Lock-In: Final rename to **SSHBay** (`WEB-01` `sshbay.com`), `SEC-04`/`ADR-005` helper rename (`sshbay-action`), `ADR-001` & `ADR-004` (`COM-01`) sign-off, `SH-03` + `AR-03` SQLite versioning, `SEC-03` offline license audit, `QA-02` release-gate guard, 3-repo physical file separation (`SEC-02`), and clean local `git init` (`REL-01`) | Full suite + Clippy `-D warnings` + `Check-ReleaseGates.ps1 -Release` pass; clean local `main` commit created | **Completed** |
+| **Milestone 3 (Next)** | Public SSHBay Open Source `v0.1.0` Launch Prep: `UX-03` first-run walkthrough, `WEB-03` screenshots/README polish, `COM-03` Windows code signing, minimal live `https://sshbay.com/pro` landing page (`WEB-02` baseline), and `REL-02` public push & `v0.1.0` release | Live `https://sshbay.com/pro` resolves cleanly; signed NSIS installer published on `github.com/sshbay` | **Next** |
+| **Milestone 4** | Pro Core & Commercial MVP Wave (in `C:\Projects\sshbay-pro`): `AR-02` UI plugin registry, `COM-02` offline `SBPRO1` Ed25519 + SHA-256 revocation verification, `PRO-01` Fleet Bulk Ops, `PRO-02` Proactive Monitoring & Alerts, `PRO-04` Long-Term Retention & Client Reports, `QA-04` | Verified private Pro build upgrading seamlessly over OSS `%LOCALAPPDATA%\SSHBay\control.sqlite3` | Planned |
+| **Milestone 5** | Pro Security, Automation & Full Website: `PRO-03` Security Posture & CVE Audits, `PRO-05` Scheduled Maintenance Windows, `PRO-06` Fleet Diagnostics & Diffing, full `WEB-02` website + `COM-04` MoR checkout launch | Pro commercial release ready for public sale | Planned |

@@ -1,0 +1,291 @@
+import { copyTextSafe } from "../app-actions";
+import { el, icon, statusPill } from "../dom";
+import type { AlertThresholds, AuditExportResult, EditionInfo, ProStatus, ProWebhook, RetentionStatus, WebAccessStatus } from "../types";
+import { renderProSettingsSections, type ProSettingsCallbacks } from "./pro-settings";
+
+export interface SettingsCallbacks extends ProSettingsCallbacks {
+  onToggleWebAccess: (enabled: boolean, port: number) => Promise<void>;
+  onRotateToken: () => Promise<void>;
+  onOpenInBrowser: () => Promise<void>;
+  onThemeChange: (theme: "dark" | "light" | "system") => void;
+  onSaveThresholds: (thresholds: AlertThresholds) => Promise<void>;
+  onExplorePro: () => void;
+  onOpenProUrl: () => Promise<void>;
+}
+
+/** PandaCode-style Settings view: Web access, Alert thresholds, Appearance, Local retention, Edition/Pro. */
+export function renderSettingsView(
+  web: WebAccessStatus | null,
+  retention: RetentionStatus | null,
+  thresholds: AlertThresholds,
+  theme: "dark" | "light" | "system",
+  edition: EditionInfo,
+  proStatus: ProStatus | null,
+  proWebhooks: ProWebhook[],
+  proLastExport: AuditExportResult | null,
+  cb: SettingsCallbacks,
+): HTMLElement {
+  const enabled = web?.enabled ?? false;
+  const portInput = el("input", {
+    className: "input",
+    type: "number",
+    min: "0",
+    max: "65535",
+    value: String(web?.configuredPort ?? 47323),
+    "aria-label": "Web access port",
+    style: "width:104px;text-align:center;font-family:var(--mono);",
+  });
+
+  const tooltip =
+    "Serves this live SSHBay session to a browser with a secret access token. By default it listens only on 127.0.0.1; to reach it from another machine, forward the port over an SSH tunnel.";
+
+  const switchBtn = el("button", {
+    type: "button",
+    role: "switch",
+    className: "switch",
+    "aria-checked": enabled ? "true" : "false",
+    "aria-label": "Serve in browser",
+    onClick: () => {
+      const p = Number.parseInt(portInput.value, 10);
+      void cb.onToggleWebAccess(!enabled, Number.isFinite(p) && p >= 0 && p <= 65535 ? p : 47323);
+    },
+  });
+
+  const applyPortBtn = el(
+    "button",
+    {
+      type: "button",
+      className: "btn sm",
+      onClick: () => {
+        const p = Number.parseInt(portInput.value, 10);
+        if (!Number.isFinite(p) || p < 0 || p > 65535) return;
+        void cb.onToggleWebAccess(enabled, p);
+      },
+    },
+    "Apply",
+  );
+
+  const copyUrlBtn = el("button", { type: "button", className: "btn sm" }, icon("copy", 13), "Copy secret link");
+  if (web?.url) {
+    const url = web.url;
+    copyUrlBtn.addEventListener("click", async () => {
+      if (await copyTextSafe(url)) copyUrlBtn.textContent = "Copied";
+    });
+  }
+
+  const webGroup = el(
+    "section",
+    { className: "settings-group" },
+    el("div", { className: "settings-group-title" }, "Web access"),
+    el(
+      "div",
+      { className: "settings-row" },
+      el(
+        "div",
+        { className: "settings-meta" },
+        el("strong", null, "Serve in browser"),
+        el(
+          "small",
+          null,
+          web?.running
+            ? `On · http://${web.bindAddress}:${web.activePort} · ${web.connectedClients} browser client${web.connectedClients === 1 ? "" : "s"}`
+            : "Off · binds only to 127.0.0.1",
+        ),
+      ),
+      el(
+        "div",
+        { className: "settings-ctrl" },
+        switchBtn,
+        el("button", { type: "button", className: "icon-btn", title: tooltip, "aria-label": tooltip }, icon("info", 16)),
+      ),
+    ),
+    el(
+      "div",
+      { className: "settings-row" },
+      el(
+        "div",
+        { className: "settings-meta" },
+        el("strong", null, "Port"),
+        el("small", null, "Any open port (1–65535), or 0 for automatic"),
+      ),
+      el("div", { className: "settings-ctrl" }, portInput, applyPortBtn),
+    ),
+    web?.running && web.url
+      ? el(
+          "div",
+          { className: "settings-row" },
+          el(
+            "div",
+            { className: "settings-meta" },
+            el("strong", null, "Live browser session"),
+            el("small", null, `Authenticated with a 256-bit ephemeral token on 127.0.0.1:${web.activePort}`),
+          ),
+          el(
+            "div",
+            { className: "settings-ctrl" },
+            el("button", { type: "button", className: "btn primary sm", onClick: () => { void cb.onOpenInBrowser(); } }, icon("external", 13), "Open in browser"),
+            copyUrlBtn,
+            el("button", { type: "button", className: "btn sm", onClick: () => { void cb.onRotateToken(); } }, "Rotate token"),
+          ),
+        )
+      : null,
+    web?.lastError ? el("div", { className: "banner err", style: "margin:12px 16px;" }, web.lastError) : null,
+  );
+
+  const cpuIn = el("input", {
+    className: "input",
+    type: "number",
+    min: "50",
+    max: "100",
+    value: String(thresholds.cpuPercent),
+    "aria-label": "CPU alert threshold percent",
+    style: "width:76px;text-align:center;font-family:var(--mono);",
+  });
+  const memIn = el("input", {
+    className: "input",
+    type: "number",
+    min: "50",
+    max: "100",
+    value: String(thresholds.memoryPercent),
+    "aria-label": "Memory alert threshold percent",
+    style: "width:76px;text-align:center;font-family:var(--mono);",
+  });
+  const diskIn = el("input", {
+    className: "input",
+    type: "number",
+    min: "50",
+    max: "100",
+    value: String(thresholds.diskPercent),
+    "aria-label": "Disk alert threshold percent",
+    style: "width:76px;text-align:center;font-family:var(--mono);",
+  });
+
+  const alertsGroup = el(
+    "section",
+    { className: "settings-group" },
+    el("div", { className: "settings-group-title" }, "Local alert thresholds"),
+    el(
+      "form",
+      {
+        className: "settings-row",
+        onSubmit: async (ev: Event) => {
+          ev.preventDefault();
+          await cb.onSaveThresholds({
+            cpuPercent: clampPct(cpuIn.value, thresholds.cpuPercent),
+            memoryPercent: clampPct(memIn.value, thresholds.memoryPercent),
+            diskPercent: clampPct(diskIn.value, thresholds.diskPercent),
+          });
+        },
+      },
+      el(
+        "div",
+        { className: "settings-meta" },
+        el("strong", null, "Warning limits (%)"),
+        el("small", null, "Flag servers in Fleet and Overview when CPU, memory, or root disk exceeds these percentages."),
+      ),
+      el(
+        "div",
+        { className: "settings-ctrl", style: "flex-wrap:wrap;" },
+        el("label", { className: "row-actions" }, el("span", { className: "muted" }, "CPU"), cpuIn),
+        el("label", { className: "row-actions" }, el("span", { className: "muted" }, "RAM"), memIn),
+        el("label", { className: "row-actions" }, el("span", { className: "muted" }, "Disk"), diskIn),
+        el("button", { type: "submit", className: "btn sm" }, "Save thresholds"),
+      ),
+    ),
+  );
+
+  const appearanceGroup = el(
+    "section",
+    { className: "settings-group" },
+    el("div", { className: "settings-group-title" }, "Appearance"),
+    el(
+      "div",
+      { className: "settings-row" },
+      el("div", { className: "settings-meta" }, el("strong", null, "Theme"), el("small", null, "Calm dark-first workspace or crisp light mode.")),
+      el(
+        "div",
+        { className: "tabs" },
+        ...(["dark", "light", "system"] as const).map((mode) =>
+          el(
+            "button",
+            {
+              type: "button",
+              className: "tab-btn",
+              "aria-pressed": theme === mode ? "true" : "false",
+              onClick: () => cb.onThemeChange(mode),
+            },
+            mode.charAt(0).toUpperCase() + mode.slice(1),
+          ),
+        ),
+      ),
+    ),
+  );
+
+  const retentionGroup = el(
+    "section",
+    { className: "settings-group" },
+    el("div", { className: "settings-group-title" }, "Local storage & retention"),
+    el(
+      "div",
+      { className: "settings-row" },
+      el(
+        "div",
+        { className: "settings-meta" },
+        el("strong", null, "SQLite WAL store (private user ACL)"),
+        el(
+          "small",
+          null,
+          retention
+            ? `${retention.minuteAggregateDays}-day minute rollups (${retention.minuteBuckets} buckets) · 90-day operation history · Cleanup ${retention.state}`
+            : "Local-only SQLite database in %LOCALAPPDATA%\\SSHBay",
+        ),
+      ),
+      statusPill(retention?.state === "ready" ? "ok" : "muted", retention?.state === "ready" ? "Healthy" : "Local"),
+    ),
+  );
+
+  const editionGroup = el(
+    "section",
+    { className: "settings-group" },
+    el("div", { className: "settings-group-title" }, "Edition & licensing"),
+    el(
+      "div",
+      { className: "settings-row" },
+      el(
+        "div",
+        { className: "settings-meta" },
+        el("strong", null, edition.editionName),
+        el("small", null, `Version ${edition.version} · ${edition.license} License · Local-first, zero telemetry`),
+      ),
+      statusPill("ok", `${edition.license} Open Source`),
+    ),
+    el(
+      "div",
+      { className: "settings-row" },
+      el(
+        "div",
+        { className: "settings-meta" },
+        el("strong", null, "SSHBay Pro"),
+        el("small", null, "Planned commercial edition for fleet bulk operations, proactive alerts, posture audits, and reporting."),
+      ),
+      el(
+        "div",
+        { className: "settings-ctrl" },
+        el("button", { type: "button", className: "btn sm", onClick: cb.onExplorePro }, "Explore SSHBay Pro"),
+        el("button", { type: "button", className: "btn ghost sm", onClick: () => { void cb.onOpenProUrl(); } }, icon("external", 13), "Learn more"),
+      ),
+    ),
+  );
+
+  const proOrEditionSections = proStatus
+    ? renderProSettingsSections(proStatus, proWebhooks, proLastExport, cb)
+    : [editionGroup];
+
+  return el("div", { className: "main-inner" }, webGroup, alertsGroup, appearanceGroup, retentionGroup, ...proOrEditionSections);
+}
+
+function clampPct(raw: string, fallback: number): number {
+  const n = Number.parseInt(raw, 10);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.max(50, Math.min(100, n));
+}

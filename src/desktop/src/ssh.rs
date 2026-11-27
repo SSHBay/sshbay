@@ -1,0 +1,485 @@
+//! Hardened native OpenSSH alias resolution, known_hosts pinning, and bounded command execution.
+
+use crate::acl::{ensure_private_dir, write_atomic};
+use crate::error::{AppError, AppResult};
+use base64::Engine;
+use regex::Regex;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::sync::OnceLock;
+use std::time::Duration;
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
+use tokio::process::Command;
+
+pub const REQUIRED_OPTIONS: &[&str] = &[
+    "BatchMode=yes",
+    "StrictHostKeyChecking=yes",
+    "UpdateHostKeys=no",
+    "CanonicalizeHostname=no",
+    "VerifyHostKeyDNS=no",
+    "AddKeysToAgent=no",
+    "ForwardAgent=no",
+    "ForwardX11=no",
+    "ClearAllForwardings=yes",
+    "PermitLocalCommand=no",
+    "EscapeChar=none",
+    "RequestTTY=no",
+    "ControlMaster=no",
+    "ControlPath=none",
+    "ControlPersist=no",
+    "PasswordAuthentication=no",
+    "KbdInteractiveAuthentication=no",
+    "PreferredAuthentications=publickey",
+    "HostbasedAuthentication=no",
+    "ConnectionAttempts=1",
+    "ConnectTimeout=10",
+    "FingerprintHash=sha256",
+    "ForwardX11Trusted=no",
+    "Tunnel=no",
+    "SessionType=default",
+    "StdinNull=yes",
+];
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SshAliasBinding {
+    pub alias: String,
+    pub host: String,
+    pub account: String,
+    pub port: u16,
+    pub known_hosts: Vec<PathBuf>,
+}
+
+impl SshAliasBinding {
+    pub fn endpoint(&self) -> String {
+        if self.host.contains(':') {
+            format!("[{}]:{}", self.host, self.port)
+        } else {
+            format!("{}:{}", self.host, self.port)
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct SshExecOutput {
+    pub stdout: String,
+    pub stderr: String,
+    pub exit_code: i32,
+    pub host_key: Option<String>,
+}
+
+/// Ephemeral pinned known_hosts file containing ONLY lines matching the verified SHA256 fingerprint.
+pub struct PinnedKnownHostsLease {
+    pub path: PathBuf,
+}
+
+impl Drop for PinnedKnownHostsLease {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+pub fn ssh_executable() -> AppResult<PathBuf> {
+    #[cfg(windows)]
+    {
+        let root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
+        let path = PathBuf::from(root).join("System32").join("OpenSSH").join("ssh.exe");
+        if path.is_file() {
+            return Ok(path);
+        }
+        Err(AppError::unavailable(
+            "nativeClientUnavailable",
+            "Windows native OpenSSH client (System32\\OpenSSH\\ssh.exe) was not found.",
+        ))
+    }
+    #[cfg(not(windows))]
+    {
+        let path = PathBuf::from("/usr/bin/ssh");
+        if path.is_file() {
+            return Ok(path);
+        }
+        Err(AppError::unavailable("nativeClientUnavailable", "OpenSSH client (/usr/bin/ssh) was not found."))
+    }
+}
+
+pub fn is_valid_alias(alias: &str) -> bool {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$").unwrap())
+        .is_match(alias)
+}
+
+pub fn is_valid_account(account: &str) -> bool {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"^[A-Za-z0-9._-]{1,64}$").unwrap())
+        .is_match(account)
+}
+
+pub fn is_valid_host(host: &str) -> bool {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"^[A-Za-z0-9._:\-\[\]]{1,253}$").unwrap())
+        .is_match(host)
+}
+
+/// Lists literal Host aliases from `~/.ssh/config` (read-only convenience for Add Server).
+pub fn list_ssh_config_aliases() -> Vec<String> {
+    let Some(home) = dirs::home_dir() else { return vec![] };
+    let Ok(content) = std::fs::read_to_string(home.join(".ssh").join("config")) else {
+        return vec![];
+    };
+    let mut out = Vec::new();
+    for line in content.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let mut parts = trimmed.split_whitespace();
+        if let Some(key) = parts.next() {
+            if key.eq_ignore_ascii_case("host") {
+                for token in parts {
+                    if !token.contains('*')
+                        && !token.contains('?')
+                        && !token.starts_with('!')
+                        && is_valid_alias(token)
+                        && !out.iter().any(|x: &String| x.eq_ignore_ascii_case(token))
+                    {
+                        out.push(token.to_string());
+                    }
+                }
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+pub async fn resolve_alias(alias: &str) -> AppResult<SshAliasBinding> {
+    if !is_valid_alias(alias) {
+        return Err(AppError::bad_request("invalidAlias", "Enter a single literal OpenSSH alias."));
+    }
+    let ssh = ssh_executable()?;
+    let mut args: Vec<String> = vec!["-G".into()];
+    for opt in REQUIRED_OPTIONS {
+        args.push("-o".into());
+        args.push((*opt).into());
+    }
+    args.push("--".into());
+    args.push(alias.into());
+
+    let out = spawn_ssh(&ssh, &args, None, Duration::from_secs(10), 128 * 1024).await?;
+    if out.exit_code != 0 {
+        return Err(AppError::unavailable(
+            "nativeResolutionFailed",
+            "OpenSSH could not resolve this alias. Check ~/.ssh/config.",
+        ));
+    }
+
+    let mut host = None;
+    let mut account = None;
+    let mut port: Option<u16> = None;
+    let mut known_hosts = Vec::new();
+    let home = dirs::home_dir().unwrap_or_default();
+    let prog_data = std::env::var("ProgramData").unwrap_or_else(|_| r"C:\ProgramData".into());
+
+    for line in out.stdout.lines() {
+        let Some((k, v)) = line.split_once(' ') else { continue };
+        let val = v.trim();
+        match k {
+            "hostname" => host = Some(val.to_string()),
+            "user" => account = Some(val.to_string()),
+            "port" => port = val.parse::<u16>().ok().filter(|p| *p > 0),
+            "userknownhostsfile" | "globalknownhostsfile" => {
+                for tok in split_quoted_tokens(val) {
+                    if tok.eq_ignore_ascii_case("none") || known_hosts.len() >= 16 {
+                        continue;
+                    }
+                    let expanded = if let Some(rest) = tok.strip_prefix("~/").or_else(|| tok.strip_prefix("~\\")) {
+                        home.join(rest)
+                    } else if let Some(rest) = tok.strip_prefix("__PROGRAMDATA__") {
+                        PathBuf::from(&prog_data).join(rest.trim_start_matches(['/', '\\']))
+                    } else {
+                        PathBuf::from(&tok)
+                    };
+                    if expanded.is_absolute() && !known_hosts.contains(&expanded) {
+                        known_hosts.push(expanded);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let host = host.filter(|h| is_valid_host(h)).ok_or_else(|| {
+        AppError::unavailable("invalidNativeResolution", "OpenSSH alias resolved an invalid hostname.")
+    })?;
+    let account = account.filter(|a| is_valid_account(a)).ok_or_else(|| {
+        AppError::unavailable("invalidNativeResolution", "OpenSSH alias resolved an invalid user account.")
+    })?;
+    let port = port.ok_or_else(|| {
+        AppError::unavailable("invalidNativeResolution", "OpenSSH alias resolved an invalid port.")
+    })?;
+
+    Ok(SshAliasBinding {
+        alias: alias.to_string(),
+        host,
+        account,
+        port,
+        known_hosts,
+    })
+}
+
+pub fn acquire_pinned_known_hosts(
+    data_dir: &Path,
+    binding: &SshAliasBinding,
+    expected_host_key: &str,
+) -> AppResult<PinnedKnownHostsLease> {
+    if !expected_host_key.starts_with("SHA256:") || expected_host_key.len() != 50 {
+        return Err(AppError::forbidden("hostTrustRequired", "Invalid pinned SSH host key fingerprint."));
+    }
+    let mut matched = Vec::new();
+    for path in &binding.known_hosts {
+        let Ok(content) = std::fs::read_to_string(path) else { continue };
+        for raw_line in content.lines() {
+            let line = raw_line.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            if let Some(first) = line.split_whitespace().next() {
+                if first.eq_ignore_ascii_case("@revoked") {
+                    if known_host_line_fingerprint(line).as_deref() == Some(expected_host_key) {
+                        return Err(AppError::forbidden(
+                            "hostTrustRequired",
+                            "Verified SSH host key is marked @revoked in known_hosts.",
+                        ));
+                    }
+                    continue;
+                }
+                if first.starts_with('@') {
+                    continue;
+                }
+            }
+            if known_host_line_fingerprint(line).as_deref() == Some(expected_host_key) {
+                matched.push(line.to_string());
+            }
+        }
+    }
+    if matched.is_empty() {
+        return Err(AppError::forbidden(
+            "hostTrustRequired",
+            "Verified SSH host key was not found in known_hosts. Re-verify via native OpenSSH.",
+        ));
+    }
+    let tmp_dir = data_dir.join("tmp");
+    ensure_private_dir(&tmp_dir)?;
+    let path = tmp_dir.join(format!("kh-{}.hosts", uuid::Uuid::new_v4().simple()));
+    let body = format!("{}\n", matched.join("\n"));
+    write_atomic(&path, body.as_bytes())?;
+    Ok(PinnedKnownHostsLease { path })
+}
+
+pub fn known_host_line_fingerprint(line: &str) -> Option<String> {
+    let mut parts = line.split_whitespace();
+    let first = parts.next()?;
+    let (key_type, b64) = if first.starts_with('@') {
+        let _hosts = parts.next()?;
+        (parts.next()?, parts.next()?)
+    } else {
+        (parts.next()?, parts.next()?)
+    };
+    if !key_type.starts_with("ssh-") && !key_type.starts_with("ecdsa-") && !key_type.starts_with("sk-") {
+        return None;
+    }
+    let decoded = base64::engine::general_purpose::STANDARD.decode(b64).ok()?;
+    let digest = Sha256::digest(&decoded);
+    let fp = base64::engine::general_purpose::STANDARD_NO_PAD.encode(digest);
+    Some(format!("SHA256:{fp}"))
+}
+
+pub fn verified_fingerprint_from_stderr(stderr: &str) -> Option<String> {
+    if !stderr.contains("is known and matches") {
+        return None;
+    }
+    static RE: OnceLock<Regex> = OnceLock::new();
+    let re = RE.get_or_init(|| {
+        Regex::new(r"(?m)^debug1: Server host key: [A-Za-z0-9@._+-]+ (SHA256:[A-Za-z0-9+/]{43})\r?$").unwrap()
+    });
+    let mut found: Option<String> = None;
+    for cap in re.captures_iter(stderr) {
+        let fp = cap[1].to_string();
+        if let Some(ref prev) = found {
+            if prev != &fp {
+                return None;
+            }
+        } else {
+            found = Some(fp);
+        }
+    }
+    found
+}
+
+pub async fn run_ssh(
+    binding: &SshAliasBinding,
+    pinned_known_hosts: Option<&Path>,
+    remote_command: &str,
+    stdin_bytes: Option<&[u8]>,
+    timeout: Duration,
+    max_bytes: usize,
+) -> AppResult<SshExecOutput> {
+    let ssh = ssh_executable()?;
+    let mut args: Vec<String> = Vec::new();
+    for opt in REQUIRED_OPTIONS {
+        let effective = if stdin_bytes.is_some() && *opt == "StdinNull=yes" {
+            "StdinNull=no"
+        } else {
+            *opt
+        };
+        args.push("-o".into());
+        args.push(effective.into());
+    }
+    if let Some(kh) = pinned_known_hosts {
+        let formatted = kh.to_string_lossy().replace('\\', "/");
+        args.push("-o".into());
+        args.push("GlobalKnownHostsFile=none".into());
+        args.push("-o".into());
+        args.push(format!("UserKnownHostsFile=\"{formatted}\""));
+    }
+    args.push("-v".into());
+    args.push("-o".into());
+    args.push("LogLevel=DEBUG1".into());
+    args.push("--".into());
+    args.push(binding.alias.clone());
+    args.push(remote_command.into());
+
+    spawn_ssh(&ssh, &args, stdin_bytes, timeout, max_bytes).await
+}
+
+async fn spawn_ssh(
+    ssh: &Path,
+    args: &[String],
+    stdin_bytes: Option<&[u8]>,
+    timeout: Duration,
+    max_bytes: usize,
+) -> AppResult<SshExecOutput> {
+    let mut cmd = Command::new(ssh);
+    cmd.args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .env_remove("SSH_ASKPASS")
+        .env_remove("SSH_SK_PROVIDER")
+        .env_remove("OPENSSH_STDIO_MODE")
+        .env("SSH_ASKPASS_REQUIRE", "never");
+
+    #[cfg(windows)]
+    {
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+
+    let mut child = cmd
+        .spawn()
+        .map_err(|_| AppError::unavailable("nativeClientUnavailable", "Could not start native OpenSSH process."))?;
+
+    let mut child_stdin = child.stdin.take();
+    let child_stdout = child.stdout.take().unwrap();
+    let child_stderr = child.stderr.take().unwrap();
+
+    let stdin_data = stdin_bytes.map(|b| b.to_vec());
+    let write_task = tokio::spawn(async move {
+        if let Some(mut sin) = child_stdin.take() {
+            if let Some(bytes) = stdin_data {
+                let _ = sin.write_all(&bytes).await;
+                let _ = sin.flush().await;
+            }
+            let _ = sin.shutdown().await;
+        }
+    });
+
+    let run = async {
+        let (stdout, stderr, status) = tokio::try_join!(
+            read_bounded(child_stdout, max_bytes),
+            read_bounded(child_stderr, max_bytes),
+            async {
+                child
+                    .wait()
+                    .await
+                    .map_err(|_| AppError::unavailable("nativeReadFailed", "OpenSSH process failed."))
+            }
+        )?;
+        let _ = write_task.await;
+        let host_key = verified_fingerprint_from_stderr(&stderr);
+        Ok::<SshExecOutput, AppError>(SshExecOutput {
+            stdout,
+            stderr,
+            exit_code: status.code().unwrap_or(-1),
+            host_key,
+        })
+    };
+
+    tokio::time::timeout(timeout, run)
+        .await
+        .map_err(|_| AppError::unavailable("nativeReadTimeout", "OpenSSH command exceeded its time limit."))?
+}
+
+async fn read_bounded<R: AsyncRead + Unpin>(mut reader: R, limit: usize) -> AppResult<String> {
+    let mut out = Vec::new();
+    let mut chunk = [0u8; 4096];
+    loop {
+        let n = reader
+            .read(&mut chunk)
+            .await
+            .map_err(|_| AppError::unavailable("nativeReadFailed", "Failed reading OpenSSH output."))?;
+        if n == 0 {
+            break;
+        }
+        if out.len() + n > limit {
+            return Err(AppError::unavailable("nativeOutputLimit", "OpenSSH response exceeded output limit."));
+        }
+        out.extend_from_slice(&chunk[..n]);
+    }
+    String::from_utf8(out)
+        .map_err(|_| AppError::unavailable("nativeInvalidEncoding", "OpenSSH output contained invalid UTF-8."))
+}
+
+fn split_quoted_tokens(input: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut in_quotes = false;
+    for ch in input.chars() {
+        match ch {
+            '"' => in_quotes = !in_quotes,
+            ' ' | '\t' if !in_quotes => {
+                if !cur.is_empty() {
+                    out.push(std::mem::take(&mut cur));
+                }
+            }
+            _ => cur.push(ch),
+        }
+    }
+    if !cur.is_empty() {
+        out.push(cur);
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fingerprint_extraction_and_validation_work() {
+        assert!(is_valid_alias("prod-web-01"));
+        assert!(!is_valid_alias("../evil"));
+        assert!(!is_valid_alias("a b"));
+        assert!(is_valid_account("ops"));
+        assert!(!is_valid_account("bad;user"));
+        let stderr = "debug1: Server host key: ssh-ed25519 SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\ndebug1: Host '203.0.113.10' is known and matches the ED25519 host key.\n";
+        assert_eq!(
+            verified_fingerprint_from_stderr(stderr).as_deref(),
+            Some("SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA")
+        );
+        assert!(verified_fingerprint_from_stderr("debug1: Server host key: ssh-ed25519 SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\n").is_none());
+    }
+}

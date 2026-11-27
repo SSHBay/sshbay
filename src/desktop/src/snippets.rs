@@ -1,0 +1,350 @@
+//! SQLite-backed Saved Command Snippets, Server Environment Tags, and Local Alert Thresholds.
+
+use crate::error::{AppError, AppResult};
+use chrono::Utc;
+use rusqlite::{params, Connection, OptionalExtension};
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use uuid::Uuid;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CommandSnippet {
+    pub id: String,
+    pub title: String,
+    pub category: String,
+    pub command: String,
+    pub builtin: bool,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AlertThresholds {
+    pub cpu_percent: u8,
+    pub memory_percent: u8,
+    pub disk_percent: u8,
+}
+
+impl Default for AlertThresholds {
+    fn default() -> Self {
+        Self {
+            cpu_percent: 90,
+            memory_percent: 90,
+            disk_percent: 85,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TunnelPreset {
+    pub id: String,
+    pub server_id: String,
+    pub label: String,
+    pub local_port: u16,
+    pub remote_host: String,
+    pub remote_port: u16,
+}
+
+const MAX_PRESETS_PER_SERVER: i64 = 32;
+
+pub struct WorkspacePrefs {
+    db_path: PathBuf,
+}
+
+impl WorkspacePrefs {
+    pub fn open(db_path: impl AsRef<Path>) -> AppResult<Self> {
+        let prefs = Self { db_path: db_path.as_ref().to_path_buf() };
+        let conn = prefs.conn()?;
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS snippets (
+                id TEXT PRIMARY KEY,
+                title TEXT NOT NULL,
+                category TEXT NOT NULL,
+                command TEXT NOT NULL,
+                builtin INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS server_tags (
+                server_id TEXT PRIMARY KEY,
+                tag TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS tunnel_presets (
+                id TEXT PRIMARY KEY,
+                server_id TEXT NOT NULL,
+                label TEXT NOT NULL,
+                local_port INTEGER NOT NULL,
+                remote_host TEXT NOT NULL,
+                remote_port INTEGER NOT NULL,
+                created_at TEXT NOT NULL
+            );",
+        )?;
+        prefs.seed_builtin_snippets(&conn)?;
+        Ok(prefs)
+    }
+
+    fn conn(&self) -> AppResult<Connection> {
+        let conn = Connection::open(&self.db_path)?;
+        conn.busy_timeout(std::time::Duration::from_secs(5))?;
+        Ok(conn)
+    }
+
+    fn seed_builtin_snippets(&self, conn: &Connection) -> AppResult<()> {
+        let count: i64 = conn.query_row("SELECT COUNT(*) FROM snippets", [], |r| r.get(0))?;
+        if count > 0 {
+            return Ok(());
+        }
+        let defaults = [
+            ("builtin-disk", "Largest directories in /var", "Storage", "du -xh --max-depth=2 /var 2>/dev/null | sort -hr | head -n 15"),
+            ("builtin-ports", "Listening TCP/UDP sockets", "Network", "ss -tulnp"),
+            ("builtin-errors", "Recent systemd errors (24h)", "Logs", "journalctl -p err --since '24 hours ago' --no-pager | tail -n 50"),
+            ("builtin-docker", "Docker disk usage summary", "Docker", "docker system df"),
+            ("builtin-mem", "Top 15 memory processes", "Resources", "ps -eo pid,user,%mem,%cpu,comm --sort=-%mem | head -n 16"),
+            ("builtin-auth", "Recent SSH logins", "Security", "last -n 15"),
+        ];
+        let now = Utc::now().to_rfc3339();
+        for (id, title, cat, cmd) in defaults {
+            let _ = conn.execute(
+                "INSERT OR IGNORE INTO snippets (id, title, category, command, builtin, created_at) VALUES (?1, ?2, ?3, ?4, 1, ?5)",
+                params![id, title, cat, cmd, now],
+            );
+        }
+        Ok(())
+    }
+
+    pub fn list_snippets(&self) -> AppResult<Vec<CommandSnippet>> {
+        let conn = self.conn()?;
+        let mut stmt = conn.prepare("SELECT id, title, category, command, builtin FROM snippets ORDER BY builtin DESC, category ASC, title ASC")?;
+        let rows = stmt.query_map([], |r| {
+            Ok(CommandSnippet {
+                id: r.get(0)?,
+                title: r.get(1)?,
+                category: r.get(2)?,
+                command: r.get(3)?,
+                builtin: r.get::<_, i32>(4)? != 0,
+            })
+        })?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        Ok(out)
+    }
+
+    pub fn save_snippet(&self, title: &str, category: &str, command: &str) -> AppResult<CommandSnippet> {
+        let title = title.trim();
+        let category = category.trim();
+        let command = command.trim();
+        if title.is_empty() || title.len() > 80 {
+            return Err(AppError::bad_request("invalidSnippet", "Enter a snippet title (1-80 characters)."));
+        }
+        if command.is_empty() || command.len() > 1024 {
+            return Err(AppError::bad_request("invalidSnippet", "Enter a command (1-1024 characters)."));
+        }
+        let cat_owned: String = if category.is_empty() {
+            "Custom".into()
+        } else {
+            category.chars().filter(|c| !c.is_control()).take(32).collect()
+        };
+        let cat = if cat_owned.is_empty() { "Custom" } else { cat_owned.as_str() };
+        let id = Uuid::new_v4().to_string();
+        let now = Utc::now().to_rfc3339();
+        let conn = self.conn()?;
+        conn.execute(
+            "INSERT INTO snippets (id, title, category, command, builtin, created_at) VALUES (?1, ?2, ?3, ?4, 0, ?5)",
+            params![&id, title, cat, command, now],
+        )?;
+        Ok(CommandSnippet {
+            id,
+            title: title.into(),
+            category: cat.into(),
+            command: command.into(),
+            builtin: false,
+        })
+    }
+
+    pub fn delete_snippet(&self, id: &str) -> AppResult<()> {
+        let conn = self.conn()?;
+        conn.execute("DELETE FROM snippets WHERE id = ?1", params![id])?;
+        Ok(())
+    }
+
+    pub fn get_thresholds(&self) -> AppResult<AlertThresholds> {
+        let conn = self.conn()?;
+        let raw: Option<String> = conn
+            .query_row("SELECT value FROM app_meta WHERE key = 'alert_thresholds'", [], |r| r.get(0))
+            .optional()?;
+        Ok(raw.and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default())
+    }
+
+    pub fn set_thresholds(&self, t: AlertThresholds) -> AppResult<AlertThresholds> {
+        let clean = AlertThresholds {
+            cpu_percent: t.cpu_percent.clamp(50, 100),
+            memory_percent: t.memory_percent.clamp(50, 100),
+            disk_percent: t.disk_percent.clamp(50, 100),
+        };
+        let conn = self.conn()?;
+        let json = serde_json::to_string(&clean).map_err(|e| AppError::internal(e.to_string()))?;
+        conn.execute(
+            "INSERT OR REPLACE INTO app_meta (key, value) VALUES ('alert_thresholds', ?1)",
+            params![json],
+        )?;
+        Ok(clean)
+    }
+
+    pub fn list_tags(&self) -> AppResult<HashMap<String, String>> {
+        let conn = self.conn()?;
+        let mut stmt = conn.prepare("SELECT server_id, tag FROM server_tags")?;
+        let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+        let mut map = HashMap::new();
+        for r in rows {
+            let (k, v) = r?;
+            map.insert(k, v);
+        }
+        Ok(map)
+    }
+
+    pub fn set_tag(&self, server_id: &str, tag: &str) -> AppResult<HashMap<String, String>> {
+        let clean = tag.trim();
+        let conn = self.conn()?;
+        if clean.is_empty() {
+            conn.execute("DELETE FROM server_tags WHERE server_id = ?1", params![server_id])?;
+        } else {
+            let bounded: String = clean.chars().filter(|c| !c.is_control()).take(24).collect();
+            conn.execute(
+                "INSERT OR REPLACE INTO server_tags (server_id, tag) VALUES (?1, ?2)",
+                params![server_id, bounded],
+            )?;
+        }
+        self.list_tags()
+    }
+
+    pub fn list_tunnel_presets(&self, server_id: Option<&str>) -> AppResult<Vec<TunnelPreset>> {
+        let conn = self.conn()?;
+        let mut stmt = conn.prepare(
+            "SELECT id, server_id, label, local_port, remote_host, remote_port FROM tunnel_presets
+             WHERE (?1 IS NULL OR server_id = ?1) ORDER BY created_at ASC, id ASC",
+        )?;
+        let rows = stmt.query_map(params![server_id], |r| {
+            Ok(TunnelPreset {
+                id: r.get(0)?,
+                server_id: r.get(1)?,
+                label: r.get(2)?,
+                local_port: r.get(3)?,
+                remote_host: r.get(4)?,
+                remote_port: r.get(5)?,
+            })
+        })?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        Ok(out)
+    }
+
+    pub fn save_tunnel_preset(
+        &self,
+        server_id: &str,
+        local_port: u16,
+        remote_host: &str,
+        remote_port: u16,
+        label: &str,
+    ) -> AppResult<TunnelPreset> {
+        if local_port < 1024 {
+            return Err(AppError::bad_request("invalidPort", "Local tunnel port must be between 1024 and 65535."));
+        }
+        if remote_port == 0 {
+            return Err(AppError::bad_request("invalidPort", "Remote port must be between 1 and 65535."));
+        }
+        let remote_host = remote_host.trim();
+        if remote_host.is_empty() || !crate::ssh::is_valid_host(remote_host) {
+            return Err(AppError::bad_request("invalidHost", "Enter a valid remote host (e.g. 127.0.0.1)."));
+        }
+        let cleaned: String = label.trim().chars().filter(|c| !c.is_control()).take(60).collect();
+        let label = if cleaned.is_empty() {
+            format!("127.0.0.1:{local_port} -> {remote_host}:{remote_port}")
+        } else {
+            cleaned
+        };
+        let conn = self.conn()?;
+        let count: i64 = conn.query_row("SELECT COUNT(*) FROM tunnel_presets WHERE server_id = ?1", params![server_id], |r| r.get(0))?;
+        if count >= MAX_PRESETS_PER_SERVER {
+            return Err(AppError::conflict("presetLimit", "Up to 32 tunnel presets per server are allowed."));
+        }
+        let dup: Option<String> = conn
+            .query_row(
+                "SELECT id FROM tunnel_presets WHERE server_id = ?1 AND local_port = ?2",
+                params![server_id, local_port],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if dup.is_some() {
+            return Err(AppError::conflict("duplicatePresetPort", format!("A preset already uses local port {local_port}.")));
+        }
+        let id = Uuid::new_v4().to_string();
+        conn.execute(
+            "INSERT INTO tunnel_presets (id, server_id, label, local_port, remote_host, remote_port, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![&id, server_id, &label, local_port, remote_host, remote_port, Utc::now().to_rfc3339()],
+        )?;
+        Ok(TunnelPreset {
+            id,
+            server_id: server_id.into(),
+            label,
+            local_port,
+            remote_host: remote_host.into(),
+            remote_port,
+        })
+    }
+
+    pub fn delete_tunnel_preset(&self, id: &str) -> AppResult<()> {
+        let conn = self.conn()?;
+        conn.execute("DELETE FROM tunnel_presets WHERE id = ?1", params![id])?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::storage::Store;
+
+    #[test]
+    fn snippets_tags_and_thresholds_persist() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("control.sqlite3");
+        let _store = Store::open(&db).unwrap();
+        let prefs = WorkspacePrefs::open(&db).unwrap();
+        assert!(prefs.list_snippets().unwrap().len() >= 6);
+        let custom = prefs.save_snippet("Check uptime", "Custom", "uptime -p").unwrap();
+        assert_eq!(custom.title, "Check uptime");
+        prefs.delete_snippet(&custom.id).unwrap();
+
+        let th = prefs.set_thresholds(AlertThresholds { cpu_percent: 85, memory_percent: 80, disk_percent: 75 }).unwrap();
+        assert_eq!(th.disk_percent, 75);
+        let tags = prefs.set_tag("srv-1", "Production").unwrap();
+        assert_eq!(tags.get("srv-1").map(String::as_str), Some("Production"));
+    }
+
+    #[test]
+    fn tunnel_presets_are_validated_unique_and_deletable() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("control.sqlite3");
+        let _store = Store::open(&db).unwrap();
+        let prefs = WorkspacePrefs::open(&db).unwrap();
+        let p = prefs.save_tunnel_preset("srv-1", 15432, "127.0.0.1", 5432, " Postgres ").unwrap();
+        assert_eq!((p.label.as_str(), p.local_port, p.remote_port), ("Postgres", 15432, 5432));
+        let auto = prefs.save_tunnel_preset("srv-1", 18080, "localhost", 80, "").unwrap();
+        assert_eq!(auto.label, "127.0.0.1:18080 -> localhost:80");
+        assert!(prefs.save_tunnel_preset("srv-1", 15432, "127.0.0.1", 6379, "Dup").is_err());
+        assert!(prefs.save_tunnel_preset("srv-1", 80, "127.0.0.1", 80, "Low").is_err());
+        assert!(prefs.save_tunnel_preset("srv-1", 20000, "127.0.0.1", 0, "Zero").is_err());
+        assert!(prefs.save_tunnel_preset("srv-1", 20001, "bad host;rm", 22, "Bad").is_err());
+        prefs.save_tunnel_preset("srv-2", 15432, "127.0.0.1", 5432, "Other server").unwrap();
+        assert_eq!(prefs.list_tunnel_presets(Some("srv-1")).unwrap().len(), 2);
+        assert_eq!(prefs.list_tunnel_presets(None).unwrap().len(), 3);
+        prefs.delete_tunnel_preset(&p.id).unwrap();
+        assert_eq!(prefs.list_tunnel_presets(Some("srv-1")).unwrap().len(), 1);
+    }
+}

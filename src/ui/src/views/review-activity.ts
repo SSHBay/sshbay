@@ -1,0 +1,237 @@
+import { el, formatTimestamp, statusPill } from "../dom";
+import type { ChangeOperation, ChangePlan } from "../types";
+
+export function renderReviewView(
+  plan: ChangePlan | null,
+  busy: boolean,
+  onDiscard: (plan: ChangePlan) => void,
+  onApprove: (plan: ChangePlan) => void,
+): HTMLElement {
+  if (!plan) {
+    return el(
+      "div",
+      { className: "main-inner" },
+      el(
+        "section",
+        { className: "card" },
+        el(
+          "div",
+          { className: "empty-state", role: busy ? "status" : undefined },
+          el("strong", null, busy ? "Building change preview..." : "No change preview pending"),
+          el(
+            "p",
+            null,
+            busy
+              ? "Inspecting live host state and computing a manifest digest via the remote production helper."
+              : "Start a guided restart under Workloads or select packages under Updates to inspect a typed change manifest here.",
+          ),
+        ),
+      ),
+    );
+  }
+
+  const expired = Date.parse(plan.expiresAt) <= Date.now();
+  const title =
+    plan.kind === "aptRefresh"
+      ? "Refresh package lists"
+      : plan.kind === "serviceRestart"
+        ? `Restart ${plan.targets[0] ?? "service"}`
+        : `Update ${plan.targets.length} package${plan.targets.length === 1 ? "" : "s"}`;
+
+  const pkgTable =
+    plan.packages.length > 0
+      ? el(
+          "div",
+          { className: "table-wrap" },
+          el(
+            "table",
+            { className: "data-table" },
+            el(
+              "thead",
+              null,
+              el("tr", null, el("th", null, "Package"), el("th", null, "Effect"), el("th", null, "Installed"), el("th", null, "Candidate")),
+            ),
+            el(
+              "tbody",
+              null,
+              ...plan.packages.map((p) =>
+                el(
+                  "tr",
+                  null,
+                  el("td", null, el("code", null, p.name)),
+                  el("td", null, statusPill(p.effect === "upgrade" ? "accent" : "ok", p.effect)),
+                  el("td", null, el("code", null, p.installedVersion ?? "new")),
+                  el("td", null, el("code", null, p.candidateVersion ?? "—")),
+                ),
+              ),
+            ),
+          ),
+        )
+      : null;
+
+  const blockersBox =
+    plan.blockers.length > 0
+      ? el(
+          "div",
+          { className: "banner err", role: "alert" },
+          el("div", null, el("strong", null, "Blocked: "), plan.blockers.join(" · ")),
+        )
+      : null;
+
+  return el(
+    "div",
+    { className: "main-inner" },
+    el(
+      "section",
+      { className: "card" },
+      el(
+        "div",
+        { className: "card-head" },
+        el("div", null, el("h2", null, title), el("div", { className: "muted" }, `${plan.displayName} (${plan.alias}) · ${plan.account}@${plan.endpoint}`)),
+        statusPill(expired ? "err" : plan.executable ? "ok" : "warn", expired ? "Preview expired" : plan.executable ? `Valid until ${formatTimestamp(plan.expiresAt)}` : "Blocked"),
+      ),
+      blockersBox,
+      el("p", { className: "muted" }, plan.executionDescription),
+      el(
+        "dl",
+        { className: "kv-list" },
+        kv("Adapter", plan.adapterVersion),
+        kv("Host key", plan.hostKey),
+        kv("Manifest SHA-256", plan.manifestHash),
+        kv("Recovery", plan.recovery),
+      ),
+      pkgTable,
+      el(
+        "div",
+        { className: "two-col" },
+        bulletCard("Impact", plan.impact),
+        bulletCard("Preconditions & verification", [...plan.preconditions, ...plan.verification]),
+      ),
+      el(
+        "div",
+        { className: "row-actions", style: "justify-content:flex-end;" },
+        el("button", { type: "button", className: "btn", disabled: busy, onClick: () => onDiscard(plan) }, "Discard preview"),
+        el(
+          "button",
+          {
+            type: "button",
+            className: "btn primary",
+            disabled: busy || expired || !plan.executable,
+            onClick: () => openConfirmDialog(plan, title, () => onApprove(plan)),
+          },
+          busy ? "Submitting..." : "Confirm change",
+        ),
+      ),
+    ),
+  );
+}
+
+function openConfirmDialog(plan: ChangePlan, title: string, onConfirm: () => void): void {
+  const dialog = el(
+    "dialog",
+    { className: "modal", "aria-label": "Confirm guided change" },
+    el(
+      "div",
+      { className: "modal-head" },
+      el("h3", null, "Confirm change"),
+      el("button", { type: "button", className: "btn ghost sm", onClick: () => { dialog.close(); dialog.remove(); } }, "Close"),
+    ),
+    el(
+      "div",
+      { className: "modal-body" },
+      el("p", null, "Approve ", el("strong", null, title), " on ", el("strong", null, `${plan.displayName} (${plan.alias})`), "?"),
+      el("p", { className: "muted" }, "Once accepted by the root helper, execution continues independently on the remote host and is verified against the exact manifest digest."),
+      el("div", { className: "command-box" }, `Manifest: ${plan.manifestHash}\nHost key: ${plan.hostKey}`),
+    ),
+    el(
+      "div",
+      { className: "modal-foot" },
+      el("button", { type: "button", className: "btn", onClick: () => { dialog.close(); dialog.remove(); } }, "Cancel"),
+      el(
+        "button",
+        {
+          type: "button",
+          className: "btn primary",
+          onClick: () => {
+            dialog.close();
+            dialog.remove();
+            onConfirm();
+          },
+        },
+        `Approve for ${plan.displayName}`,
+      ),
+    ),
+  );
+  dialog.addEventListener("cancel", () => dialog.remove());
+  document.body.appendChild(dialog);
+  dialog.showModal();
+}
+
+export function renderActivityView(operations: ChangeOperation[]): HTMLElement {
+  if (operations.length === 0) {
+    return el(
+      "div",
+      { className: "main-inner" },
+      el(
+        "section",
+        { className: "card" },
+        el("div", { className: "empty-state" }, el("strong", null, "No operations yet"), el("p", null, "Approved and cancelled guided changes appear here with full status history.")),
+      ),
+    );
+  }
+
+  const rows = operations.map((op) => {
+    const tone =
+      op.status === "succeeded"
+        ? "ok"
+        : op.status === "failed"
+          ? "err"
+          : op.status === "outcomeUnknown"
+            ? "warn"
+            : op.status === "cancelled"
+              ? "muted"
+              : "accent";
+    const label =
+      op.status === "succeeded"
+        ? "Verified"
+        : op.status === "outcomeUnknown"
+          ? "Outcome unknown"
+          : op.status.charAt(0).toUpperCase() + op.status.slice(1);
+    const title =
+      op.kind === "aptRefresh"
+        ? "Refresh package lists"
+        : op.kind === "serviceRestart"
+          ? `Restart ${op.targets[0] ?? "service"}`
+          : `Update ${op.targets.length} package${op.targets.length === 1 ? "" : "s"}`;
+    const latest = op.events[op.events.length - 1];
+    return el(
+      "div",
+      { className: "card", style: "padding:14px 16px;" },
+      el(
+        "div",
+        { className: "card-head" },
+        el("div", null, el("strong", null, title), el("span", { className: "muted", style: "margin-left:8px;" }, formatTimestamp(op.updatedAt))),
+        statusPill(tone, label),
+      ),
+      latest ? el("p", { className: "muted" }, latest.detail) : null,
+      el("div", { className: "muted" }, "Operation ", el("code", null, op.id)),
+    );
+  });
+
+  return el("div", { className: "main-inner" }, ...rows);
+}
+
+function kv(label: string, value: string): HTMLElement {
+  return el("div", { className: "kv-row" }, el("dt", null, label), el("dd", null, el("code", null, value)));
+}
+
+function bulletCard(title: string, items: string[]): HTMLElement {
+  return el(
+    "div",
+    { className: "card", style: "background:var(--surface-subtle);padding:12px 14px;" },
+    el("h3", null, title),
+    items.length > 0
+      ? el("ul", { style: "margin:4px 0 0 18px;padding:0;font-size:12.5px;color:var(--ink-secondary);" }, ...items.map((x) => el("li", null, x)))
+      : el("p", { className: "muted" }, "None listed."),
+  );
+}

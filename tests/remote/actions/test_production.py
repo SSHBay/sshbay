@@ -1,0 +1,207 @@
+from contextlib import contextmanager
+from datetime import datetime, timedelta, timezone
+import json
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+import uuid
+
+SOURCE = Path(__file__).resolve().parents[3] / "src" / "remote" / "actions"
+sys.path.insert(0, str(SOURCE))
+
+from contract import EffectNotStarted, Rejected, decode_request
+from journal import Journal
+from production_policy import (
+    FORBIDDEN_SERVICES, valid_production_targets,
+    validate_production_policy, validate_production_transaction,
+)
+from service import ActionService
+
+
+def sample_policy(machine="a" * 32, **overrides):
+    policy = {
+        "protocol": 1,
+        "mode": "production",
+        "machineId": machine,
+        "allowedServices": ["pm2-gunbot.service", "fail2ban.service", "postfix@-.service", "docker.service"],
+        "apt": {
+            "allowRefresh": True,
+            "allowPackageUpdate": True,
+            "maxPackagesPerOperation": 20,
+            "allowRemovals": False,
+            "allowDowngrades": False,
+            "allowHeld": False,
+        },
+    }
+    policy.update(overrides)
+    return policy
+
+
+class FakeProductionHost:
+    production = True
+
+    def __init__(self, policy=None):
+        self.machine = "a" * 32
+        self.boot = str(uuid.uuid4())
+        self.policy = validate_production_policy(policy or sample_policy(self.machine), self.machine)
+        self.policy_hash = "b" * 64
+        self.launched = []
+        self.performed = []
+        self.active_jobs = set()
+        self.invocation = "1" * 32
+        self.fail_perform = None
+
+    def capabilities(self):
+        apt = self.policy["apt"]
+        return {
+            "allowedServices": list(self.policy["allowedServices"]),
+            "aptRefresh": apt["allowRefresh"],
+            "packageUpdate": apt["allowPackageUpdate"],
+            "maxPackagesPerOperation": apt["maxPackagesPerOperation"],
+            "policyHash": self.policy_hash,
+        }
+
+    @contextmanager
+    def exclusive(self, wait_seconds=0):
+        yield
+
+    def inspect(self, kind, targets):
+        if kind == "serviceRestart":
+            if len(targets) != 1 or targets[0] not in self.policy["allowedServices"]:
+                raise Rejected("unitPolicyChanged")
+            return {"unit": targets[0], "unitSha256": "c" * 64, "dropInSha256": {},
+                    "invocationId": self.invocation, "mainPid": "1234"}
+        if kind == "aptRefresh":
+            return {"aptSourcesSha256": "d" * 64, "dpkgStatusSha256": "e" * 64, "holds": ["docker-ce"]}
+        if kind == "packageUpdate":
+            rows = [{"name": t, "installedVersion": "1.0-1", "candidateVersion": "1.0-2",
+                     "held": False, "effect": "upgrade"} for t in targets]
+            validated = validate_production_transaction(rows, targets, self.policy["apt"])
+            return {"aptSourcesSha256": "d" * 64, "dpkgStatusSha256": "e" * 64,
+                    "holds": ["docker-ce"], "packages": validated}
+        raise Rejected("invalidRequest")
+
+    def perform(self, manifest):
+        if self.fail_perform:
+            raise self.fail_perform
+        self.performed.append(manifest)
+        if manifest["kind"] == "serviceRestart":
+            self.invocation = "2" * 32
+
+    def launch(self, operation_id, kind="serviceRestart"):
+        self.launched.append((operation_id, kind))
+        self.active_jobs.add(operation_id)
+
+    def job_active(self, operation_id):
+        return operation_id in self.active_jobs
+
+
+class ProductionActionTests(unittest.TestCase):
+    def test_policy_validation_rejects_lockout_services_and_unsafe_apt_flags(self):
+        self.assertEqual("production", validate_production_policy(sample_policy(), "a" * 32)["mode"])
+        for forbidden in sorted(FORBIDDEN_SERVICES):
+            with self.subTest(forbidden=forbidden), self.assertRaises(Rejected):
+                validate_production_policy(sample_policy(allowedServices=[forbidden]), "a" * 32)
+        for bad_apt in (
+            {"allowRemovals": True}, {"allowDowngrades": True}, {"allowHeld": True},
+            {"maxPackagesPerOperation": 0}, {"maxPackagesPerOperation": 21},
+        ):
+            apt = dict(sample_policy()["apt"], **bad_apt)
+            with self.subTest(bad_apt=bad_apt), self.assertRaises(Rejected):
+                validate_production_policy(sample_policy(apt=apt), "a" * 32)
+        with self.assertRaises(Rejected):
+            validate_production_policy(sample_policy(allowedServices=["cron.service", "cron.service"]), "a" * 32)
+        with self.assertRaises(Rejected):
+            validate_production_policy(sample_policy(machineId="f" * 32), "a" * 32)
+
+    def test_production_request_contract_and_transaction_bounds(self):
+        cap = decode_request(json.dumps({"protocol": 1, "verb": "capabilities", "machineId": "a" * 32}).encode(), production=True)
+        self.assertEqual("capabilities", cap["verb"])
+        with self.assertRaises(Rejected):
+            decode_request(json.dumps({"protocol": 1, "verb": "capabilities", "machineId": "a" * 32}).encode(), production=False)
+        self.assertTrue(valid_production_targets("serviceRestart", ["postfix@-.service"]))
+        self.assertFalse(valid_production_targets("serviceRestart", ["ssh.service"]))
+        self.assertFalse(valid_production_targets("serviceRestart", ["a.service", "b.service"]))
+        self.assertTrue(valid_production_targets("packageUpdate", ["curl", "libcurl4t64"]))
+        self.assertFalse(valid_production_targets("packageUpdate", ["curl", "curl"]))
+        self.assertFalse(valid_production_targets("packageUpdate", [f"pkg{i}" for i in range(21)]))
+
+        apt_policy = sample_policy()["apt"]
+        rows = [
+            {"name": "curl", "installedVersion": "8.5.0-2ubuntu10.1", "candidateVersion": "8.5.0-2ubuntu10.2", "held": False, "effect": "upgrade"},
+            {"name": "libcurl4t64", "installedVersion": None, "candidateVersion": "8.5.0-2ubuntu10.2", "held": False, "effect": "add"},
+        ]
+        self.assertEqual(2, len(validate_production_transaction(rows, ["curl"], apt_policy)))
+        for bad_row in (
+            {"name": "curl", "installedVersion": "1.0", "candidateVersion": "2.0", "held": True, "effect": "upgrade"},
+            {"name": "curl", "installedVersion": "1.0", "candidateVersion": "2.0", "held": False, "effect": "remove"},
+            {"name": "curl", "installedVersion": "2.0", "candidateVersion": "1.0", "held": False, "effect": "downgrade"},
+            {"name": "curl", "installedVersion": "1.0", "candidateVersion": "1.0", "held": False, "effect": "upgrade"},
+        ):
+            with self.subTest(bad_row=bad_row), self.assertRaises(Rejected):
+                validate_production_transaction([bad_row], ["curl"], apt_policy)
+
+    def test_production_service_lifecycle_restart_refresh_and_package_upgrade(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            now = datetime(2026, 11, 22, 12, 0, tzinfo=timezone.utc)
+            host = FakeProductionHost()
+            service = ActionService(host, Journal(Path(tmp) / "journal.sqlite3"), clock=lambda: now)
+
+            caps = service.handle({"protocol": 1, "verb": "capabilities", "machineId": host.machine})
+            self.assertTrue(caps["ok"])
+            self.assertIn("pm2-gunbot.service", caps["capabilities"]["allowedServices"])
+
+            for kind, targets in (
+                ("serviceRestart", ["pm2-gunbot.service"]),
+                ("aptRefresh", []),
+                ("packageUpdate", ["curl", "openssl"]),
+            ):
+                inspected = service.handle({"protocol": 1, "verb": "inspect", "machineId": host.machine,
+                                            "kind": kind, "targets": targets})
+                ev = inspected["evidence"]
+                self.assertEqual("ubuntu-production-v1", ev["adapterVersion"])
+                self.assertEqual([], ev["blockers"])
+                if kind == "serviceRestart":
+                    self.assertEqual("pm2-gunbot.service", ev["workload"]["id"])
+                op_id = str(uuid.uuid4())
+                manifest_hash = "9" * 64
+                accepted = service.handle({
+                    "protocol": 1, "verb": "accept", "machineId": host.machine,
+                    "operationId": op_id, "manifestHash": manifest_hash,
+                    "expiresAt": (now + timedelta(minutes=2)).isoformat(),
+                    "revision": ev["revision"],
+                })
+                self.assertEqual("accepted", accepted["status"])
+                self.assertEqual((op_id, kind), host.launched[-1])
+                self.assertTrue(service.worker(op_id))
+                host.active_jobs.discard(op_id)
+                final = service.handle({"protocol": 1, "verb": "status", "machineId": host.machine,
+                                        "operationId": op_id, "manifestHash": manifest_hash})
+                self.assertEqual("completed", final["status"])
+                self.assertTrue(final["verified"])
+
+            # Unlisted service is blocked cleanly during inspect.
+            blocked = service.handle({"protocol": 1, "verb": "inspect", "machineId": host.machine,
+                                      "kind": "serviceRestart", "targets": ["unlisted.service"]})
+            self.assertTrue(blocked["evidence"]["blockers"])
+
+            # EffectNotStarted marks failed cleanly without unknown outcome.
+            inspected = service.handle({"protocol": 1, "verb": "inspect", "machineId": host.machine,
+                                        "kind": "aptRefresh", "targets": []})
+            op_fail = str(uuid.uuid4())
+            service.handle({"protocol": 1, "verb": "accept", "machineId": host.machine,
+                            "operationId": op_fail, "manifestHash": "8" * 64,
+                            "expiresAt": (now + timedelta(minutes=2)).isoformat(),
+                            "revision": inspected["evidence"]["revision"]})
+            host.fail_perform = EffectNotStarted("packageManagerBusy", "locks")
+            self.assertFalse(service.worker(op_fail))
+            host.active_jobs.discard(op_fail)
+            failed = service.handle({"protocol": 1, "verb": "status", "machineId": host.machine,
+                                     "operationId": op_fail, "manifestHash": "8" * 64})
+            self.assertEqual("failed", failed["status"])
+            self.assertFalse(failed["verified"])
+
+
+if __name__ == "__main__":
+    unittest.main()

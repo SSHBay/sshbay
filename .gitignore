@@ -1,0 +1,31 @@
+# Rust
+target/
+
+# Node
+node_modules/
+src/ui/dist/
+
+# Python
+__pycache__/
+*.pyc
+
+# Secrets and local data
+.env
+.env.*
+*.sqlite3
+*.sqlite3-*
+*.db
+*.db-*
+config/.local-*
+config/.nuget/
+
+# Test output
+test-results/
+playwright-report/
+
+# OS
+Thumbs.db
+.DS_Store
+
+# Private commercial strategy and local-only docs (never publish to the public OSS repo)
+docs/private/

@@ -1,0 +1,229 @@
+//! Private local data directory & file security checks.
+//! Ensures VPS Control data lives only in a non-reparse-point directory owned by the
+//! current Windows user without broad read/write ACLs.
+
+use crate::error::{AppError, AppResult};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+/// Resolves and secures `%LOCALAPPDATA%\SSHBay`, migrating legacy `%LOCALAPPDATA%\Hostward` or `VpsControl` data once.
+pub fn prepare_data_dir() -> AppResult<PathBuf> {
+    let base = dirs::data_local_dir()
+        .ok_or_else(|| AppError::forbidden("dataDirUnavailable", "Could not resolve local application data directory."))?;
+    let path = base.join("SSHBay");
+    ensure_private_dir(&path)?;
+    let target_db = path.join("control.sqlite3");
+    if !target_db.exists() {
+        for legacy in ["Hostward", "VpsControl"] {
+            let legacy_dir = base.join(legacy);
+            let legacy_db = legacy_dir.join("control.sqlite3");
+            if legacy_db.is_file() {
+                let _ = fs::copy(&legacy_db, &target_db);
+                for side in ["control.sqlite3-wal", "control.sqlite3-shm", "web-server.json"] {
+                    let src = legacy_dir.join(side);
+                    if src.is_file() {
+                        let _ = fs::copy(&src, path.join(side));
+                    }
+                }
+                break;
+            }
+        }
+    }
+    Ok(path)
+}
+
+/// Ensures `dir` exists, is not a reparse point / symlink, and is restricted to the current user.
+pub fn ensure_private_dir(dir: &Path) -> AppResult<()> {
+    if !dir.exists() {
+        fs::create_dir_all(dir)?;
+        #[cfg(windows)]
+        apply_windows_private_acl(dir, true)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
+        }
+    }
+    let meta = fs::symlink_metadata(dir)?;
+    if !meta.is_dir() || is_reparse_point(&meta) {
+        return Err(AppError::forbidden(
+            "unsafeDataDir",
+            "Application data directory must be a regular non-reparse directory.",
+        ));
+    }
+    Ok(())
+}
+
+/// Rejects symlinks, reparse points, and directories for data files.
+pub fn check_regular_file(path: &Path) -> AppResult<()> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) => {
+            if !meta.is_file() || is_reparse_point(&meta) {
+                return Err(AppError::forbidden(
+                    "unsafeDataFile",
+                    "Application data file must be a regular non-reparse file.",
+                ));
+            }
+            Ok(())
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(err.into()),
+    }
+}
+
+/// Writes a file atomically in the same directory using a unique temp file + rename.
+pub fn write_atomic(path: &Path, bytes: &[u8]) -> AppResult<()> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| AppError::internal("Target file has no parent directory."))?;
+    ensure_private_dir(parent)?;
+    check_regular_file(path)?;
+    let tmp = parent.join(format!(
+        ".{}.{}.tmp",
+        path.file_name().and_then(|n| n.to_str()).unwrap_or("vps"),
+        uuid::Uuid::new_v4().simple()
+    ));
+    let write_res = (|| -> std::io::Result<()> {
+        let mut opts = fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        use std::io::Write;
+        let mut file = opts.open(&tmp)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        Ok(())
+    })();
+    if let Err(err) = write_res {
+        let _ = fs::remove_file(&tmp);
+        return Err(err.into());
+    }
+    #[cfg(windows)]
+    {
+        if let Err(err) = apply_windows_private_acl(&tmp, false) {
+            let _ = fs::remove_file(&tmp);
+            return Err(err);
+        }
+    }
+    if let Err(err) = fs::rename(&tmp, path) {
+        // On Windows fs::rename can fail if destination exists; remove & retry once atomically.
+        #[cfg(windows)]
+        {
+            let _ = fs::remove_file(path);
+            if fs::rename(&tmp, path).is_ok() {
+                return Ok(());
+            }
+        }
+        let _ = fs::remove_file(&tmp);
+        return Err(err.into());
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn is_reparse_point(meta: &fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+    meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+}
+
+#[cfg(not(windows))]
+fn is_reparse_point(meta: &fs::Metadata) -> bool {
+    meta.file_type().is_symlink()
+}
+
+#[cfg(windows)]
+fn apply_windows_private_acl(path: &Path, is_dir: bool) -> AppResult<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Foundation::{CloseHandle, LocalFree, ERROR_SUCCESS, HANDLE};
+    use windows_sys::Win32::Security::Authorization::{
+        SetEntriesInAclW, SetNamedSecurityInfoW, EXPLICIT_ACCESS_W, GRANT_ACCESS,
+        SE_FILE_OBJECT, TRUSTEE_IS_SID, TRUSTEE_IS_USER, TRUSTEE_W,
+    };
+    use windows_sys::Win32::Security::{
+        GetTokenInformation, TokenUser, ACL, CONTAINER_INHERIT_ACE, DACL_SECURITY_INFORMATION,
+        NO_INHERITANCE, OBJECT_INHERIT_ACE, PROTECTED_DACL_SECURITY_INFORMATION, TOKEN_QUERY,
+        TOKEN_USER,
+    };
+    use windows_sys::Win32::Storage::FileSystem::FILE_ALL_ACCESS;
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+
+    unsafe {
+        let mut token: HANDLE = std::ptr::null_mut();
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 {
+            return Err(AppError::forbidden("aclError", "Could not query current Windows user token."));
+        }
+        let mut needed: u32 = 0;
+        GetTokenInformation(token, TokenUser, std::ptr::null_mut(), 0, &mut needed);
+        let mut buf = vec![0u8; needed as usize];
+        let ok = GetTokenInformation(
+            token,
+            TokenUser,
+            buf.as_mut_ptr().cast(),
+            needed,
+            &mut needed,
+        );
+        CloseHandle(token);
+        if ok == 0 {
+            return Err(AppError::forbidden("aclError", "Could not read current Windows user SID."));
+        }
+        let token_user = &*(buf.as_ptr() as *const TOKEN_USER);
+        let sid = token_user.User.Sid;
+
+        let ea = EXPLICIT_ACCESS_W {
+            grfAccessPermissions: FILE_ALL_ACCESS,
+            grfAccessMode: GRANT_ACCESS,
+            grfInheritance: if is_dir {
+                CONTAINER_INHERIT_ACE | OBJECT_INHERIT_ACE
+            } else {
+                NO_INHERITANCE
+            },
+            Trustee: TRUSTEE_W {
+                pMultipleTrustee: std::ptr::null_mut(),
+                MultipleTrusteeOperation: 0,
+                TrusteeForm: TRUSTEE_IS_SID,
+                TrusteeType: TRUSTEE_IS_USER,
+                ptstrName: sid.cast(),
+            },
+        };
+        let mut dacl: *mut ACL = std::ptr::null_mut();
+        let status = SetEntriesInAclW(1, &ea, std::ptr::null_mut(), &mut dacl);
+        if status != ERROR_SUCCESS {
+            return Err(AppError::forbidden("aclError", "Could not construct private Windows ACL."));
+        }
+        let mut wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+        let set_status = SetNamedSecurityInfoW(
+            wide.as_mut_ptr(),
+            SE_FILE_OBJECT,
+            DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            dacl,
+            std::ptr::null_mut(),
+        );
+        LocalFree(dacl.cast());
+        if set_status != ERROR_SUCCESS {
+            return Err(AppError::forbidden("aclError", "Could not apply private Windows ACL."));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn atomic_write_and_private_dir_succeed() {
+        let dir = tempfile::tempdir().unwrap();
+        let target_dir = dir.path().join("private");
+        ensure_private_dir(&target_dir).unwrap();
+        let file = target_dir.join("sample.json");
+        write_atomic(&file, br#"{"ok":true}"#).unwrap();
+        assert_eq!(fs::read_to_string(&file).unwrap(), r#"{"ok":true}"#);
+        check_regular_file(&file).unwrap();
+    }
+}

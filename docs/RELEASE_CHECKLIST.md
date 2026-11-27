@@ -1,0 +1,52 @@
+# SSHBay Release Checklist
+
+Authoritative pre-public-release and per-release gate checklist. **Do not push a public GitHub repository or publish installers until every blocking item (`[ ]`) for that release scope is verified.**
+
+---
+
+## 1. Public Repository Hygiene & Private Asset Separation
+
+- [x] **Separate commercial strategy (`docs/private/`):** Moved `COMMERCIAL_STRATEGY.md` to private Pro repository `C:\Projects\sshbay-pro\docs\COMMERCIAL_STRATEGY.md` and kept `docs/private/` in `.gitignore`.
+- [x] **Separate personal operational logs & maintenance scripts:** Moved `tasks/`, internal operational plans/prompts, legacy API schema fixture, and `scripts/maintenance/*` to `C:\Projects\vps-ops-private\`.
+- [x] **Remove personal defaults from application source:** Replaced seeded default server profile with clean empty-state onboarding (`OS-02`).
+- [x] **Sanitize test fixtures:** Generic example fixtures used across Rust, Python, and Playwright tests.
+- [x] **Initialize clean local Git history:** Run `git init -b main` on the sanitized tree with zero private files, personal hostnames, or historical operational logs in commits.
+- [ ] **Final secret scan before first remote push:** Audit `git log` / tree with `gitleaks` or regex scan prior to pushing publicly to `github.com/sshbay`.
+
+## 2. Website URL & Truthful Claims Gate
+
+- [x] **Official domain registered & configured centrally:** `PRO_WEBSITE_URL` set to `https://sshbay.com/pro` in `src/desktop/src/edition.rs` (ADR-003).
+- [x] **Automated URL & release-gate check passes:** `./scripts/Check-ReleaseGates.ps1 -Release` and `SSHBAY_RELEASE_CHECK=1 cargo test --manifest-path src/desktop/Cargo.toml` pass cleanly.
+- [ ] **Website live check (Milestone 3 blocker before public v0.1.0 launch):** Confirm `https://sshbay.com/pro` resolves live over HTTPS (HTTP 200) before publishing links or tagging `v0.1.0`.
+- [x] **Truthful feature status audit:** All unbuilt Pro capabilities in `src/ui/src/pro-catalog.ts` and `docs/EDITION_COMPARISON.md` are marked `Planned`.
+
+## 3. Architecture, Data Safety & Upgrade Integrity
+
+- [x] **Edition boundary check:** No Open Source capability gated or degraded; security fixes shared across editions.
+- [x] **SQLite schema versioning & data migration:** `%LOCALAPPDATA%\SSHBay\control.sqlite3` automatically migrates once from legacy `Hostward` or `VpsControl` directories; `PRAGMA user_version = 1` + fail-closed guard + `pro_*` round-trip tests pass.
+- [x] **Clean helper naming & protocol v1:** `/usr/local/libexec/sshbay-action` + installer scripts (`scripts/Install-UbuntuProductionActions.*`) updated consistently ahead of `v0.1.0`.
+- [x] **External link security check:** `open_url_in_browser` stays `http://127.0.0.1:` loopback-only; `open_external_link` allows only allowlisted `"pro"` over `https://`.
+
+## 4. Security, Privacy & License Compliance
+
+- [x] **Security invariants verified (`SECURITY.md`):** No credential capture, strict pinned `known_hosts`, `127.0.0.1`-only web access, root-owned allowlisted helper, outbound SSRF protections, Windows lock/suspend teardown.
+- [x] **Zero-warning Clippy CI gate enabled:** `cargo clippy --manifest-path src/desktop/Cargo.toml --all-targets -- -D warnings` enforced in `.github/workflows/ci.yml`.
+- [x] **Offline MIT & third-party license audit passes (`./scripts/Check-ReleaseGates.ps1 -Release`):** Zero GPL/AGPL/LGPL/SSPL/BUSL or unspecified licenses across Windows-target Rust crates and `package-lock.json` (`MPL-2.0` Rust transitive crates and dev-only npm tools compatible with MIT & Pro attribution).
+- [ ] **Release-tag vulnerability audit:** Run online `cargo audit` and `npm audit` before public tagging.
+
+## 5. Automated Test & CI Quality Gates
+
+Re-run cleanly on the release commit before packaging:
+
+- [ ] **Frontend type-check & production bundle:** `npm --prefix src/ui run build` → 0 errors/warnings.
+- [ ] **Rust backend tests & Clippy:** `cargo test --manifest-path src/desktop/Cargo.toml` and `cargo clippy --manifest-path src/desktop/Cargo.toml --all-targets -- -D warnings` → all pass, 0 warnings.
+- [ ] **Remote Python tests:** `python -m unittest discover -s tests/remote/actions -p "test_*.py" -v` and `tests/remote/checks` → 100% pass.
+- [ ] **Playwright UI + Accessibility (WCAG 2.2 AA):** `npm --prefix src/ui test` → all pass, `axe-core` = `0` violations, English-only UI.
+- [ ] **CI `<500` line rule & release gates:** `./scripts/Check-ReleaseGates.ps1 -Release` → exit 0.
+
+## 6. Packaging, Signing & Release Distribution (Milestone 3)
+
+- [ ] **Build NSIS installer:** `cd src/desktop; cargo tauri build --bundles nsis` succeeds cleanly.
+- [ ] **Code signing:** Sign and timestamp installer `.exe` and app binary cleanly.
+- [ ] **Clean-VM install smoke test:** Install on clean Windows, verify onboarding, and verify upgrade/reinstall preserves `%LOCALAPPDATA%\SSHBay\`.
+- [ ] **Documentation & release artifacts ready:** `README.md` screenshots/steps updated, `CHANGELOG.md` + SHA-256 checksums prepared, GitHub org `github.com/sshbay` and website live.

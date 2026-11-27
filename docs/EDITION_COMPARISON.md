@@ -1,0 +1,97 @@
+# SSHBay Edition Comparison
+
+Authoritative source for what each edition contains. Priorities and effort live in [FEATURE_ROADMAP.md](FEATURE_ROADMAP.md); strategy in [PRODUCT_STRATEGY.md](PRODUCT_STRATEGY.md).
+
+> **No Pro-exclusive feature is shipped yet.** Every Pro row below is `Planned (Pro)`. The in-app comparison is rendered directly from the typed catalog in `src/ui/src/pro-catalog.ts` (`status: "planned"`), never claiming unbuilt features as available.
+
+## Boundary principles (Approved)
+
+- Everything SSHBay does today stays in Open Source, forever.
+- Open Source covers one operator managing servers by hand, well. Pro covers doing the same work faster, across many servers, unattended, with history, reports and integrations.
+- No artificial caps on existing behaviour. (The current limits such as 128 servers, 20 packages per operation, 32 tunnel presets per server and 8 recovery attestations per server are safety and sanity bounds in the code, not upsell limits. Do not tighten them to create a Pro gap.)
+- Essential security fixes ship to both editions at the same time.
+
+## Comparison
+
+Status values: `Implemented (OS)`, `Planned (OS)`, `Planned (Pro)`.
+
+### Server management and fleet
+
+| Capability | Open Source (MIT) | SSHBay Pro | Status |
+| --- | --- | --- | --- |
+| Server registry from `~/.ssh/config` aliases, search, environment tags | Yes (up to 128 servers) | Same | Implemented (OS) |
+| Pinned host-key trust, per-server View / Guided actions / Shell permissions | Yes | Same | Implemented (OS) |
+| Fleet-wide bulk operations with staged rollout (canary, tag groups) | No | Yes | Planned (Pro) |
+| Client / project workspaces | No | Yes | Planned (Pro) |
+
+### Monitoring and history
+
+| Capability | Open Source (MIT) | SSHBay Pro | Status |
+| --- | --- | --- | --- |
+| Live CPU, memory, disk, uptime while the app is open | Yes | Same | Implemented (OS) |
+| 1h / 24h / 7d history from local SQLite rollups (7-day retention) | Yes | Same | Implemented (OS) |
+| Local threshold flags (CPU / RAM / disk) in Fleet and Overview | Yes | Same | Implemented (OS) |
+| Long-term retention (beyond 7 days), trends, capacity forecasting | No | Yes | Planned (Pro) |
+
+### Health checks and alerting
+
+| Capability | Open Source (MIT) | SSHBay Pro | Status |
+| --- | --- | --- | --- |
+| Public HTTPS health checks run on demand (private/loopback targets blocked) | Yes | Same | Implemented (OS) |
+| Scheduled background checks and external alerts (toast, webhook, email) | No | Yes | Planned (Pro) |
+
+### Guided operations and automation
+
+| Capability | Open Source (MIT) | SSHBay Pro | Status |
+| --- | --- | --- | --- |
+| Systemd and Docker workload inventory, bounded 60-line logs | Yes | Same | Implemented (OS) |
+| APT update view (security / Ubuntu / third-party / held) | Yes | Same | Implemented (OS) |
+| Guided allowlisted restarts and version-pinned package updates (up to 20 packages) with dry-run, SHA-256 manifest, approval and verification via the root-owned helper | Yes | Same | Implemented (OS) |
+| Scheduled maintenance windows and unattended allowlisted automation | No | Yes | Planned (Pro) |
+
+### Security and compliance
+
+| Capability | Open Source (MIT) | SSHBay Pro | Status |
+| --- | --- | --- | --- |
+| On-demand diagnostics: listening ports, firewall, sessions, top processes, container stats | Yes | Same | Implemented (OS) |
+| Windows lock/suspend closes sessions, terminals and tunnels | Yes | Same | Implemented (OS) |
+| Scheduled security posture audits, drift detection, CVE correlation | No | Yes | Planned (Pro) |
+
+### Terminal, files and tunnels
+
+| Capability | Open Source (MIT) | SSHBay Pro | Status |
+| --- | --- | --- | --- |
+| Native ConPTY + OpenSSH terminal, saved command snippets | Yes | Same | Implemented (OS) |
+| SSH tunnel manager (`-N -L`, up to 32 presets per server) | Yes | Same | Implemented (OS) |
+| Read-only remote file browser (256 entries, 128 KiB preview) | Yes | Same | Implemented (OS) |
+| Validated remote config editing with diff, syntax check and auto-backup | No | Yes | Planned (Pro) |
+
+### Reporting and exports
+
+| Capability | Open Source (MIT) | SSHBay Pro | Status |
+| --- | --- | --- | --- |
+| Operation activity log (90-day local history) | Yes | Same | Implemented (OS) |
+| Manual backup and restore-drill attestations (up to 8 per server) | Yes | Same | Implemented (OS) |
+| Client-ready reports and exports (PDF / Markdown / CSV / JSON) | No | Yes | Planned (Pro) |
+
+### Workspace and team
+
+| Capability | Open Source (MIT) | SSHBay Pro | Status |
+| --- | --- | --- | --- |
+| Command palette (`Ctrl+K`), dark / light / system themes | Yes | Same | Implemented (OS) |
+| Loopback-only "Serve in browser" with a 256-bit ephemeral token | Yes | Same | Implemented (OS) |
+| Encrypted multi-device settings sync, shared policy templates | No | Yes | Planned (Pro) |
+| Headless CLI and local automation API | Undecided | Undecided | Planned (needs owner decision) |
+
+### AI assistance
+
+| Capability | Open Source (MIT) | SSHBay Pro | Status |
+| --- | --- | --- | --- |
+| Opt-in assistant with bring-your-own model and redaction preview | No | Yes | Planned (Pro, low priority) |
+
+### Licensing and support
+
+| Capability | Open Source (MIT) | SSHBay Pro | Status |
+| --- | --- | --- | --- |
+| License | MIT | Commercial (Perpetual fallback + 1-year updates, offline Ed25519 key) | Planned (Pro, ADR-004) |
+| Support | Community (GitHub issues) | Priority support | Planned (Pro) |

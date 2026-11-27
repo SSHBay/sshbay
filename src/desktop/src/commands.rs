@@ -1,0 +1,374 @@
+//! Unified command dispatcher shared by Tauri desktop IPC and optional Web Access HTTP API.
+
+use crate::error::{AppError, AppResult};
+use crate::helper;
+use crate::ssh::list_ssh_config_aliases;
+use crate::state::AppState;
+use crate::storage::ServerAccess;
+use crate::web_server::DispatchFn;
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::collections::HashSet;
+use std::sync::Arc;
+
+pub fn make_dispatch(state: Arc<AppState>) -> DispatchFn {
+    Arc::new(move |cmd, args| {
+        let state = state.clone();
+        Box::pin(async move { dispatch_command(state, &cmd, args).await })
+    })
+}
+
+pub async fn dispatch_command(state: Arc<AppState>, cmd: &str, args: Value) -> AppResult<Value> {
+    if let Some(res) = crate::commands_extra::dispatch_extra(state.clone(), cmd, args.clone()).await {
+        return res;
+    }
+    match cmd {
+        "list_ssh_aliases" => Ok(json!(list_ssh_config_aliases())),
+        "list_fleet" => {
+            let profiles = state.store.list_servers()?;
+            let entries: Vec<_> = profiles
+                .into_iter()
+                .map(|p| state.observations.snapshot(p))
+                .collect();
+            Ok(serde_json::to_value(entries).unwrap_or(Value::Array(vec![])))
+        }
+        "get_server_detail" => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct Input {
+                server_id: String,
+            }
+            let input: Input = parse_args(args)?;
+            let profile = state.store.get_server(&input.server_id)?;
+            let mut snap = state.observations.snapshot(profile.clone());
+            let caps = if profile.access.guided_actions && snap.connection.state == "connected" {
+                state
+                    .actions
+                    .read_capabilities(&input.server_id, false, false)
+                    .await
+            } else {
+                None
+            };
+            if let Some(ref c) = caps {
+                let allowed: HashSet<&str> = c.allowed_services.iter().map(String::as_str).collect();
+                if let Some(ref mut w) = snap.workloads {
+                    for item in &mut w.items {
+                        if item.kind == "systemd" && item.owner == "Systemd" && allowed.contains(item.id.as_str()) {
+                            item.guided_restart = true;
+                            item.detail = "Allowlisted systemd service. Preview verifies unit identity and root policy.".into();
+                        }
+                    }
+                }
+                if c.package_update {
+                    if let Some(ref mut u) = snap.updates {
+                        for pkg in &mut u.items {
+                            if matches!(pkg.category.as_str(), "security" | "ubuntu" | "vendor")
+                                && pkg.candidate.is_some()
+                            {
+                                pkg.eligible = true;
+                                pkg.reason = "Preview verifies exact version-pinned upgrade, holds and dpkg state.".into();
+                            }
+                        }
+                    }
+                }
+            }
+            let operations = state.actions.list_operations(&input.server_id)?;
+            Ok(json!({
+                "snapshot": snap,
+                "capabilities": caps,
+                "operations": operations,
+            }))
+        }
+        "add_server" => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct Input {
+                display_name: String,
+                alias: String,
+            }
+            let input: Input = parse_args(args)?;
+            let profile = state.store.add_server(&input.display_name, &input.alias)?;
+            state.emit("fleet-changed", json!({ "serverId": profile.id }));
+            Ok(serde_json::to_value(profile).unwrap_or(Value::Null))
+        }
+        "edit_server" => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct Input {
+                server_id: String,
+                generation: i64,
+                display_name: String,
+                alias: String,
+            }
+            let input: Input = parse_args(args)?;
+            let (profile, alias_changed) = state.store.edit_server(
+                &input.server_id,
+                input.generation,
+                &input.display_name,
+                &input.alias,
+            )?;
+            if alias_changed {
+                state.observations.disconnect(&input.server_id);
+                state.terminals.close_for_server(&input.server_id);
+                state.tunnels.stop_for_server(&input.server_id);
+                state.actions.invalidate_server(&input.server_id);
+            }
+            state.emit("fleet-changed", json!({ "serverId": profile.id }));
+            Ok(serde_json::to_value(profile).unwrap_or(Value::Null))
+        }
+        "delete_server" => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct Input {
+                server_id: String,
+                generation: i64,
+            }
+            let input: Input = parse_args(args)?;
+            state.observations.disconnect(&input.server_id);
+            state.terminals.close_for_server(&input.server_id);
+            state.tunnels.stop_for_server(&input.server_id);
+            state.actions.invalidate_server(&input.server_id);
+            state.store.delete_server(&input.server_id, input.generation)?;
+            state.emit("fleet-changed", json!({ "serverId": input.server_id }));
+            Ok(json!({ "deleted": true }))
+        }
+        "set_access" => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct Input {
+                server_id: String,
+                generation: i64,
+                policy_revision: i64,
+                access: ServerAccess,
+            }
+            let input: Input = parse_args(args)?;
+            let profile = state.store.set_access(
+                &input.server_id,
+                input.generation,
+                input.policy_revision,
+                input.access,
+            )?;
+            // Fix #7: keep live monitoring connected when View stays enabled; only revoke disallowed surfaces.
+            state.actions.invalidate_plans_for(&input.server_id);
+            if !profile.access.view {
+                state.observations.disconnect(&input.server_id);
+                state.terminals.close_for_server(&input.server_id);
+                state.tunnels.stop_for_server(&input.server_id);
+            } else if !profile.access.interactive_shell {
+                state.terminals.close_for_server(&input.server_id);
+            }
+            state.emit("fleet-changed", json!({ "serverId": profile.id }));
+            Ok(serde_json::to_value(profile).unwrap_or(Value::Null))
+        }
+        "connect_server" => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct Input {
+                server_id: String,
+                generation: i64,
+            }
+            let input: Input = parse_args(args)?;
+            let snap = state
+                .observations
+                .connect(&input.server_id, input.generation)
+                .await?;
+            Ok(serde_json::to_value(snap).unwrap_or(Value::Null))
+        }
+        "disconnect_server" => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct Input {
+                server_id: String,
+            }
+            let input: Input = parse_args(args)?;
+            state.observations.disconnect(&input.server_id);
+            state.terminals.close_for_server(&input.server_id);
+            state.tunnels.stop_for_server(&input.server_id);
+            state.actions.invalidate_server(&input.server_id);
+            Ok(json!({ "disconnected": true }))
+        }
+        "refresh_server" => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct Input {
+                server_id: String,
+                #[serde(default = "default_true")]
+                metrics: bool,
+                #[serde(default = "default_true")]
+                workloads: bool,
+                #[serde(default = "default_true")]
+                updates: bool,
+            }
+            let input: Input = parse_args(args)?;
+            state
+                .observations
+                .trigger_refresh(&input.server_id, input.metrics, input.workloads, input.updates);
+            Ok(json!({ "queued": true }))
+        }
+        "read_workload_logs" => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct Input {
+                server_id: String,
+                kind: String,
+                target_id: String,
+                #[serde(default = "default_lines")]
+                lines: u16,
+            }
+            let input: Input = parse_args(args)?;
+            let logs = state
+                .observations
+                .read_workload_logs(&input.server_id, &input.kind, &input.target_id, input.lines)
+                .await?;
+            Ok(serde_json::to_value(logs).unwrap_or(Value::Null))
+        }
+        "preview_action" => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct Input {
+                server_id: String,
+                generation: i64,
+                kind: String,
+                targets: Vec<String>,
+            }
+            let input: Input = parse_args(args)?;
+            let plan = state
+                .actions
+                .create_plan(&input.server_id, input.generation, &input.kind, input.targets)
+                .await?;
+            Ok(serde_json::to_value(plan).unwrap_or(Value::Null))
+        }
+        "cancel_action" => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct Input {
+                server_id: String,
+                plan_id: String,
+                manifest_hash: String,
+            }
+            let input: Input = parse_args(args)?;
+            let op = state
+                .actions
+                .cancel_plan(&input.server_id, &input.plan_id, &input.manifest_hash)?;
+            Ok(serde_json::to_value(op).unwrap_or(Value::Null))
+        }
+        "approve_action" => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct Input {
+                server_id: String,
+                plan_id: String,
+                manifest_hash: String,
+            }
+            let input: Input = parse_args(args)?;
+            let op = state
+                .actions
+                .approve_plan(&input.server_id, &input.plan_id, &input.manifest_hash)
+                .await?;
+            Ok(serde_json::to_value(op).unwrap_or(Value::Null))
+        }
+        "get_production_helper" => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct Input {
+                server_id: String,
+                #[serde(default)]
+                refresh: bool,
+            }
+            let input: Input = parse_args(args)?;
+            let status = helper::get_helper_status(
+                &state.store,
+                &state.observations,
+                &state.actions,
+                &input.server_id,
+                input.refresh,
+            )
+            .await?;
+            Ok(serde_json::to_value(status).unwrap_or(Value::Null))
+        }
+        "install_production_helper" => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct Input {
+                server_id: String,
+                generation: i64,
+                allowed_services: Vec<String>,
+            }
+            let input: Input = parse_args(args)?;
+            let result = helper::try_install_helper(
+                &state.data_dir,
+                &state.store,
+                &state.observations,
+                &state.actions,
+                &input.server_id,
+                input.generation,
+                &input.allowed_services,
+            )
+            .await?;
+            Ok(serde_json::to_value(result).unwrap_or(Value::Null))
+        }
+        "list_terminals" => Ok(serde_json::to_value(state.terminals.list()).unwrap_or(Value::Array(vec![]))),
+        "open_terminal" => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct Input {
+                server_id: String,
+                generation: i64,
+                #[serde(default = "default_cols")]
+                cols: u16,
+                #[serde(default = "default_rows")]
+                rows: u16,
+            }
+            let input: Input = parse_args(args)?;
+            let info = state
+                .terminals
+                .open(&input.server_id, input.generation, input.cols, input.rows)
+                .await?;
+            Ok(serde_json::to_value(info).unwrap_or(Value::Null))
+        }
+        "terminal_write" => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct Input {
+                session_id: String,
+                data: String,
+            }
+            let input: Input = parse_args(args)?;
+            state.terminals.write(&input.session_id, &input.data)?;
+            Ok(json!({ "ok": true }))
+        }
+        "terminal_resize" => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct Input {
+                session_id: String,
+                cols: u16,
+                rows: u16,
+            }
+            let input: Input = parse_args(args)?;
+            state.terminals.resize(&input.session_id, input.cols, input.rows)?;
+            Ok(json!({ "ok": true }))
+        }
+        "close_terminal" => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct Input {
+                session_id: String,
+            }
+            let input: Input = parse_args(args)?;
+            state.terminals.close(&input.session_id)?;
+            Ok(json!({ "closed": true }))
+        }
+        _ => Err(AppError::not_found("unknownCommand", format!("Unknown command: {cmd}"))),
+    }
+}
+
+fn default_true() -> bool { true }
+fn default_lines() -> u16 { 60 }
+fn default_cols() -> u16 { 100 }
+fn default_rows() -> u16 { 30 }
+
+fn parse_args<T: for<'de> Deserialize<'de>>(args: Value) -> AppResult<T> {
+    serde_json::from_value(args)
+        .map_err(|e| AppError::bad_request("invalidArguments", format!("Invalid command arguments: {e}")))
+}

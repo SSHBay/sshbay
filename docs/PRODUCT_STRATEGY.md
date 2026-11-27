@@ -1,0 +1,73 @@
+# SSHBay Product Strategy
+
+Authoritative source for: vision, edition philosophy, personas, positioning, in-app Pro presentation rules and the milestone process. Other topics live elsewhere:
+
+| Topic | Authoritative file |
+| --- | --- |
+| Feature list per edition | [EDITION_COMPARISON.md](EDITION_COMPARISON.md) |
+| Prioritized work items and status | [FEATURE_ROADMAP.md](FEATURE_ROADMAP.md) |
+| Architecture and licensing mechanics | [ARCHITECTURE_DECISIONS.md](ARCHITECTURE_DECISIONS.md) |
+| Pre-release gates | [RELEASE_CHECKLIST.md](RELEASE_CHECKLIST.md) |
+| Competitors, pricing, Pro feature evaluation (private repo) | `C:\Projects\sshbay-pro\docs\COMMERCIAL_STRATEGY.md` |
+
+Status legend used in all strategy docs: **Proposed** = written by the agent, not yet approved by the owner. **Approved** = owner confirmed. **Implemented** = built and verified.
+
+## 1. Two editions
+
+- **SSHBay Open Source** (MIT, public GitHub): a complete, professional product. It is not a trial and not crippleware. Essential security fixes always ship to both editions.
+- **SSHBay Pro** (commercial): substantial extra value that saves recurring time: automation, fleet efficiency, deeper analysis, reporting and professional workflows. People buy it because it is worth it, not because Open Source was made worse.
+
+Rules that bind both editions:
+
+1. No existing Open Source capability is removed, throttled or hidden behind Pro to push upgrades.
+2. A feature is advertised as available only after it is implemented and verified. Everything else is labelled **Planned**.
+3. Upgrading Open Source to Pro keeps all settings and data (see ADR-002).
+4. SSHBay is local-first with zero telemetry. Pro must not break the security invariants in [SECURITY.md](../SECURITY.md) (no credential capture, pinned host keys, loopback-only web access, allowlisted root helper).
+
+## 2. Personas (Approved)
+
+| Persona | Servers | Likely edition |
+| --- | --- | --- |
+| Solo developer / homelabber | 1–5 | Open Source; advocate and contributor |
+| Freelancer, consultant, small agency | 5–40 client servers | Pro (main buyer: bulk work, reports, alerts) |
+| Small SaaS / DevOps team | 10–100+ | Pro / team (later) |
+
+## 3. Positioning (Approved)
+
+SSHBay is a calm, native Windows workspace that manages Linux (Ubuntu) servers over the OpenSSH setup users already have — whether cloud VPS, bare-metal, or homelab. Differentiators: no agent or daemon on the server, no credential capture, pinned host keys, and every server change goes through dry-run preview, SHA-256 manifest, approval and verified outcome via a root-owned allowlisted helper (`/usr/local/libexec/sshbay-action`). Competitors are mostly SSH clients with cloud vaults (Termius, Royal TS, MobaXterm), Apple-only monitors (ServerCat), or server-side dashboards (Cockpit, Netdata).
+
+## 4. In-app SSHBay Pro presentation (Implemented in Milestone 1)
+
+Locations matching `src/ui/src/chrome.ts`, `view-router.ts`, `views/settings.ts`, `app-actions.ts`:
+
+1. **Dedicated "SSHBay Pro" view** (`ViewId = "pro"`, `views/pro.ts`): value overview, Open Source vs. Pro comparison, Pro feature overview with practical value, and "Learn more about SSHBay Pro".
+2. **Quiet sidebar entry** in the sidebar footer above Settings.
+3. **Command palette** entry ("Explore SSHBay Pro").
+4. **Settings → "Edition & licensing" card**, alongside runtime extension status when Pro modules are composed (`views/pro-settings.ts`).
+5. **Contextual notes** only once the referenced Pro feature really exists (e.g., 30d/90d history charts).
+
+Guardrails: no pop-ups or modals, no recurring upgrade prompts, no banners, no disabled "locked" controls, no limits on existing features, no tracking, WCAG 2.2 AA (`0` axe violations). The comparison is rendered from `src/ui/src/pro-catalog.ts` where unbuilt Pro items stay `Planned`.
+
+The link opens the central URL (see §5) through `open_external_link` (allowlisted `"pro"` key over `https://`). The existing `open_url_in_browser` in `src/desktop/src/commands_extra.rs` accepts only `http://127.0.0.1:` (ADR-003).
+
+## 5. Website and URL policy
+
+- **Official domain (Registered):** `https://sshbay.com`
+- **Central Pro URL (ADR-003):** `https://sshbay.com/pro` configured once in `src/desktop/src/edition.rs`. Website development and launch are tracked in [FEATURE_ROADMAP.md](FEATURE_ROADMAP.md) (`WEB-02`) and gated in [RELEASE_CHECKLIST.md](RELEASE_CHECKLIST.md) before public `v0.1.0` tagging.
+- Planned website content: product info and screenshots, detailed edition comparison, pricing and licensing, purchase and download, docs and install guide, changelog, support and contact.
+
+## 6. Collaborative milestone process
+
+The owner and agents refine the roadmap together. For every milestone:
+
+1. Review the current implementation.
+2. Identify opportunities and improvements.
+3. Present recommendations with reasoning.
+4. Discuss alternatives and trade-offs with the owner.
+5. Get explicit approval for material product and architecture decisions.
+6. Implement what was agreed.
+7. Test and validate.
+8. Update the roadmap and these docs.
+9. Recommend the next milestone.
+
+Agents must not finalize the commercial strategy, pricing, license model, activation rules or an irreversible architecture choice on their own, and must not implement the whole roadmap at once.

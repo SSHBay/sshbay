@@ -1,0 +1,256 @@
+import { el, formatAge, icon, isFresh, statusPill } from "../dom";
+import type { PackageItem, ServerDetailPayload } from "../types";
+
+export type PackageGroup = "security" | "ubuntu" | "vendor" | "held" | "unknown";
+
+const GROUPS: Record<PackageGroup, string> = {
+  security: "Ubuntu security",
+  ubuntu: "Ubuntu",
+  vendor: "Third-party",
+  held: "Held (hold)",
+  unknown: "Unclassified",
+};
+
+export interface UpdatesState {
+  group: PackageGroup;
+  selected: string[];
+}
+
+export interface UpdatesCallbacks {
+  onGroup: (g: PackageGroup) => void;
+  onSelection: (next: string[]) => void;
+  onRefreshInventory: () => void;
+  onPreviewRefresh: () => void;
+  onPreviewPackages: (targets: string[]) => void;
+}
+
+export function renderUpdatesView(
+  detail: ServerDetailPayload,
+  state: UpdatesState,
+  cb: UpdatesCallbacks,
+): HTMLElement {
+  const { snapshot, capabilities } = detail;
+  const u = snapshot.updates;
+  if (!u) {
+    return el(
+      "div",
+      { className: "card" },
+      el("div", { className: "empty-state" }, el("strong", null, "No package inventory yet"), el("p", null, "Connect this server to inspect Ubuntu APT updates.")),
+    );
+  }
+
+  const maxPkg = capabilities?.maxPackagesPerOperation ?? 20;
+  const indexFresh = isFresh(u.indexUpdatedAt, 6 * 60 * 60_000);
+  const canGuide = snapshot.profile.access.guidedActions && snapshot.connection.state === "connected";
+
+  const canSelectItem = (pkg: PackageItem) =>
+    canGuide && pkg.eligible && pkg.category !== "held";
+
+  const validSelection = state.selected.filter((name) =>
+    u.items.some((p) => p.name === name && canSelectItem(p)),
+  );
+
+  const counts = (Object.keys(GROUPS) as PackageGroup[]).map((key) => [
+    key,
+    u.items.filter((p) => p.category === key).length,
+  ] as const);
+  const eligibleTotal = u.items.filter((p) => p.eligible && p.category !== "held").length;
+  const currentItems = u.items.filter((p) => p.category === state.group);
+  const selectableInGroup = currentItems.filter(canSelectItem).map((p) => p.name);
+
+  const indexCard = el(
+    "section",
+    { className: "card" },
+    el(
+      "div",
+      { className: "card-head" },
+      el(
+        "div",
+        null,
+        el("h2", null, "APT package lists"),
+        el("div", { className: "muted", style: "margin-top:4px;" }, u.automaticUpdates),
+      ),
+      el(
+        "div",
+        { className: "row-actions" },
+        statusPill(indexFresh ? "ok" : "warn", indexFresh ? `Current · ${formatAge(u.indexUpdatedAt)}` : `Stale · ${formatAge(u.indexUpdatedAt)}`),
+        el(
+          "button",
+          { type: "button", className: "btn sm", onClick: cb.onRefreshInventory },
+          icon("refresh", 14),
+          "Re-read cache",
+        ),
+        canGuide
+          ? el(
+              "button",
+              { type: "button", className: "btn primary sm", onClick: cb.onPreviewRefresh },
+              "Review package list refresh",
+            )
+          : null,
+      ),
+    ),
+    el("p", { className: "muted" }, `Cached inspection: ${formatAge(u.identity.observedAt)}. Refreshing package lists runs apt-get update only (no packages installed; Ubuntu release upgrades excluded).`),
+  );
+
+  const tabs = el(
+    "div",
+    { className: "tabs", role: "group", "aria-label": "Package category" },
+    ...counts.map(([key, count]) =>
+      el(
+        "button",
+        {
+          type: "button",
+          className: "tab-btn",
+          "aria-pressed": state.group === key ? "true" : "false",
+          onClick: () => cb.onGroup(key),
+        },
+        GROUPS[key],
+        el("span", { className: "tab-count", "aria-hidden": "true" }, String(count)),
+      ),
+    ),
+  );
+
+  const summaryLine = `${counts.map(([k, c]) => `${c} ${GROUPS[k]}`).join(" · ")} — ${eligibleTotal} eligible to update (up to ${maxPkg} per operation).`;
+
+  const tbody = el("tbody", null);
+  for (const item of currentItems) {
+    const selectable = canSelectItem(item);
+    const checked = validSelection.includes(item.name);
+    tbody.appendChild(
+      el(
+        "tr",
+        null,
+        el(
+          "td",
+          { style: "width:36px;" },
+          selectable
+            ? el("input", {
+                type: "checkbox",
+                checked,
+                "aria-label": `Select ${item.name}`,
+                onChange: () => {
+                  const next = checked
+                    ? validSelection.filter((x) => x !== item.name)
+                    : validSelection.length < maxPkg
+                      ? [...validSelection, item.name]
+                      : validSelection;
+                  cb.onSelection(next);
+                },
+              })
+            : null,
+        ),
+        el("td", null, el("strong", null, el("code", null, item.name)), el("div", { className: "muted" }, item.origin)),
+        el("td", null, el("code", null, item.installed)),
+        el("td", null, el("code", null, item.candidate ?? "—")),
+        el(
+          "td",
+          null,
+          statusPill(item.category === "held" ? "warn" : item.eligible ? "ok" : "muted", item.category === "held" ? "Hold" : item.eligible ? "Qualified" : "Read-only"),
+          el("div", { className: "muted", style: "margin-top:3px;" }, item.reason),
+        ),
+      ),
+    );
+  }
+
+    const allGroupSelected =
+      selectableInGroup.length > 0 &&
+      selectableInGroup.slice(0, maxPkg).every((n) => validSelection.includes(n));
+    const headerCheck =
+      selectableInGroup.length > 0
+        ? el("input", {
+            type: "checkbox",
+            checked: allGroupSelected,
+            "aria-label": `Select all in ${GROUPS[state.group]}`,
+            onChange: () => {
+              if (allGroupSelected) {
+                cb.onSelection(validSelection.filter((n) => !selectableInGroup.includes(n)));
+              } else {
+                const merged = Array.from(new Set([...validSelection, ...selectableInGroup])).slice(0, maxPkg);
+                cb.onSelection(merged);
+              }
+            },
+          })
+        : null;
+
+    return el(
+      "div",
+      { className: "main-inner" },
+      indexCard,
+      el(
+        "section",
+        { className: "card" },
+        el(
+          "div",
+          { className: "card-head" },
+          el("h2", null, "Package candidates"),
+          el("code", { className: "topbar-chip" }, snapshot.profile.alias),
+        ),
+        el("p", { className: "muted" }, summaryLine),
+        !indexFresh && canGuide
+          ? el(
+              "div",
+              { className: "banner warn" },
+              el("span", null, `APT package lists were last refreshed ${formatAge(u.indexUpdatedAt)}. You can still preview updates below, or refresh lists first for the newest security candidates.`),
+              el("button", { type: "button", className: "btn sm", onClick: cb.onPreviewRefresh }, "Refresh lists"),
+            )
+          : null,
+        tabs,
+        selectableInGroup.length > 0
+          ? el(
+              "div",
+              { className: "row-actions" },
+              el(
+                "button",
+                {
+                  type: "button",
+                  className: "btn sm",
+                  onClick: () => {
+                    const merged = Array.from(new Set([...validSelection, ...selectableInGroup])).slice(0, maxPkg);
+                    cb.onSelection(merged);
+                  },
+                },
+                `Select all in ${GROUPS[state.group]} (${Math.min(selectableInGroup.length, maxPkg)})`,
+              ),
+              validSelection.length > 0
+                ? el("button", { type: "button", className: "btn ghost sm", onClick: () => cb.onSelection([]) }, "Clear selection")
+                : null,
+            )
+          : null,
+        currentItems.length > 0
+          ? el(
+              "div",
+              { className: "table-wrap" },
+              el(
+                "table",
+                { className: "data-table" },
+                el(
+                  "thead",
+                  null,
+                  el("tr", null, el("th", { style: "width:36px;" }, headerCheck), el("th", null, "Package"), el("th", null, "Installed"), el("th", null, "Candidate"), el("th", null, "Policy")),
+                ),
+                tbody,
+              ),
+            )
+          : el("div", { className: "empty-state" }, el("strong", null, "No entries in this category"), el("p", null, "Switch tabs above to inspect other package categories.")),
+        canGuide
+          ? el(
+              "div",
+              { className: "row-actions" },
+              el(
+                "button",
+                {
+                  type: "button",
+                  className: "btn primary",
+                  disabled: validSelection.length === 0,
+                  onClick: () => cb.onPreviewPackages(validSelection),
+                },
+                `Review package change (${validSelection.length})`,
+              ),
+              validSelection.length === 0 && selectableInGroup.length > 0
+                ? el("span", { className: "muted" }, "Tick packages above or click Select all to preview an upgrade.")
+                : null,
+            )
+          : null,
+      ),
+    );
+}

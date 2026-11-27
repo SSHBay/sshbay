@@ -1,0 +1,54 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  ui-and-a11y:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: src/ui/package-lock.json
+      - run: npm --prefix src/ui ci
+      - run: npm --prefix src/ui exec -- playwright install --with-deps chromium
+      - run: npm --prefix src/ui run build
+      - run: npm --prefix src/ui test
+        env:
+          PLAYWRIGHT_CHANNEL: none
+
+  python-remote:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m unittest discover -s tests/remote/actions -p "test_*.py" -v
+      - run: python -m unittest discover -s tests/remote/checks -p "test_*.py" -v
+
+  rust-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: src/ui/package-lock.json
+      - uses: dtolnay/rust-toolchain@stable
+      - run: npm --prefix src/ui ci
+      - run: npm --prefix src/ui run build
+      - run: cargo test --manifest-path src/desktop/Cargo.toml
+      - run: cargo clippy --manifest-path src/desktop/Cargo.toml --all-targets -- -D warnings
+      - name: Source files stay under 500 lines
+        shell: pwsh
+        run: |
+          $over = Get-ChildItem src/desktop/src, src/ui/src -Recurse -File |
+            Where-Object { @(Get-Content $_.FullName).Count -ge 500 }
+          if ($over) { $over | ForEach-Object { Write-Error "$($_.FullName) has 500+ lines" }; exit 1 }

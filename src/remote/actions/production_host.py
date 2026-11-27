@@ -1,0 +1,173 @@
+"""Root-owned production Linux host adapter for allowlisted systemd units and Ubuntu APT."""
+
+from contextlib import contextmanager
+import os
+from pathlib import Path
+import stat
+import time
+
+from contract import CODE, ROOT, EffectNotStarted, Rejected, digest, read_json, require
+from linux_host import file_hash, root_path, run, safe_bytes
+from production_policy import PRODUCTION_POLICY, validate_production_policy
+
+
+def verify_systemd_file(path: Path) -> str:
+    """Verify a root-owned unit or drop-in file, tolerating Ubuntu's /lib -> /usr/lib merge."""
+    path = Path(path)
+    require(path.is_absolute(), "unsafePath")
+    resolved = path.resolve(strict=True)
+    if str(path).startswith("/etc/systemd/"):
+        root_path(path)
+        return file_hash(path)
+    require(str(resolved).startswith(("/usr/lib/systemd/", "/lib/systemd/", "/etc/systemd/")), "unsafePath")
+    root_path(resolved)
+    return file_hash(resolved)
+
+
+class ProductionHost:
+    production = True
+
+    def __init__(self):
+        require(os.name == "posix" and os.geteuid() == 0, "rootRequired")
+        isolated_policy = Path("/etc/sshbay-actions.json")
+        require(not isolated_policy.exists() and not isolated_policy.is_symlink(), "invalidPolicy")
+        raw_policy = read_json(safe_bytes(Path(PRODUCTION_POLICY)))
+        self.machine = safe_bytes(Path("/etc/machine-id"), 64).decode().strip()
+        self.boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+        self.policy = validate_production_policy(raw_policy, self.machine)
+        self.allowed_services = tuple(self.policy["allowedServices"])
+        root_path(Path(ROOT), True)
+        root_path(Path(ROOT) / "state", True)
+        root_path(Path(CODE), True)
+        modules = sorted(Path(CODE).glob("*.py"))
+        require(bool(modules), "helperUnavailable")
+        self.policy_hash = digest({"policy": self.policy,
+                                   "code": {p.name: file_hash(p) for p in modules}})
+        for suffix in ("", "-journal", "-wal", "-shm"):
+            candidate = Path(ROOT) / "state" / ("journal.sqlite3" + suffix)
+            if candidate.exists() or candidate.is_symlink():
+                root_path(candidate)
+
+    def capabilities(self) -> dict:
+        apt = self.policy["apt"]
+        return {
+            "allowedServices": list(self.allowed_services),
+            "aptRefresh": apt["allowRefresh"],
+            "packageUpdate": apt["allowPackageUpdate"],
+            "maxPackagesPerOperation": apt["maxPackagesPerOperation"],
+            "policyHash": self.policy_hash,
+        }
+
+    @contextmanager
+    def exclusive(self, wait_seconds: float = 0):
+        import fcntl
+        path = Path(ROOT) / "state" / "helper.lock"
+        root_path(path)
+        descriptor = os.open(path, os.O_RDWR | os.O_NOFOLLOW)
+        try:
+            deadline = time.monotonic() + wait_seconds
+            while True:
+                try:
+                    fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError as error:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        raise Rejected("hostBusy") from error
+                    time.sleep(min(0.05, remaining))
+            yield
+        finally:
+            os.close(descriptor)
+
+    def inspect(self, kind: str, targets: list[str]) -> dict:
+        from production_apt import ProductionAptBackend
+        if kind == "serviceRestart":
+            require(len(targets) == 1 and targets[0] in self.allowed_services, "unitPolicyChanged")
+            return self.unit(targets[0], require_running=False)
+        if kind == "aptRefresh":
+            return ProductionAptBackend(self).inspect_refresh()
+        if kind == "packageUpdate":
+            return ProductionAptBackend(self).inspect_packages(targets)
+        raise Rejected("invalidRequest")
+
+    def unit(self, name: str, require_running: bool = True) -> dict:
+        require(name in self.allowed_services, "unitPolicyChanged")
+        properties = "Id,LoadState,ActiveState,SubState,InvocationID,MainPID,FragmentPath,DropInPaths,NeedDaemonReload"
+        output = run(["/usr/bin/systemctl", "show", "--no-pager", "--property=" + properties, "--", name])
+        values = dict(line.split("=", 1) for line in output.splitlines() if "=" in line)
+        require(values.get("Id") == name and values.get("NeedDaemonReload") == "no", "unitPolicyChanged")
+        require(values.get("LoadState") == "loaded", "unitNotRunning")
+        if require_running:
+            require(values.get("ActiveState") == "active" and values.get("SubState") == "running", "unitNotRunning")
+            require(len(values.get("InvocationID", "")) == 32, "unitIdentityUnavailable")
+        else:
+            require(values.get("ActiveState") in ("active", "inactive", "failed"), "unitNotRunning")
+            inv = values.get("InvocationID", "")
+            require(inv == "" or len(inv) == 32, "unitIdentityUnavailable")
+        fragment = values.get("FragmentPath", "")
+        require(bool(fragment), "unitPolicyChanged")
+        unit_sha = verify_systemd_file(Path(fragment))
+        drop_ins = {}
+        for drop in values.get("DropInPaths", "").split():
+            if drop:
+                drop_ins[drop] = verify_systemd_file(Path(drop))
+        return {
+            "unit": name,
+            "unitSha256": unit_sha,
+            "dropInSha256": drop_ins,
+            "invocationId": values.get("InvocationID", ""),
+            "mainPid": values.get("MainPID", "0"),
+        }
+
+    def perform(self, manifest: dict) -> None:
+        from production_apt import ProductionAptBackend
+        kind = manifest["kind"]
+        if kind == "serviceRestart":
+            name = manifest["targets"][0]
+            if self.unit(name, require_running=False) != manifest["baseline"]:
+                raise EffectNotStarted("evidenceChanged", "preconditions")
+            run(["/usr/bin/systemctl", "restart", "--", name], timeout=60)
+            deadline = time.monotonic() + 10.0
+            while True:
+                try:
+                    observed = self.unit(name, require_running=True)
+                    if observed["invocationId"] != manifest["baseline"]["invocationId"]:
+                        return
+                except Rejected:
+                    pass
+                if time.monotonic() >= deadline:
+                    raise Rejected("verificationFailed")
+                time.sleep(0.3)
+        elif kind == "aptRefresh":
+            ProductionAptBackend(self).perform_refresh(manifest)
+        elif kind == "packageUpdate":
+            ProductionAptBackend(self).perform_packages(manifest)
+        else:
+            raise Rejected("invalidRequest")
+
+    def launch(self, operation_id: str, kind: str = "serviceRestart") -> None:
+        from contract import operation_id as validate_id
+        validate_id(operation_id)
+        args = [
+            "/usr/bin/systemd-run", "--quiet", "--collect",
+            "--unit=sshbay-action-" + operation_id,
+            "--property=Type=exec",
+            "--property=RuntimeMaxSec=" + ("120" if kind == "serviceRestart" else "300"),
+            "--property=KillMode=control-group",
+            "--property=PrivateTmp=yes",
+            "--property=UMask=0077",
+        ]
+        if kind == "serviceRestart":
+            args.append("--property=PrivateNetwork=yes")
+        args.extend(["/usr/bin/python3", "-I", CODE + "/main.py", "--worker", operation_id])
+        run(args, timeout=15)
+
+    def job_active(self, operation_id: str):
+        from contract import operation_id as validate_id
+        validate_id(operation_id)
+        try:
+            state = run(["/usr/bin/systemctl", "show", "sshbay-action-" + operation_id + ".service",
+                         "--property=ActiveState", "--value"], timeout=5).strip()
+            return state in ("activating", "active", "deactivating", "reloading")
+        except Rejected:
+            return None

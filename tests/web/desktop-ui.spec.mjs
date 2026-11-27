@@ -1,0 +1,540 @@
+import { createRequire } from "node:module";
+import { fileURLToPath } from "node:url";
+
+const requireWeb = createRequire(new URL("../../src/ui/package.json", import.meta.url));
+const { expect, test } = requireWeb("@playwright/test");
+const { default: AxeBuilder } = requireWeb("@axe-core/playwright");
+
+const token = "a".repeat(64);
+const serverId = "10000000-0000-4000-8000-000000000001";
+
+function mockState(options = {}) {
+  const proExtension = Boolean(options.proExtension);
+  const now = new Date().toISOString();
+  let servers = [
+    {
+      profile: {
+        id: serverId,
+        displayName: "Primary VPS",
+        alias: "prod-web-01",
+        generation: 1,
+        policyRevision: 1,
+        access: { view: true, guidedActions: true, interactiveShell: true },
+        target: { hostKey: "SHA256:" + "A".repeat(43), machineId: "b".repeat(32), account: "ops", endpoint: "203.0.113.10:2222" },
+      },
+      connection: {
+        state: "connected",
+        revision: "rev-1",
+        hostKey: "SHA256:" + "A".repeat(43),
+        account: "ops",
+        endpoint: "203.0.113.10:2222",
+        diagnostic: null,
+        diagnosticDetail: null,
+      },
+      metrics: {
+        identity: { machineId: "b".repeat(32), bootId: "boot-1", account: "ops", hostname: "prod-eu", observedAt: now, receivedAt: now, hostKey: "SHA256:" + "A".repeat(43) },
+        cpuPercent: 18,
+        memoryPercent: 44,
+        diskPercent: 39,
+        uptimeSeconds: 185400,
+        memoryTotalBytes: 8 * 1024 ** 3,
+        memoryAvailableBytes: 4.5 * 1024 ** 3,
+        load1: 0.42,
+        cpus: 4,
+        rebootRequired: false,
+        cpuState: "fresh",
+        memoryState: "fresh",
+        diskState: "fresh",
+        uptimeState: "fresh",
+        disks: [{ mount: "/", totalBytes: 80 * 1024 ** 3, availableBytes: 48 * 1024 ** 3, usedPercent: 39, totalInodes: 5000000, availableInodes: 4800000, inodePercent: 4 }],
+      },
+      workloads: {
+        identity: { machineId: "b".repeat(32), bootId: "boot-1", account: "ops", hostname: "prod-eu", observedAt: now, receivedAt: now, hostKey: "SHA256:" + "A".repeat(43) },
+        systemdState: "fresh",
+        dockerState: "fresh",
+        pm2State: "unsupported",
+        items: [
+          { id: "docker.service", name: "docker.service", kind: "systemd", owner: "Systemd", runtime: "running", health: "unconfigured", restarts: 0, guidedRestart: true, detail: "Allowlisted systemd service." },
+          { id: "cron.service", name: "cron.service", kind: "systemd", owner: "Systemd", runtime: "failed", health: "unconfigured", restarts: 1, guidedRestart: false, detail: "Unit state only." },
+        ],
+      },
+      updates: {
+        identity: { machineId: "b".repeat(32), bootId: "boot-1", account: "ops", hostname: "prod-eu", observedAt: now, receivedAt: now, hostKey: "SHA256:" + "A".repeat(43) },
+        state: "fresh",
+        indexUpdatedAt: new Date(Date.now() - 48 * 3600_000).toISOString(),
+        automaticUpdates: "Timer active / enabled",
+        constraints: "Candidate pin policy read.",
+        items: [
+          { name: "libsqlite3-0", installed: "3.45.1-1ubuntu2.9", candidate: "3.45.1-1ubuntu2.11", category: "security", origin: "Ubuntu:noble-security", eligible: true, reason: "Preview verifies exact upgrade." },
+          { name: "docker-ce", installed: "5:29.3.1", candidate: "5:29.4.0", category: "held", origin: "Docker", eligible: false, reason: "Package is on hold." },
+        ],
+      },
+      cpuHistory: [12, 15, 18],
+      memoryHistory: [42, 43, 44],
+      diskHistory: [39, 39, 39],
+      errors: {},
+    },
+  ];
+  let webAccess = { enabled: false, running: false, configuredPort: 47323, activePort: null, bindAddress: "127.0.0.1", url: null, token: null, connectedClients: 0, lastError: null };
+  let tunnels = [];
+  let tunnelSeq = 0;
+  let presets = [];
+  let checksDoc = { revision: 1, endpoints: [], recovery: [] };
+  let proStatus = { licensed: false, tier: null, email: null, licenseId: null, expiresAt: null, retentionDays: 7, features: [] };
+  let webhooks = [];
+  let tags = { [serverId]: "Production" };
+  let thresholds = { cpuPercent: 85, memoryPercent: 85, diskPercent: 85 };
+  let snippets = [
+    { id: "builtin-journal-err", title: "Recent system errors", category: "Logs", command: "journalctl -p err -n 40 --no-pager", builtin: true },
+  ];
+  const calls = [];
+
+  return {
+    calls,
+    handle(cmd, args) {
+      calls.push({ cmd, args });
+      if (cmd === "list_fleet") return servers;
+      if (cmd === "list_terminals") return [];
+      if (cmd === "list_ssh_aliases") return ["prod-web-01", "staging-eu"];
+      if (cmd === "get_server_detail") {
+        const snap = servers.find((s) => s.profile.id === args.serverId);
+        return { snapshot: snap, capabilities: { allowedServices: ["docker.service"], aptRefresh: true, packageUpdate: true, maxPackagesPerOperation: 20, policyHash: "f".repeat(64) }, operations: [] };
+      }
+      if (cmd === "read_workload_logs") {
+        return { targetId: args.targetId, kind: args.kind, source: `journalctl -u ${args.targetId} -n 60`, truncated: false, observedAt: now, lines: ["2026-11-25T19:00:00Z systemd[1]: Started Docker Application Container Engine."] };
+      }
+      if (cmd === "get_production_helper") {
+        return { installed: true, allowedServices: ["docker.service"], candidateServices: ["cron.service", "docker.service"], aptRefresh: true, packageUpdate: true, maxPackagesPerOperation: 20, policyHash: "f".repeat(64) };
+      }
+      if (cmd === "get_checks") return checksDoc;
+      if (cmd === "save_recovery") {
+        checksDoc = {
+          ...checksDoc,
+          revision: checksDoc.revision + 1,
+          recovery: args.recovery.map((r, i) => ({ ...r, id: r.id || `rec-${checksDoc.revision}-${i}` })),
+        };
+        return checksDoc;
+      }
+      if (cmd === "get_metric_history") {
+        const [bucketMinutes, count] = { "1h": [1, 12], "24h": [15, 12], "7d": [120, 12], "30d": [360, 12], "90d": [720, 12] }[args.range];
+        const end = Date.now();
+        const points = Array.from({ length: count }, (_, i) => ({
+          at: new Date(end - (count - 1 - i) * bucketMinutes * 60_000).toISOString(),
+          cpu: 15 + ((i * 7) % 20),
+          memory: 40 + (i % 6),
+          disk: 39,
+          samples: bucketMinutes,
+        }));
+        const summary = (key) => {
+          const v = points.map((p) => p[key]);
+          return { latest: v[v.length - 1], avg: Math.round((v.reduce((a, b) => a + b, 0) / v.length) * 10) / 10, peak: Math.max(...v) };
+        };
+        return { range: args.range, bucketMinutes, points, cpu: summary("cpu"), memory: summary("memory"), disk: summary("disk") };
+      }
+      if (cmd === "list_tunnel_presets") return presets;
+      if (cmd === "save_tunnel_preset") {
+        const pr = {
+          id: `preset-${presets.length + 1}`,
+          serverId: args.serverId,
+          label: args.label || `127.0.0.1:${args.localPort} -> ${args.remoteHost}:${args.remotePort}`,
+          localPort: args.localPort,
+          remoteHost: args.remoteHost,
+          remotePort: args.remotePort,
+        };
+        presets = [...presets, pr];
+        return pr;
+      }
+      if (cmd === "delete_tunnel_preset") {
+        presets = presets.filter((p) => p.id !== args.id);
+        return { deleted: true };
+      }
+      if (cmd === "get_retention") return { rawMetricHours: 24, minuteAggregateDays: proExtension && proStatus.licensed ? 90 : 7, operationDays: 90, cleanupIntervalMinutes: 5, state: "ready", lastCleanupAt: now, rawSamples: 0, minuteBuckets: 12, walReclaimed: true, permanentReplayMarkers: true };
+      if (cmd === "get_extensions") {
+        return proExtension ? [{ id: "sshbay-pro", name: "SSHBay Pro", version: "0.1.0", capabilities: proStatus }] : [];
+      }
+      if (cmd === "pro_get_status") return proStatus;
+      if (cmd === "pro_activate_license") {
+        proStatus = { licensed: true, tier: "pro", email: "ops@sshbay.com", licenseId: "lic-demo", expiresAt: "2027-11-26T00:00:00Z", retentionDays: 90, features: ["webhooks", "retention_90d", "signed_audit_export"] };
+        return proStatus;
+      }
+      if (cmd === "pro_deactivate_license") {
+        proStatus = { licensed: false, tier: null, email: null, licenseId: null, expiresAt: null, retentionDays: 7, features: [] };
+        webhooks = [];
+        return proStatus;
+      }
+      if (cmd === "pro_list_webhooks") return webhooks;
+      if (cmd === "pro_add_webhook") {
+        const w = { id: `wh-${webhooks.length + 1}`, name: args.name, provider: args.provider, maskedUrl: "https://discord.com/api/••••", chatId: args.chatId || "", hasSecret: Boolean(args.secret), enabled: true, lastStatus: null, lastSentAt: null, lastDetail: null };
+        webhooks = [...webhooks, w];
+        return w;
+      }
+      if (cmd === "pro_test_webhook") {
+        webhooks = webhooks.map((w) => w.id === args.id ? { ...w, lastStatus: "ok", lastSentAt: now, lastDetail: "HTTP 204" } : w);
+        return webhooks.find((w) => w.id === args.id);
+      }
+      if (cmd === "pro_delete_webhook") {
+        webhooks = webhooks.filter((w) => w.id !== args.id);
+        return { deleted: true };
+      }
+      if (cmd === "pro_export_audit") {
+        return { format: args.format, filename: `sshbay-audit.${args.format}`, content: "{\"schema\":\"sshbay.audit.v1\"}", sha256: "a".repeat(64), operationCount: 3, exportedAt: now };
+      }
+      if (cmd === "get_web_access") return webAccess;
+      if (cmd === "set_web_access") {
+        webAccess = { ...webAccess, enabled: args.enabled, running: args.enabled, configuredPort: args.port, activePort: args.enabled ? (args.port || 47323) : null, url: args.enabled ? `http://127.0.0.1:${args.port || 47323}/#token=${token}` : null, token: args.enabled ? token : null };
+        return webAccess;
+      }
+      if (cmd === "list_tunnels") return tunnels;
+      if (cmd === "start_tunnel") {
+        const t = { id: `tun-${++tunnelSeq}`, serverId: args.serverId, displayName: "Primary VPS", alias: "prod-web-01", localPort: args.localPort, remoteHost: args.remoteHost, remotePort: args.remotePort, label: args.label || "Tunnel", active: true };
+        tunnels = [...tunnels, t];
+        return t;
+      }
+      if (cmd === "stop_tunnel") {
+        tunnels = tunnels.filter((t) => t.id !== args.tunnelId);
+        return { stopped: true };
+      }
+      if (cmd === "get_host_diagnostics") {
+        return {
+          observedAt: now,
+          firewall: "UFW: Status: active",
+          sessions: ["ops pts/0 2026-11-25 18:10"],
+          ports: [{ proto: "tcp", address: "0.0.0.0", port: "7819", state: "LISTEN" }],
+          topProcesses: [{ pid: 412, user: "root", cpuPercent: 4.2, memPercent: 2.1, command: "dockerd" }],
+          containerStats: [{ name: "caddy", cpuPercent: "0.40%", memUsage: "32MiB / 8GiB", memPercent: "0.39%", netIo: "12MB / 8MB" }],
+        };
+      }
+      if (cmd === "list_remote_dir") {
+        return {
+          path: args.path,
+          parent: args.path === "/" ? null : "/",
+          truncated: false,
+          entries: [
+            { name: "nginx", path: "/etc/nginx", kind: "dir", size: 4096, mode: "0755", modifiedAt: now },
+            { name: "hostname", path: "/etc/hostname", kind: "file", size: 8, mode: "0644", modifiedAt: now },
+          ],
+        };
+      }
+      if (cmd === "preview_remote_file") {
+        return { path: args.path, size: 8, truncated: false, binary: false, content: "prod-eu\n" };
+      }
+      if (cmd === "list_snippets") return snippets;
+      if (cmd === "save_snippet") {
+        const s = { id: "custom-1", title: args.title, category: args.category || "Custom", command: args.command, builtin: false };
+        snippets = [...snippets, s];
+        return s;
+      }
+      if (cmd === "delete_snippet") {
+        snippets = snippets.filter((s) => s.id !== args.id);
+        return { deleted: true };
+      }
+      if (cmd === "get_alert_thresholds") return thresholds;
+      if (cmd === "set_alert_thresholds") {
+        thresholds = { cpuPercent: args.cpuPercent, memoryPercent: args.memoryPercent, diskPercent: args.diskPercent };
+        return thresholds;
+      }
+      if (cmd === "list_server_tags") return tags;
+      if (cmd === "set_server_tag") {
+        if (args.tag) tags[args.serverId] = args.tag;
+        else delete tags[args.serverId];
+        return tags;
+      }
+      if (cmd === "delete_server") {
+        servers = servers.filter((s) => s.profile.id !== args.serverId);
+        return { deleted: true };
+      }
+      if (cmd === "get_edition_info") {
+        return {
+          edition: "open-source",
+          editionName: "SSHBay Open Source",
+          license: "MIT",
+          version: "0.1.0",
+          proUrl: "https://sshbay.com/pro",
+          isPlaceholderUrl: false,
+        };
+      }
+      if (cmd === "open_external_link") {
+        if (args.key !== "pro") throw new Error("Unknown key");
+        return { opened: true, url: "https://sshbay.com/pro" };
+      }
+      return { ok: true };
+    },
+  };
+}
+
+test("plain TypeScript desktop UI covers fleet, Wave 1 features (tunnels, files, palette, snippets, tags, alerts), web access, and passes axe", async ({ page }) => {
+  const fs = await import("node:fs");
+  const path = await import("node:path");
+  const distDir = path.resolve(fileURLToPath(new URL("../../src/ui/dist", import.meta.url)));
+  const mock = mockState();
+
+  await page.route("http://127.0.0.1:47323/**", async (route) => {
+    const url = new URL(route.request().url());
+    if (url.pathname === "/api/invoke") {
+      const body = route.request().postDataJSON();
+      return route.fulfill({ json: mock.handle(body.cmd, body.args ?? {}) });
+    }
+    const rel = url.pathname === "/" ? "index.html" : url.pathname.slice(1);
+    const file = path.join(distDir, rel);
+    if (!fs.existsSync(file)) return route.fulfill({ status: 404, body: "not found" });
+    const ct = rel.endsWith(".html") ? "text/html" : rel.endsWith(".js") ? "application/javascript" : "text/css";
+    return route.fulfill({ contentType: ct, body: fs.readFileSync(file) });
+  });
+
+  await page.goto(`http://127.0.0.1:47323/#token=${token}`);
+  await expect(page.getByText("SSHBay", { exact: true }).first()).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Server overview" })).toBeVisible();
+  expect(page.url()).not.toContain("#token=");
+  await expect(page.locator("tbody").getByText("Production", { exact: true })).toBeVisible();
+
+  // Primary server is auto-selected in sidebar with collapsible sub-menu + quick switcher.
+  await expect(page.getByLabel("Quick switch server")).toHaveValue(serverId);
+  const collapseBtn = page.locator("aside").getByRole("button", { name: "Primary VPS" });
+  await expect(collapseBtn).toHaveAttribute("aria-expanded", "true");
+  await collapseBtn.click();
+  await expect(collapseBtn).toHaveAttribute("aria-expanded", "false");
+  await expect(page.getByRole("button", { name: "Workloads", exact: true })).toHaveCount(0);
+  await collapseBtn.click();
+  await expect(collapseBtn).toHaveAttribute("aria-expanded", "true");
+
+  // Command palette (Ctrl+K) opens and jumps directly to Settings.
+  await page.getByRole("button", { name: /Ctrl\+K/ }).click();
+  const palette = page.getByRole("dialog", { name: "Command palette" });
+  await expect(palette).toBeVisible();
+  await palette.getByRole("searchbox", { name: "Command palette search" }).fill("Settings");
+  await palette.getByRole("button", { name: /Settings/ }).click();
+  await expect(page.getByText("Serve in browser")).toBeVisible();
+
+  // Settings: Web access toggle, local alert thresholds, Edition & licensing card, and axe check.
+  const sw = page.getByRole("switch", { name: "Serve in browser" });
+  await expect(sw).toHaveAttribute("aria-checked", "false");
+  await sw.click();
+  await expect(sw).toHaveAttribute("aria-checked", "true");
+  await expect(page.getByRole("button", { name: "Open in browser" })).toBeVisible();
+  await page.getByRole("spinbutton", { name: "CPU alert threshold percent" }).fill("75");
+  await page.getByRole("button", { name: "Save thresholds" }).click();
+  await expect(page.getByText(/Alert thresholds saved.*CPU 75%/)).toBeVisible();
+  await expect(page.getByText("Edition & licensing")).toBeVisible();
+  await expect(page.getByText("SSHBay Open Source")).toBeVisible();
+  await expect(page.getByText("MIT Open Source")).toBeVisible();
+  await expect(page.getByText("External alert webhooks")).toHaveCount(0);
+  await expect(page.getByText("Signed audit export")).toHaveCount(0);
+  const axeSettings = await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa"]).analyze();
+  expect(axeSettings.violations).toEqual([]);
+
+  // SSHBay Pro showcase view: comparison table, strict Planned status pills, central URL trigger, and axe check.
+  await page.getByRole("button", { name: "Explore SSHBay Pro" }).click();
+  await expect(page.getByRole("heading", { name: "SSHBay Pro", level: 1 })).toBeVisible();
+  await expect(page.locator("aside").getByRole("button", { name: /SSHBay Pro/ })).toHaveAttribute("aria-current", "page");
+  await expect(page.getByRole("heading", { name: "Open Source vs. SSHBay Pro" })).toBeVisible();
+  const proTable = page.locator("table");
+  await expect(proTable.getByText("Planned").first()).toBeVisible();
+  await expect(proTable.locator(".pill-ok")).toHaveCount(0);
+  await page.getByRole("button", { name: "Learn more about SSHBay Pro" }).click();
+  expect(mock.calls.some((c) => c.cmd === "open_external_link" && c.args?.key === "pro")).toBe(true);
+  const axePro = await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa"]).analyze();
+  expect(axePro.violations).toEqual([]);
+
+  // Back to fleet -> Add server dialog onboarding -> Open server.
+  await page.getByRole("button", { name: /All servers/ }).click();
+  await page.getByRole("button", { name: "Add server" }).first().click();
+  const addDialog = page.getByRole("dialog", { name: "Add server" });
+  await expect(addDialog).toContainText("~/.ssh/config");
+  await expect(addDialog).toContainText("staging-eu");
+  await addDialog.getByRole("button", { name: "Cancel" }).click();
+
+  await page.getByRole("button", { name: "Open", exact: true }).click();
+  await expect(page.getByText("18 %")).toBeVisible();
+
+  // Historical metrics chart: 1h -> 24h -> 7d with resolution notes.
+  await expect(page.getByRole("heading", { name: "Historical metrics" })).toBeVisible();
+  await expect(page.getByRole("img", { name: /^1h history\./ })).toBeVisible();
+  await expect(page.getByText("1-minute rollups")).toBeVisible();
+  const range24 = page.getByRole("button", { name: "24h", exact: true });
+  await range24.click();
+  await expect(page.getByRole("button", { name: "24h", exact: true })).toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByText(/15-minute averages/)).toBeVisible();
+  await expect(page.getByRole("img", { name: /^24h history\./ })).toBeVisible();
+  await page.getByRole("button", { name: "7d", exact: true }).click();
+  await expect(page.getByText(/2-hour averages/)).toBeVisible();
+  await expect(page.getByRole("img", { name: /^7d history\./ })).toBeVisible();
+  const axeOverview = await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa"]).analyze();
+  expect(axeOverview.violations).toEqual([]);
+
+  // Workloads -> Bounded logs.
+  await page.getByRole("button", { name: "Workloads", exact: true }).click();
+  await page.locator("summary").first().click();
+  await page.getByRole("button", { name: /View bounded logs/ }).click();
+  await expect(page.locator(".log-box")).toContainText("Started Docker Application Container Engine");
+
+  // Updates -> Select all eligible + Held badge.
+  await page.getByRole("button", { name: /^Updates/ }).first().click();
+  await expect(page.getByText(/1 Ubuntu security.*1 Held \(hold\)/)).toBeVisible();
+  await page.getByRole("button", { name: /Select all in Ubuntu security/ }).click();
+  await expect(page.getByRole("button", { name: "Review package change (1)" })).toBeEnabled();
+
+  // Network & tunnels -> diagnostics + start/stop local SSH tunnel.
+  await page.getByRole("button", { name: /^Network & tunnels/ }).first().click();
+  await expect(page.getByText("UFW: Status: active")).toBeVisible();
+  await expect(page.getByText("dockerd")).toBeVisible();
+  await expect(page.getByText("caddy")).toBeVisible();
+  await page.getByPlaceholder("Local port (e.g. 15432)").fill("15432");
+  await page.getByPlaceholder("Remote port (e.g. 5432)").fill("5432");
+  await page.getByPlaceholder("Label (e.g. Postgres)").fill("Postgres");
+  await page.getByRole("button", { name: /Start tunnel/ }).click();
+  await expect(page.getByText("127.0.0.1:15432", { exact: true })).toBeVisible();
+
+  // Saved tunnel presets: save, start from the preset row, stop, delete.
+  await page.getByLabel("Local port").fill("16379");
+  await page.getByLabel("Remote port").fill("6379");
+  await page.getByLabel("Tunnel label").fill("Redis cache");
+  await page.getByRole("button", { name: "Save preset" }).click();
+  const presetRow = page.getByRole("row", { name: /Delete preset Redis cache/ });
+  await expect(presetRow).toBeVisible();
+  await expect(presetRow).toContainText("Stopped");
+  await presetRow.getByRole("button", { name: "Start preset Redis cache" }).click();
+  await expect(presetRow).toContainText("Active");
+  await presetRow.getByRole("button", { name: "Stop preset Redis cache" }).click();
+  await expect(presetRow).toContainText("Stopped");
+  await expect(page.getByText("Saved tunnel presets (1)")).toBeVisible();
+
+  const axeNetwork = await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa"]).analyze();
+  expect(axeNetwork.violations).toEqual([]);
+
+  await presetRow.getByRole("button", { name: "Delete preset Redis cache" }).click();
+  await expect(presetRow).toHaveCount(0);
+  await expect(page.getByText("No saved tunnel presets for this server yet.")).toBeVisible();
+
+  // Read-only remote file browser + bounded text preview.
+  await page.getByRole("button", { name: "Files", exact: true }).click();
+  await expect(page.getByText("Read-only remote file browser")).toBeVisible();
+  await page.getByRole("button", { name: "hostname" }).click();
+  await expect(page.locator(".log-box")).toContainText("prod-eu");
+
+  // Terminal -> saved command snippets drawer + add custom snippet.
+  await page.getByRole("button", { name: "Terminal", exact: true }).click();
+  await expect(page.getByText("Saved command snippets")).toBeVisible();
+  await expect(page.getByText("Recent system errors")).toBeVisible();
+  await page.getByPlaceholder("Title (e.g. Tail nginx)").fill("Check disk");
+  await page.getByPlaceholder(/Command \(e\.g\./).fill("df -h");
+  await page.getByRole("button", { name: /Save snippet/ }).click();
+  await expect(page.getByText("Check disk")).toBeVisible();
+
+  // Access & checks -> tag selector + failed unit cron.service + Remove button.
+  await page.getByRole("button", { name: "Access & checks", exact: true }).click();
+  await expect(page.getByLabel("Server environment tag")).toHaveValue("Production");
+  await expect(page.getByText("cron.service")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Remove", exact: true })).toBeVisible();
+
+  // Backup & recovery attestations: add one, check axe, then remove it.
+  await page.getByLabel("Recovery workload").fill("docker.service");
+  await page.getByLabel("Backup coverage").fill("Daily DB dump + /etc");
+  await page.getByLabel("Backup artifact reference").fill("s3://prod/2026-11-26");
+  await page.getByLabel("Restore drill result").selectOption("passed");
+  await page.getByRole("button", { name: "Add attestation" }).click();
+  const recoveryRow = page.getByRole("row", { name: /Daily DB dump/ });
+  await expect(recoveryRow).toContainText("Passed");
+
+  const axeAccess = await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa"]).analyze();
+  expect(axeAccess.violations).toEqual([]);
+
+  await recoveryRow.getByRole("button", { name: /Remove attestation/ }).click();
+  await expect(recoveryRow).toHaveCount(0);
+  await expect(page.getByText("No backup attestations recorded for this server.")).toBeVisible();
+});
+
+test("empty fleet shows clean onboarding without seeded server and passes axe", async ({ page }) => {
+  const fs = await import("node:fs");
+  const path = await import("node:path");
+  const distDir = path.resolve(fileURLToPath(new URL("../../src/ui/dist", import.meta.url)));
+
+  await page.route("http://127.0.0.1:47323/**", async (route) => {
+    const url = new URL(route.request().url());
+    if (url.pathname === "/api/invoke") {
+      const body = route.request().postDataJSON();
+      const cmd = body.cmd;
+      if (cmd === "list_fleet" || cmd === "list_terminals") return route.fulfill({ json: [] });
+      if (cmd === "list_ssh_aliases") return route.fulfill({ json: ["prod-web-01", "staging-eu"] });
+      if (cmd === "list_snippets") return route.fulfill({ json: [] });
+      if (cmd === "list_server_tags") return route.fulfill({ json: {} });
+      if (cmd === "get_alert_thresholds") return route.fulfill({ json: { cpuPercent: 90, memoryPercent: 90, diskPercent: 85 } });
+      if (cmd === "get_web_access") return route.fulfill({ json: { enabled: false, running: false, configuredPort: 47323, activePort: null, bindAddress: "127.0.0.1", url: null, token: null, connectedClients: 0, lastError: null } });
+      if (cmd === "get_retention") return route.fulfill({ json: { rawMetricHours: 24, minuteAggregateDays: 7, operationDays: 90, cleanupIntervalMinutes: 5, state: "ready", lastCleanupAt: null, rawSamples: 0, minuteBuckets: 0, walReclaimed: true, permanentReplayMarkers: true } });
+      if (cmd === "get_edition_info") return route.fulfill({ json: { edition: "open-source", editionName: "SSHBay Open Source", license: "MIT", version: "0.1.0", proUrl: "https://sshbay.com/pro", isPlaceholderUrl: false } });
+      if (cmd === "get_extensions") return route.fulfill({ json: [] });
+      return route.fulfill({ json: { ok: true } });
+    }
+    const rel = url.pathname === "/" ? "index.html" : url.pathname.slice(1);
+    const file = path.join(distDir, rel);
+    if (!fs.existsSync(file)) return route.fulfill({ status: 404, body: "not found" });
+    const ct = rel.endsWith(".html") ? "text/html" : rel.endsWith(".js") ? "application/javascript" : "text/css";
+    return route.fulfill({ contentType: ct, body: fs.readFileSync(file) });
+  });
+
+  await page.goto(`http://127.0.0.1:47323/#token=${token}`);
+  await expect(page.getByText("No servers registered yet")).toBeVisible();
+  const firstBtn = page.getByRole("button", { name: "Add your first server" });
+  await expect(firstBtn).toBeVisible();
+
+  const axeEmpty = await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa"]).analyze();
+  expect(axeEmpty.violations).toEqual([]);
+
+  await firstBtn.click();
+  await expect(page.getByRole("dialog", { name: "Add server" })).toBeVisible();
+});
+
+test("SSHBay Pro extension unlocks license activation, webhooks, audit export, 90d charts, and passes axe", async ({ page }) => {
+  const fs = await import("node:fs");
+  const path = await import("node:path");
+  const distDir = path.resolve(fileURLToPath(new URL("../../src/ui/dist", import.meta.url)));
+  const mock = mockState({ proExtension: true });
+
+  await page.route("http://127.0.0.1:47323/**", async (route) => {
+    const url = new URL(route.request().url());
+    if (url.pathname === "/api/invoke") {
+      const body = route.request().postDataJSON();
+      return route.fulfill({ json: mock.handle(body.cmd, body.args ?? {}) });
+    }
+    const rel = url.pathname === "/" ? "index.html" : url.pathname.slice(1);
+    const file = path.join(distDir, rel);
+    if (!fs.existsSync(file)) return route.fulfill({ status: 404, body: "not found" });
+    const ct = rel.endsWith(".html") ? "text/html" : rel.endsWith(".js") ? "application/javascript" : "text/css";
+    return route.fulfill({ contentType: ct, body: fs.readFileSync(file) });
+  });
+
+  await page.goto(`http://127.0.0.1:47323/#token=${token}`);
+  await page.getByRole("button", { name: /^Settings/ }).click();
+  await expect(page.getByText("SSHBay Pro License", { exact: true })).toBeVisible();
+  await expect(page.getByText("External alert webhooks", { exact: true })).toBeVisible();
+  await page.getByLabel("SSHBay Pro license key").fill("SBPRO1.demo.sig");
+  await page.getByRole("button", { name: "Activate license" }).click();
+  await expect(page.getByText("License active", { exact: true })).toBeVisible();
+  await expect(page.getByText(/90-day minute rollups/)).toBeVisible();
+
+  // Add, test, and delete an external Discord webhook (masked URL).
+  await page.getByLabel("Webhook name").fill("Ops Discord");
+  await page.getByLabel("Webhook HTTPS URL").fill("https://discord.com/api/webhooks/12345/secret");
+  await page.getByRole("button", { name: "Add webhook" }).click();
+  const hookRow = page.getByRole("row", { name: /Ops Discord/ });
+  await expect(hookRow).toContainText("https://discord.com/api/••••");
+  await hookRow.getByRole("button", { name: "Test webhook Ops Discord" }).click();
+  await expect(hookRow).toContainText("HTTP 204");
+
+  // Signed audit export computes SHA-256 summary.
+  await page.getByRole("button", { name: "Export JSON" }).click();
+  await expect(page.getByText(/sshbay-audit\.json.*3 operations/)).toBeVisible();
+
+  const axeProSettings = await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa"]).analyze();
+  expect(axeProSettings.violations).toEqual([]);
+
+  await hookRow.getByRole("button", { name: "Delete webhook Ops Discord" }).click();
+  await expect(hookRow).toHaveCount(0);
+
+  // Overview exposes 30d and 90d historical rollup ranges when retention is 90 days.
+  await page.getByRole("button", { name: "Overview", exact: true }).click();
+  await page.getByRole("button", { name: "30d", exact: true }).click();
+  await expect(page.getByRole("img", { name: /^30d history\./ })).toBeVisible();
+  await page.getByRole("button", { name: "90d", exact: true }).click();
+  await expect(page.getByRole("img", { name: /^90d history\./ })).toBeVisible();
+  await expect(page.getByText(/90-day local retention/)).toBeVisible();
+});

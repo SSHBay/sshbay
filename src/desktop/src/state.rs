@@ -1,0 +1,110 @@
+use crate::acl::prepare_data_dir;
+use crate::actions::ActionManager;
+use crate::error::AppResult;
+use crate::extensions::{ExtensionContext, ExtensionRegistry, SshbayExtension};
+use crate::observations::ObservationManager;
+use crate::snippets::WorkspacePrefs;
+use crate::storage::Store;
+use crate::terminal::TerminalManager;
+use crate::tunnels::TunnelManager;
+use crate::web_server::{AssetFn, WebAccessManager};
+use serde_json::Value;
+use std::path::PathBuf;
+use std::sync::Arc;
+use tokio::sync::broadcast;
+
+pub struct AppState {
+    pub data_dir: PathBuf,
+    pub store: Arc<Store>,
+    pub prefs: Arc<WorkspacePrefs>,
+    pub events_tx: broadcast::Sender<(String, Value)>,
+    pub extensions: Arc<ExtensionRegistry>,
+    pub observations: Arc<ObservationManager>,
+    pub actions: Arc<ActionManager>,
+    pub terminals: Arc<TerminalManager>,
+    pub tunnels: Arc<TunnelManager>,
+    pub web_access: Arc<WebAccessManager>,
+}
+
+impl AppState {
+    pub fn initialize(web_root: PathBuf, asset_loader: Option<AssetFn>) -> AppResult<Arc<Self>> {
+        Self::initialize_with_extensions(web_root, asset_loader, Vec::new())
+    }
+
+    pub fn initialize_with_extensions(
+        web_root: PathBuf,
+        asset_loader: Option<AssetFn>,
+        ext_list: Vec<Arc<dyn SshbayExtension>>,
+    ) -> AppResult<Arc<Self>> {
+        let data_dir = prepare_data_dir()?;
+        let db_path = data_dir.join("control.sqlite3");
+        let store = Arc::new(Store::open(&db_path)?);
+        let prefs = Arc::new(WorkspacePrefs::open(&db_path)?);
+        let (events_tx, _) = broadcast::channel(1024);
+        let extensions = Arc::new(ExtensionRegistry::new(ext_list));
+        let observations = Arc::new(ObservationManager::new(
+            data_dir.clone(),
+            store.clone(),
+            events_tx.clone(),
+        ));
+        let ext_ctx = ExtensionContext {
+            data_dir: data_dir.clone(),
+            store: store.clone(),
+            prefs: prefs.clone(),
+            events_tx: events_tx.clone(),
+        };
+        let ext_ref = extensions.clone();
+        observations.set_sample_hook(Arc::new(move |ev| {
+            ext_ref.notify_metric_sample(ext_ctx.clone(), ev);
+        }));
+        let actions = Arc::new(ActionManager::new(
+            data_dir.clone(),
+            store.clone(),
+            observations.clone(),
+            events_tx.clone(),
+        ));
+        let terminals = Arc::new(TerminalManager::new(
+            data_dir.clone(),
+            store.clone(),
+            observations.clone(),
+            events_tx.clone(),
+        ));
+        let tunnels = Arc::new(TunnelManager::new(
+            data_dir.clone(),
+            store.clone(),
+            observations.clone(),
+            events_tx.clone(),
+        ));
+        let web_access = Arc::new(WebAccessManager::new(
+            data_dir.clone(),
+            web_root,
+            asset_loader,
+            events_tx.clone(),
+        ));
+        Ok(Arc::new(Self {
+            data_dir,
+            store,
+            prefs,
+            events_tx,
+            extensions,
+            observations,
+            actions,
+            terminals,
+            tunnels,
+            web_access,
+        }))
+    }
+
+    pub fn extension_context(&self) -> ExtensionContext {
+        ExtensionContext {
+            data_dir: self.data_dir.clone(),
+            store: self.store.clone(),
+            prefs: self.prefs.clone(),
+            events_tx: self.events_tx.clone(),
+        }
+    }
+
+    pub fn emit(&self, event: &str, payload: Value) {
+        let _ = self.events_tx.send((event.to_string(), payload));
+    }
+}

@@ -1,0 +1,204 @@
+import { copyTextSafe } from "../app-actions";
+import { el, formatAge, icon, statusPill } from "../dom";
+import type { ServerDetailPayload, WorkloadItem, WorkloadLogs } from "../types";
+
+export interface WorkloadsState {
+  filter: string;
+  search: string;
+  openIds: Set<string>;
+  logsByTarget: Record<string, WorkloadLogs | "loading" | string>;
+}
+
+export interface WorkloadsCallbacks {
+  onFilter: (filter: string) => void;
+  onSearch: (search: string) => void;
+  onLoadLogs: (item: WorkloadItem) => void;
+  onPreviewRestart: (item: WorkloadItem) => void;
+}
+
+export function renderWorkloadsView(
+  detail: ServerDetailPayload,
+  state: WorkloadsState,
+  cb: WorkloadsCallbacks,
+): HTMLElement {
+  const { snapshot } = detail;
+  const w = snapshot.workloads;
+  if (!w) {
+    return el(
+      "div",
+      { className: "card" },
+      el("div", { className: "empty-state" }, el("strong", null, "No workload inventory yet"), el("p", null, "Connect this server to inspect systemd services and Docker containers.")),
+    );
+  }
+
+  const canGuide = snapshot.profile.access.guidedActions && snapshot.connection.state === "connected";
+  const countHeading = el("h2", null, `Workload inventory (${w.items.length})`);
+  const listHost = el("div", null);
+
+  const renderList = () => {
+    const needle = state.search.trim().toLowerCase();
+    const filtered = w.items.filter((item) => {
+      if (state.filter !== "all" && item.kind !== state.filter) return false;
+      if (needle && !item.name.toLowerCase().includes(needle) && !item.owner.toLowerCase().includes(needle)) return false;
+      return true;
+    });
+    countHeading.textContent = `Workload inventory (${filtered.length})`;
+    if (filtered.length === 0) {
+      listHost.replaceChildren(el("div", { className: "empty-state" }, el("strong", null, "No matching workloads")));
+      return;
+    }
+
+    const items: HTMLElement[] = [];
+    for (const item of filtered) {
+      const tone =
+        item.runtime === "running"
+          ? "ok"
+          : item.runtime === "failed" || item.health === "failing"
+            ? "err"
+            : "muted";
+      const logState = state.logsByTarget[item.id];
+      const logPanel = renderLogSection(item, logState, () => cb.onLoadLogs(item));
+      const row = el(
+        "details",
+        { className: "workload-row", open: logState !== undefined || state.openIds.has(item.id) },
+        el(
+          "summary",
+          null,
+          el(
+            "div",
+            null,
+            el("strong", null, el("code", null, item.name)),
+            el("div", { className: "muted" }, `${item.kind} · ${item.owner}`),
+          ),
+          statusPill(tone, item.runtime),
+          item.guidedRestart ? statusPill("accent", "Allowlisted") : el("span", { className: "muted" }, item.health),
+          el("span", { className: "muted" }, item.restarts != null ? `${item.restarts} restarts` : ""),
+        ),
+        el(
+          "div",
+          { className: "workload-body" },
+          el("p", { className: "muted" }, item.detail),
+          el(
+            "div",
+            { className: "row-actions" },
+            item.guidedRestart && canGuide
+              ? el(
+                  "button",
+                  { type: "button", className: "btn primary sm", onClick: () => cb.onPreviewRestart(item) },
+                  "Review restart",
+                )
+              : null,
+            el(
+              "button",
+              {
+                type: "button",
+                className: "btn sm",
+                disabled: logState === "loading",
+                onClick: () => cb.onLoadLogs(item),
+              },
+              icon("logs", 14),
+              logState === "loading" ? "Loading logs..." : logState && typeof logState === "object" ? "Refresh logs (60 lines)" : "View bounded logs (60 lines)",
+            ),
+          ),
+          logPanel,
+        ),
+      );
+      row.addEventListener("toggle", () => {
+        if (row.open) state.openIds.add(item.id);
+        else state.openIds.delete(item.id);
+      });
+      items.push(row);
+    }
+    listHost.replaceChildren(...items);
+  };
+
+  const toolbar = el(
+    "div",
+    { className: "card-head" },
+    el(
+      "div",
+      null,
+      countHeading,
+      el("div", { className: "muted" }, `systemd: ${w.systemdState} · docker: ${w.dockerState} · Observed ${formatAge(w.identity.observedAt)}`),
+    ),
+    el(
+      "div",
+      { className: "row-actions" },
+      el("input", {
+        type: "search",
+        className: "input",
+        placeholder: "Search units or containers...",
+        "aria-label": "Search workloads",
+        value: state.search,
+        onInput: (ev: Event) => {
+          state.search = (ev.currentTarget as HTMLInputElement).value;
+          cb.onSearch(state.search);
+          renderList();
+        },
+      }),
+      el(
+        "select",
+        {
+          className: "select",
+          "aria-label": "Runtime type",
+          value: state.filter,
+          onChange: (ev: Event) => {
+            state.filter = (ev.currentTarget as HTMLSelectElement).value;
+            cb.onFilter(state.filter);
+            renderList();
+          },
+        },
+        el("option", { value: "all", selected: state.filter === "all" }, "All runtimes"),
+        el("option", { value: "systemd", selected: state.filter === "systemd" }, "systemd"),
+        el("option", { value: "container", selected: state.filter === "container" }, "Docker containers"),
+      ),
+    ),
+  );
+
+  renderList();
+
+  return el("div", { className: "main-inner" }, el("section", { className: "card" }, toolbar, listHost));
+}
+
+function renderLogSection(
+  item: WorkloadItem,
+  state: WorkloadLogs | "loading" | string | undefined,
+  onReload: () => void,
+): HTMLElement | null {
+  if (!state) return null;
+  if (state === "loading") {
+    return el("div", { className: "muted", role: "status" }, `Reading bounded logs for ${item.name}...`);
+  }
+  if (typeof state === "string") {
+    return el("div", { className: "banner err", role: "alert" }, state);
+  }
+  const text = state.lines.length > 0 ? state.lines.join("\n") : "(No recent log lines returned.)";
+  return el(
+    "div",
+    { style: "display:flex;flex-direction:column;gap:6px;" },
+    el(
+      "div",
+      { className: "card-head" },
+      el("span", { className: "muted" }, `${state.source} · ${state.lines.length} lines · ${formatAge(state.observedAt)}`),
+      el(
+        "div",
+        { className: "row-actions" },
+        el(
+          "button",
+          {
+            type: "button",
+            className: "btn ghost sm",
+            onClick: (ev: Event) => {
+              const btn = ev.currentTarget as HTMLButtonElement;
+              void copyTextSafe(text).then((ok) => { if (ok) btn.textContent = "Copied"; });
+            },
+          },
+          icon("copy", 13),
+          "Copy",
+        ),
+        el("button", { type: "button", className: "btn ghost sm", onClick: onReload }, icon("refresh", 13), "Reload"),
+      ),
+    ),
+    el("pre", { className: "log-box" }, text),
+  );
+}

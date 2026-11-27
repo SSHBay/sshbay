@@ -1,0 +1,148 @@
+<#
+.SYNOPSIS
+Runs offline SSHBay pre-release verification gates (line limits, URL placeholder, hygiene, gitignore/private-tree, licenses).
+.PARAMETER Release
+Fails the run if a placeholder `.example` URL is still configured or private files remain in the tree.
+#>
+param(
+    [switch]$Release
+)
+
+Set-StrictMode -Version Latest
+$ErrorActionPreference = "Stop"
+
+$repoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
+$failures = 0
+
+function Pass([string]$msg) { Write-Host "[PASS] $msg" -ForegroundColor Green }
+function Warn([string]$msg) { Write-Host "[WARN] $msg" -ForegroundColor Yellow }
+function Fail([string]$msg) { Write-Host "[FAIL] $msg" -ForegroundColor Red; $script:failures++ }
+
+# 1. CI < 500 lines/file gate
+$over = Get-ChildItem (Join-Path $repoRoot "src/desktop/src"), (Join-Path $repoRoot "src/ui/src") -Recurse -File |
+    Where-Object { @(Get-Content $_.FullName).Count -ge 500 }
+if ($over) {
+    $names = ($over | ForEach-Object { $_.FullName.Replace("$repoRoot\", "") }) -join ", "
+    Fail "Source files >= 500 lines: $names"
+} else {
+    Pass "All files in src/desktop/src and src/ui/src are strictly under 500 lines."
+}
+
+# 2. Central official Pro URL gate
+$editionFile = Join-Path $repoRoot "src/desktop/src/edition.rs"
+$editionText = Get-Content $editionFile -Raw
+$urlMatch = [regex]::Match($editionText, 'pub const PRO_WEBSITE_URL:\s*&str\s*=\s*"([^"]+)"')
+if (-not $urlMatch.Success) {
+    Fail "Could not locate PRO_WEBSITE_URL constant in src/desktop/src/edition.rs."
+} else {
+    $proUrl = $urlMatch.Groups[1].Value
+    if ($proUrl -match '(\.example\b|example\.(com|org|net))') {
+        if ($Release) {
+            Fail "Placeholder URL ($proUrl) is still configured in src/desktop/src/edition.rs."
+        } else {
+            Warn "Placeholder URL ($proUrl) is active (allowed in local dev; blocked by -Release)."
+        }
+    } else {
+        Pass "Official Pro URL configured in src/desktop/src/edition.rs: $proUrl"
+    }
+}
+
+# 3. Source & test hygiene check
+$hygieneTargets = @(
+    Get-ChildItem (Join-Path $repoRoot "src/desktop/src") -Filter "*.rs" -File
+    Get-ChildItem (Join-Path $repoRoot "src/ui/src") -Recurse -Filter "*.ts" -File
+    Get-ChildItem (Join-Path $repoRoot "src/remote") -Recurse -Filter "*.py" -File
+    Get-ChildItem (Join-Path $repoRoot "tests/web") -Filter "*.mjs" -File
+)
+$hygieneHits = $hygieneTargets | Select-String -Pattern "vps-control|ensure_default_profile|PRIMARY_ID|hostward\.example|BEGIN [A-Z0-9 ]*PRIVATE KEY"
+if ($hygieneHits) {
+    $first = ($hygieneHits | Select-Object -First 3 | ForEach-Object { "$($_.Path):$($_.LineNumber)" }) -join ", "
+    Fail "Legacy or sensitive patterns found in source or tests: $first"
+} else {
+    Pass "Source and test hygiene check passed (no legacy aliases, private keys, or default seeds)."
+}
+
+# 4. Private docs .gitignore & separated-tree gate
+$gitignore = Get-Content (Join-Path $repoRoot ".gitignore") -Raw
+$privateLeftovers = @(
+    "docs/private",
+    "tasks/todo.md",
+    "tasks/lessons.md",
+    "docs/antigravity-import-prompt.md",
+    "docs/antigravity-finalization-prompt.md",
+    "docs/server-management-plan.md",
+    "docs/checks-and-recovery-plan.md",
+    "scripts/maintenance",
+    "config/app-api.schema.json"
+) | Where-Object { Test-Path (Join-Path $repoRoot $_) }
+
+if ($gitignore -match "(?m)^docs/private/\s*$") {
+    Pass ".gitignore excludes docs/private/."
+} else {
+    Fail ".gitignore is missing docs/private/ exclusion."
+}
+
+if ($privateLeftovers) {
+    $leftStr = $privateLeftovers -join ", "
+    if ($Release) {
+        Fail "Private or personal operational files still present in public tree: $leftStr"
+    } else {
+        Warn "Private files still present in local tree (must move out before -Release): $leftStr"
+    }
+} else {
+    Pass "Public tree contains no docs/private or personal operational files."
+}
+
+# 5. Offline MIT & third-party license audit (Rust Windows target + npm lockfile)
+$pythonCmd = Get-Command python -ErrorAction SilentlyContinue
+$cargoCmd = Get-Command cargo -ErrorAction SilentlyContinue
+if (-not $pythonCmd -or -not $cargoCmd) {
+    Fail "Both python and cargo must be on PATH to run the license audit."
+} else {
+    $cargoManifest = Join-Path $repoRoot "src/desktop/Cargo.toml"
+    $lockFile = Join-Path $repoRoot "src/ui/package-lock.json"
+    $cargoMetaJson = & $cargoCmd.Source metadata --offline --locked --filter-platform x86_64-pc-windows-msvc --manifest-path $cargoManifest --format-version 1
+    if ($LASTEXITCODE -ne 0) {
+        Fail "cargo metadata --offline failed."
+    } else {
+        $auditScript = @'
+import collections, json, sys
+meta = json.loads(sys.stdin.read())
+rust_pkgs = [p for p in meta.get("packages", []) if p.get("source")]
+bad_rust = [
+    f"{p['name']}:{p.get('license')}"
+    for p in rust_pkgs
+    if not p.get("license") or any(x in p["license"].upper() for x in ["GPL", "AGPL", "LGPL", "SSPL", "BUSL"])
+]
+mpl_rust = [p["name"] for p in rust_pkgs if "MPL" in (p.get("license") or "").upper()]
+
+lock = json.load(open(sys.argv[1], encoding="utf-8"))
+npm_pkgs = [(k, v) for k, v in lock.get("packages", {}).items() if k]
+bad_npm = [
+    f"{k}:{v.get('license')}"
+    for k, v in npm_pkgs
+    if not v.get("license") or any(x in v["license"].upper() for x in ["GPL", "AGPL", "LGPL", "SSPL", "BUSL"])
+]
+mpl_npm_prod = [k for k, v in npm_pkgs if not v.get("dev") and "MPL" in (v.get("license") or "").upper()]
+mpl_npm_dev = [k for k, v in npm_pkgs if v.get("dev") and "MPL" in (v.get("license") or "").upper()]
+
+print(f"AUDIT: rust={len(rust_pkgs)} bad_rust={len(bad_rust)} mpl_rust={len(mpl_rust)} npm={len(npm_pkgs)} bad_npm={len(bad_npm)} mpl_npm_prod={len(mpl_npm_prod)} mpl_npm_dev={len(mpl_npm_dev)}")
+if bad_rust or bad_npm or mpl_npm_prod:
+    print("BLOCKED:", bad_rust, bad_npm, mpl_npm_prod)
+    sys.exit(2)
+'@
+        $auditOut = $cargoMetaJson | & $pythonCmd.Source -c $auditScript $lockFile
+        if ($LASTEXITCODE -ne 0) {
+            Fail "License audit flagged incompatible or unspecified dependencies: $auditOut"
+        } else {
+            Pass "License audit clean ($auditOut)"
+        }
+    }
+}
+
+if ($failures -gt 0) {
+    Write-Host "`nRelease gate check failed with $failures error(s)." -ForegroundColor Red
+    exit 1
+}
+Write-Host "`nAll release gate checks passed." -ForegroundColor Green
+exit 0

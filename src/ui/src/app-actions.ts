@@ -1,0 +1,177 @@
+import { SERVER_NAV, type ViewId } from "./chrome";
+import { call } from "./ipc";
+import type { PaletteItem } from "./palette";
+import type {
+  AlertThresholds,
+  AuditExportResult,
+  ChangeOperation,
+  ChangePlan,
+  CommandSnippet,
+  EditionInfo,
+  ExtensionDescriptor,
+  HostDiagnostics,
+  LiveServerSnapshot,
+  MetricHistoryResponse,
+  MetricRange,
+  ProductionHelperInstallResult,
+  ProductionHelperStatus,
+  ProStatus,
+  ProWebhook,
+  RecoveryAttestation,
+  RemoteDirListing,
+  RemoteFilePreview,
+  RetentionStatus,
+  ServerAccess,
+  ServerChecksDoc,
+  ServerDetailPayload,
+  ServerProfile,
+  TerminalSessionInfo,
+  TunnelInfo,
+  TunnelPreset,
+  WebAccessStatus,
+  WorkloadItem,
+  WorkloadLogs,
+} from "./types";
+
+export const DEFAULT_THRESHOLDS: AlertThresholds = {
+  cpuPercent: 90,
+  memoryPercent: 90,
+  diskPercent: 85,
+};
+
+export async function copyTextSafe(text: string): Promise<boolean> {
+  try {
+    if (!navigator.clipboard?.writeText) return false;
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export const api = {
+  listFleet: () => call<LiveServerSnapshot[]>("list_fleet"),
+  listSshAliases: () => call<string[]>("list_ssh_aliases"),
+  addServer: (displayName: string, alias: string) => call<ServerProfile>("add_server", { displayName, alias }),
+  editServer: (p: ServerProfile, displayName: string, alias: string) =>
+    call("edit_server", { serverId: p.id, generation: p.generation, displayName, alias }),
+  deleteServer: (p: ServerProfile) => call("delete_server", { serverId: p.id, generation: p.generation }),
+  setAccess: (p: ServerProfile, access: ServerAccess) =>
+    call("set_access", { serverId: p.id, generation: p.generation, policyRevision: p.policyRevision, access }),
+  connectServer: (p: ServerProfile) => call("connect_server", { serverId: p.id, generation: p.generation }),
+  disconnectServer: (serverId: string) => call("disconnect_server", { serverId }),
+  refreshServer: (serverId: string, opts?: { metrics?: boolean; workloads?: boolean; updates?: boolean }) =>
+    call("refresh_server", { serverId, ...opts }),
+  getServerDetail: (serverId: string) => call<ServerDetailPayload>("get_server_detail", { serverId }),
+  readLogs: (serverId: string, item: WorkloadItem) =>
+    call<WorkloadLogs>("read_workload_logs", { serverId, kind: item.kind, targetId: item.id, lines: 60 }),
+  previewAction: (p: ServerProfile, kind: string, targets: string[]) =>
+    call<ChangePlan>("preview_action", { serverId: p.id, generation: p.generation, kind, targets }),
+  cancelAction: (plan: ChangePlan) =>
+    call<ChangeOperation>("cancel_action", { serverId: plan.serverId, planId: plan.id, manifestHash: plan.manifestHash }),
+  approveAction: (plan: ChangePlan) =>
+    call<ChangeOperation>("approve_action", { serverId: plan.serverId, planId: plan.id, manifestHash: plan.manifestHash }),
+  getHelper: (serverId: string, refresh: boolean) =>
+    call<ProductionHelperStatus>("get_production_helper", { serverId, refresh }),
+  installHelper: (p: ServerProfile, allowedServices: string[]) =>
+    call<ProductionHelperInstallResult>("install_production_helper", { serverId: p.id, generation: p.generation, allowedServices }),
+  getChecks: (serverId: string) => call<ServerChecksDoc>("get_checks", { serverId }),
+  addCheck: (serverId: string, name: string, url: string, expectedStatus: number) =>
+    call<ServerChecksDoc>("add_check_endpoint", { serverId, name, url, expectedStatus }),
+  removeCheck: (serverId: string, endpointId: string) =>
+    call<ServerChecksDoc>("remove_check_endpoint", { serverId, endpointId }),
+  runChecks: (serverId: string) => call<ServerChecksDoc>("run_checks", { serverId }),
+  listTerminals: () => call<TerminalSessionInfo[]>("list_terminals"),
+  openTerminal: (p: ServerProfile, cols: number, rows: number) =>
+    call<TerminalSessionInfo>("open_terminal", { serverId: p.id, generation: p.generation, cols, rows }),
+  writeTerminal: (sessionId: string, data: string) => call("terminal_write", { sessionId, data }),
+  resizeTerminal: (sessionId: string, cols: number, rows: number) => call("terminal_resize", { sessionId, cols, rows }),
+  closeTerminal: (sessionId: string) => call("close_terminal", { sessionId }),
+  getWebAccess: () => call<WebAccessStatus>("get_web_access"),
+  setWebAccess: (enabled: boolean, port: number) => call<WebAccessStatus>("set_web_access", { enabled, port }),
+  rotateWebToken: () => call<WebAccessStatus>("rotate_web_access_token"),
+  openWebInBrowser: () => call("open_web_access_in_browser"),
+  getRetention: () => call<RetentionStatus>("get_retention"),
+  listTunnels: (serverId?: string) => call<TunnelInfo[]>("list_tunnels", serverId ? { serverId } : {}),
+  startTunnel: (serverId: string, localPort: number, remoteHost: string, remotePort: number, label: string) =>
+    call<TunnelInfo>("start_tunnel", { serverId, localPort, remoteHost, remotePort, label }),
+  stopTunnel: (tunnelId: string) => call("stop_tunnel", { tunnelId }),
+  getMetricHistory: (serverId: string, range: MetricRange) =>
+    call<MetricHistoryResponse>("get_metric_history", { serverId, range }),
+  listTunnelPresets: (serverId?: string) => call<TunnelPreset[]>("list_tunnel_presets", serverId ? { serverId } : {}),
+  saveTunnelPreset: (serverId: string, localPort: number, remoteHost: string, remotePort: number, label: string) =>
+    call<TunnelPreset>("save_tunnel_preset", { serverId, localPort, remoteHost, remotePort, label }),
+  deleteTunnelPreset: (id: string) => call("delete_tunnel_preset", { id }),
+  saveRecovery: (serverId: string, recovery: RecoveryAttestation[]) =>
+    call<ServerChecksDoc>("save_recovery", { serverId, recovery }),
+  getHostDiagnostics: (serverId: string) => call<HostDiagnostics>("get_host_diagnostics", { serverId }),
+  listRemoteDir: (serverId: string, path: string) => call<RemoteDirListing>("list_remote_dir", { serverId, path }),
+  previewRemoteFile: (serverId: string, path: string) => call<RemoteFilePreview>("preview_remote_file", { serverId, path }),
+  listSnippets: () => call<CommandSnippet[]>("list_snippets"),
+  saveSnippet: (title: string, category: string, command: string) =>
+    call<CommandSnippet>("save_snippet", { title, category, command }),
+  deleteSnippet: (id: string) => call("delete_snippet", { id }),
+  getThresholds: () => call<AlertThresholds>("get_alert_thresholds"),
+  setThresholds: (t: AlertThresholds) => call<AlertThresholds>("set_alert_thresholds", { ...t }),
+  listTags: () => call<Record<string, string>>("list_server_tags"),
+  setTag: (serverId: string, tag: string) => call<Record<string, string>>("set_server_tag", { serverId, tag }),
+  getEditionInfo: () => call<EditionInfo>("get_edition_info"),
+  openExternalLink: (key: "pro") => call<{ opened: boolean; url: string }>("open_external_link", { key }),
+  getExtensions: () => call<ExtensionDescriptor[]>("get_extensions"),
+  proGetStatus: () => call<ProStatus>("pro_get_status"),
+  proActivateLicense: (key: string) => call<ProStatus>("pro_activate_license", { key }),
+  proDeactivateLicense: () => call<ProStatus>("pro_deactivate_license"),
+  proListWebhooks: () => call<ProWebhook[]>("pro_list_webhooks"),
+  proAddWebhook: (name: string, provider: string, url: string, chatId: string, secret: string) =>
+    call<ProWebhook>("pro_add_webhook", { name, provider, url, chatId, secret }),
+  proToggleWebhook: (id: string, enabled: boolean) => call("pro_toggle_webhook", { id, enabled }),
+  proDeleteWebhook: (id: string) => call("pro_delete_webhook", { id }),
+  proTestWebhook: (id: string) => call<ProWebhook>("pro_test_webhook", { id }),
+  proExportAudit: (format: "json" | "csv", serverId?: string) =>
+    call<AuditExportResult>("pro_export_audit", { format, serverId: serverId ?? null }),
+};
+
+export function buildPaletteItems(
+  fleet: LiveServerSnapshot[],
+  activeServer: LiveServerSnapshot | null,
+  tags: Record<string, string>,
+  actions: {
+    navigate: (view: ViewId, serverId?: string) => void;
+    addServer: () => void;
+    toggleTheme: () => void;
+  },
+): PaletteItem[] {
+  const items: PaletteItem[] = [
+    { id: "go-fleet", label: "All servers", hint: "Fleet overview", run: () => actions.navigate("fleet") },
+    { id: "go-pro", label: "Explore SSHBay Pro", hint: "Edition comparison & planned Pro features", run: () => actions.navigate("pro") },
+    { id: "go-settings", label: "Settings", hint: "Web access, alerts, theme", run: () => actions.navigate("settings") },
+    { id: "add-server", label: "Add server", hint: "From ~/.ssh/config", run: actions.addServer },
+    { id: "toggle-theme", label: "Switch dark / light theme", hint: "Appearance", run: actions.toggleTheme },
+  ];
+
+  if (activeServer) {
+    for (const nav of SERVER_NAV) {
+      items.push({
+        id: `nav-${nav.id}`,
+        label: `${activeServer.profile.displayName} → ${nav.label}`,
+        hint: activeServer.profile.alias,
+        run: () => actions.navigate(nav.id, activeServer.profile.id),
+      });
+    }
+  }
+
+  for (const s of fleet) {
+    const tag = tags[s.profile.id];
+    items.push({
+      id: `srv-${s.profile.id}`,
+      label: `Open ${s.profile.displayName}`,
+      hint: [s.profile.alias, tag, s.connection.state].filter(Boolean).join(" · "),
+      run: () => actions.navigate("overview", s.profile.id),
+    });
+  }
+  return items;
+}
+
+export function errMsg(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}

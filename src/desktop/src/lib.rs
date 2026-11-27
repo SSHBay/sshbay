@@ -1,0 +1,141 @@
+pub mod acl;
+pub mod action_types;
+pub mod actions;
+pub mod checks;
+pub mod collector_scripts;
+pub mod collectors;
+pub mod commands;
+pub mod commands_extra;
+pub mod diagnostics;
+pub mod edition;
+pub mod error;
+pub mod extensions;
+pub mod files;
+pub mod helper;
+pub mod metrics_history;
+pub mod observations;
+pub mod power;
+pub mod snippets;
+pub mod ssh;
+pub mod state;
+pub mod storage;
+pub mod storage_schema;
+pub mod terminal;
+pub mod tunnels;
+pub mod web_http;
+pub mod web_server;
+
+use commands::{dispatch_command, make_dispatch};
+use serde_json::Value;
+use state::AppState;
+use std::path::PathBuf;
+use std::sync::Arc;
+use tauri::{Emitter, Manager};
+
+#[tauri::command]
+async fn invoke_cmd(
+    state: tauri::State<'_, Arc<AppState>>,
+    cmd: String,
+    args: Option<Value>,
+) -> Result<Value, error::AppError> {
+    dispatch_command(state.inner().clone(), &cmd, args.unwrap_or(Value::Null)).await
+}
+
+fn resolve_web_root(app: &tauri::App) -> PathBuf {
+    if let Ok(res_dir) = app.path().resource_dir() {
+        let candidate = res_dir.join("web");
+        if candidate.join("index.html").exists() && candidate.join("assets").is_dir() {
+            return candidate;
+        }
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        let mut cur = exe.parent().map(std::path::Path::to_path_buf);
+        for _ in 0..6 {
+            if let Some(dir) = cur {
+                for rel in ["src/ui/dist", "web"] {
+                    let c = dir.join(rel);
+                    if c.join("index.html").exists() && c.join("assets").is_dir() {
+                        return c;
+                    }
+                }
+                cur = dir.parent().map(std::path::Path::to_path_buf);
+            }
+        }
+    }
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../ui/dist")
+}
+
+pub fn run() {
+    run_with_context(tauri::generate_context!(), Vec::new());
+}
+
+pub fn run_with_context(
+    context: tauri::Context<tauri::Wry>,
+    extensions: Vec<Arc<dyn extensions::SshbayExtension>>,
+) {
+    let ext_mutex = Arc::new(std::sync::Mutex::new(Some(extensions)));
+    tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.unminimize();
+                let _ = window.show();
+                let _ = window.set_focus();
+            }
+        }))
+        .setup(move |app| {
+            let web_root = resolve_web_root(app);
+            let asset_handle = app.handle().clone();
+            let asset_loader: web_server::AssetFn = Arc::new(move |rel: &str| {
+                asset_handle
+                    .asset_resolver()
+                    .get(rel.to_string())
+                    .map(|a| a.bytes.to_vec())
+            });
+            let list = ext_mutex.lock().unwrap().take().unwrap_or_default();
+            let app_state = AppState::initialize_with_extensions(web_root, Some(asset_loader), list)
+                .map_err(|e| std::io::Error::other(e.to_string()))?;
+
+            let handle = app.handle().clone();
+            let mut rx = app_state.events_tx.subscribe();
+            tauri::async_runtime::spawn(async move {
+                while let Ok((event, payload)) = rx.recv().await {
+                    let _ = handle.emit(&event, payload);
+                }
+            });
+
+            let state_web = app_state.clone();
+            tauri::async_runtime::spawn(async move {
+                state_web
+                    .web_access
+                    .start_if_enabled(make_dispatch(state_web.clone()))
+                    .await;
+            });
+
+            let state_ret = app_state.clone();
+            tauri::async_runtime::spawn(async move {
+                let mut ticker = tokio::time::interval(std::time::Duration::from_secs(300));
+                loop {
+                    ticker.tick().await;
+                    let days = state_ret.extensions.metric_retention_days(&state_ret.extension_context());
+                    let _ = state_ret.store.run_retention_cleanup_days(days);
+                }
+            });
+
+            app.manage(power::PowerWatcher::start(app_state.clone()));
+            app.manage(app_state);
+            Ok(())
+        })
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::Destroyed = event {
+                window.state::<power::PowerWatcher>().stop();
+                let state = window.state::<Arc<AppState>>();
+                state.terminals.close_all();
+                state.tunnels.stop_all();
+                state.observations.disconnect_all();
+                state.web_access.stop();
+            }
+        })
+        .invoke_handler(tauri::generate_handler![invoke_cmd])
+        .run(context)
+        .expect("error while running SSHBay desktop application");
+}

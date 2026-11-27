@@ -1,0 +1,262 @@
+//! Native ConPTY SSH terminal sessions using `portable-pty` and pinned known_hosts.
+//! Output streams as base64 chunks over the unified event bus (`terminal-output` / `terminal-closed`).
+
+use crate::error::{AppError, AppResult};
+use crate::observations::ObservationManager;
+use crate::ssh::{acquire_pinned_known_hosts, resolve_alias, ssh_executable, PinnedKnownHostsLease, REQUIRED_OPTIONS};
+use crate::storage::Store;
+use base64::Engine;
+use portable_pty::{native_pty_system, Child, CommandBuilder, MasterPty, PtySize};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::io::{Read, Write};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use tokio::sync::broadcast;
+use uuid::Uuid;
+
+const MAX_TERMINALS: usize = 8;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TerminalSessionInfo {
+    pub session_id: String,
+    pub server_id: String,
+    pub display_name: String,
+    pub alias: String,
+    pub account: String,
+    pub endpoint: String,
+}
+
+struct ActiveTerminal {
+    info: TerminalSessionInfo,
+    master: Box<dyn MasterPty + Send>,
+    writer: Box<dyn Write + Send>,
+    child: Box<dyn Child + Send + Sync>,
+    _lease: PinnedKnownHostsLease,
+}
+
+pub struct TerminalManager {
+    data_dir: PathBuf,
+    store: Arc<Store>,
+    observations: Arc<ObservationManager>,
+    events_tx: broadcast::Sender<(String, Value)>,
+    sessions: Arc<Mutex<HashMap<String, ActiveTerminal>>>,
+}
+
+impl TerminalManager {
+    pub fn new(
+        data_dir: PathBuf,
+        store: Arc<Store>,
+        observations: Arc<ObservationManager>,
+        events_tx: broadcast::Sender<(String, Value)>,
+    ) -> Self {
+        Self {
+            data_dir,
+            store,
+            observations,
+            events_tx,
+            sessions: Arc::new(Mutex::new(HashMap::new())),
+        }
+    }
+
+    pub fn list(&self) -> Vec<TerminalSessionInfo> {
+        self.sessions
+            .lock()
+            .unwrap()
+            .values()
+            .map(|s| s.info.clone())
+            .collect()
+    }
+
+    pub async fn open(
+        &self,
+        server_id: &str,
+        generation: i64,
+        cols: u16,
+        rows: u16,
+    ) -> AppResult<TerminalSessionInfo> {
+        let profile = self.store.get_server(server_id)?;
+        if profile.generation != generation {
+            return Err(AppError::conflict("staleGeneration", "The server profile has changed."));
+        }
+        if !profile.access.view || !profile.access.interactive_shell {
+            return Err(AppError::forbidden("shellDenied", "Interactive shell access is disabled for this server."));
+        }
+        if self.sessions.lock().unwrap().len() >= MAX_TERMINALS {
+            return Err(AppError::conflict("terminalQuota", "Maximum concurrent terminal sessions reached."));
+        }
+        let (binding, target, _) = self.observations.verified_binding(server_id)?;
+        let fresh = resolve_alias(&binding.alias).await?;
+        if fresh.account != target.account || fresh.endpoint() != target.endpoint {
+            return Err(AppError::conflict("configurationDrift", "OpenSSH alias configuration changed."));
+        }
+        let lease = acquire_pinned_known_hosts(&self.data_dir, &fresh, &target.host_key)?;
+        let ssh = ssh_executable()?;
+
+        let pty_system = native_pty_system();
+        let pair = pty_system
+            .openpty(PtySize {
+                rows: rows.clamp(10, 200),
+                cols: cols.clamp(40, 400),
+                pixel_width: 0,
+                pixel_height: 0,
+            })
+            .map_err(|e| AppError::unavailable("terminalUnavailable", format!("Could not open PTY: {e}")))?;
+
+        let mut cmd = CommandBuilder::new(ssh);
+        for opt in REQUIRED_OPTIONS {
+            let effective = match *opt {
+                "RequestTTY=no" => "RequestTTY=force",
+                "StdinNull=yes" => "StdinNull=no",
+                other => other,
+            };
+            cmd.arg("-o");
+            cmd.arg(effective);
+        }
+        let kh = lease.path.to_string_lossy().replace('\\', "/");
+        cmd.arg("-o");
+        cmd.arg(format!("UserKnownHostsFile=\"{kh}\""));
+        cmd.arg("-o");
+        cmd.arg("GlobalKnownHostsFile=none");
+        for opt in ["LogLevel=ERROR", "ServerAliveInterval=15", "ServerAliveCountMax=2"] {
+            cmd.arg("-o");
+            cmd.arg(opt);
+        }
+        cmd.arg("-tt");
+        cmd.arg("--");
+        cmd.arg(&fresh.alias);
+        cmd.env_remove("SSH_ASKPASS");
+        cmd.env_remove("SSH_SK_PROVIDER");
+        cmd.env("SSH_ASKPASS_REQUIRE", "never");
+        cmd.env("TERM", "xterm-256color");
+
+        let child = pair
+            .slave
+            .spawn_command(cmd)
+            .map_err(|e| AppError::unavailable("terminalUnavailable", format!("Could not start SSH terminal: {e}")))?;
+        drop(pair.slave);
+
+        let mut reader = pair
+            .master
+            .try_clone_reader()
+            .map_err(|e| AppError::unavailable("terminalUnavailable", format!("Could not attach PTY reader: {e}")))?;
+        let writer = pair
+            .master
+            .take_writer()
+            .map_err(|e| AppError::unavailable("terminalUnavailable", format!("Could not attach PTY writer: {e}")))?;
+
+        let session_id = Uuid::new_v4().to_string();
+        let info = TerminalSessionInfo {
+            session_id: session_id.clone(),
+            server_id: profile.id,
+            display_name: profile.display_name,
+            alias: profile.alias,
+            account: target.account,
+            endpoint: target.endpoint,
+        };
+
+        self.sessions.lock().unwrap().insert(
+            session_id.clone(),
+            ActiveTerminal {
+                info: info.clone(),
+                master: pair.master,
+                writer,
+                child,
+                _lease: lease,
+            },
+        );
+
+        let sessions_ref = self.sessions.clone();
+        let events_tx = self.events_tx.clone();
+        let sid_thread = session_id.clone();
+        std::thread::spawn(move || {
+            let mut buf = [0u8; 4096];
+            loop {
+                match reader.read(&mut buf) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => {
+                        let b64 = base64::engine::general_purpose::STANDARD.encode(&buf[..n]);
+                        let _ = events_tx.send((
+                            "terminal-output".into(),
+                            json!({ "sessionId": sid_thread, "data": b64 }),
+                        ));
+                    }
+                }
+            }
+            if let Some(mut active) = sessions_ref.lock().unwrap().remove(&sid_thread) {
+                let _ = active.child.kill();
+            }
+            let _ = events_tx.send((
+                "terminal-closed".into(),
+                json!({ "sessionId": sid_thread }),
+            ));
+        });
+
+        Ok(info)
+    }
+
+    pub fn write(&self, session_id: &str, data: &str) -> AppResult<()> {
+        if data.len() > 64 * 1024 {
+            return Err(AppError::bad_request("inputTooLarge", "Terminal input chunk exceeds limit."));
+        }
+        let mut guard = self.sessions.lock().unwrap();
+        let sess = guard
+            .get_mut(session_id)
+            .ok_or_else(|| AppError::not_found("terminalNotFound", "Terminal session is closed."))?;
+        sess.writer
+            .write_all(data.as_bytes())
+            .and_then(|_| sess.writer.flush())
+            .map_err(|_| AppError::unavailable("terminalWriteFailed", "Could not write to terminal."))?;
+        Ok(())
+    }
+
+    pub fn resize(&self, session_id: &str, cols: u16, rows: u16) -> AppResult<()> {
+        let guard = self.sessions.lock().unwrap();
+        let sess = guard
+            .get(session_id)
+            .ok_or_else(|| AppError::not_found("terminalNotFound", "Terminal session is closed."))?;
+        sess.master
+            .resize(PtySize {
+                rows: rows.clamp(10, 200),
+                cols: cols.clamp(40, 400),
+                pixel_width: 0,
+                pixel_height: 0,
+            })
+            .map_err(|e| AppError::unavailable("terminalResizeFailed", format!("Resize failed: {e}")))?;
+        Ok(())
+    }
+
+    pub fn close(&self, session_id: &str) -> AppResult<()> {
+        if let Some(mut sess) = self.sessions.lock().unwrap().remove(session_id) {
+            let _ = sess.child.kill();
+            let _ = self.events_tx.send((
+                "terminal-closed".into(),
+                json!({ "sessionId": session_id }),
+            ));
+        }
+        Ok(())
+    }
+
+    pub fn close_for_server(&self, server_id: &str) {
+        let ids: Vec<String> = self
+            .sessions
+            .lock()
+            .unwrap()
+            .values()
+            .filter(|s| s.info.server_id == server_id)
+            .map(|s| s.info.session_id.clone())
+            .collect();
+        for id in ids {
+            let _ = self.close(&id);
+        }
+    }
+
+    pub fn close_all(&self) {
+        let ids: Vec<String> = self.sessions.lock().unwrap().keys().cloned().collect();
+        for id in ids {
+            let _ = self.close(&id);
+        }
+    }
+}
