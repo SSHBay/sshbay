@@ -12,6 +12,7 @@ export function openEditProfileDialog(
   const userIn = existing.direct ? el("input", { className: "input", required: true, maxLength: 64, value: existing.direct.user }) : null;
   const portIn = existing.direct ? el("input", { className: "input", type: "number", min: 1, max: 65535, required: true, value: String(existing.direct.port) }) : null;
   const keyIn = existing.direct ? el("input", { className: "input", maxLength: 260, value: existing.direct.identityFile ?? "", placeholder: "Optional key path" }) : null;
+  const jumpIn = existing.direct ? el("input", { className: "input", maxLength: 253, value: existing.direct.proxyJump ?? "", placeholder: "Optional jump host (-J)" }) : null;
   const errBox = el("div", { className: "banner err", role: "alert", hidden: true });
   const saveBtn = el("button", { type: "submit", className: "btn primary" }, "Save changes");
 
@@ -33,10 +34,10 @@ export function openEditProfileDialog(
         saveBtn.disabled = true;
         try {
           let nextDirect: DirectSshConfig | null = null;
-          if (existing.direct && hostIn && userIn && portIn && keyIn) {
+          if (existing.direct && hostIn && userIn && portIn && keyIn && jumpIn) {
             const port = Number(portIn.value);
             if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("Port must be between 1 and 65535.");
-            nextDirect = { host: hostIn.value.trim(), user: userIn.value.trim(), port, identityFile: keyIn.value.trim() || null };
+            nextDirect = { host: hostIn.value.trim(), user: userIn.value.trim(), port, identityFile: keyIn.value.trim() || null, proxyJump: jumpIn.value.trim() || null };
           }
           await onSave(nameIn.value.trim(), aliasIn.value.trim(), nextDirect);
           dialog.close();
@@ -60,6 +61,7 @@ export function openEditProfileDialog(
             el("label", { className: "field" }, "SSH user", userIn),
             el("label", { className: "field" }, "Port", portIn),
             el("label", { className: "field" }, "Identity file", keyIn),
+            el("label", { className: "field" }, "Jump host (-J)", jumpIn),
           )
         : null,
       errBox,

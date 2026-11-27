@@ -22,6 +22,7 @@ export interface UpdatesCallbacks {
   onRefreshInventory: () => void;
   onPreviewRefresh: () => void;
   onPreviewPackages: (targets: string[]) => void;
+  onOpenAccess?: () => void;
 }
 
 export function renderUpdatesView(
@@ -192,6 +193,16 @@ export function renderUpdatesView(
               { className: "banner warn" },
               el("span", null, `APT package lists were last refreshed ${formatAge(u.indexUpdatedAt)}. You can still preview updates below, or refresh lists first for the newest security candidates.`),
               el("button", { type: "button", className: "btn sm", onClick: cb.onPreviewRefresh }, "Refresh lists"),
+            )
+          : null,
+        snapshot.connection.state === "connected" && !capabilities && cb.onOpenAccess
+          ? el(
+              "div",
+              { className: "banner" },
+              el("span", null, snapshot.profile.access.guidedActions
+                ? "Remote action helper is not installed yet. Configure it once to run dry-run APT updates safely."
+                : "Enable Guided actions and install the root helper under Access & checks to preview and apply APT upgrades."),
+              el("button", { type: "button", className: "btn sm", onClick: cb.onOpenAccess }, "Configure helper"),
             )
           : null,
         tabs,

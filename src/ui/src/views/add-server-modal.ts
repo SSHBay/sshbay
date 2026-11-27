@@ -12,6 +12,7 @@ import type {
   ImportServersResult,
   ServerImportDraft,
 } from "../types";
+import { createConnectionTester } from "./ssh-diag-panel";
 
 export interface AddServerCallbacks {
   onAddOne: (draft: ServerImportDraft) => Promise<void>;
@@ -67,6 +68,7 @@ export function openAddServerDialog(
   const dUser = el("input", { className: "input", required: true, maxLength: 64, placeholder: "e.g. ops", value: "ubuntu" });
   const dPort = el("input", { className: "input", type: "number", min: 1, max: 65535, required: true, value: "22" });
   const dKey = el("input", { className: "input", maxLength: 260, placeholder: "Optional, e.g. ~/.ssh/id_ed25519" });
+  const dJump = el("input", { className: "input", maxLength: 253, placeholder: "Optional, e.g. bastion or ops@jump:22" });
   const dTag = tagSelect("Direct connection environment tag");
   let handleEdited = false;
   dHandle.addEventListener("input", () => { handleEdited = Boolean(dHandle.value.trim()); });
@@ -275,9 +277,21 @@ export function openAddServerDialog(
         dUser.value = parsed.value.direct.user;
         dPort.value = String(parsed.value.direct.port);
         dKey.value = parsed.value.direct.identityFile ?? "";
+        dJump.value = parsed.value.direct.proxyJump ?? "";
         updatePinPreview();
       },
     }, "Parse");
+
+    const diag = createConnectionTester(() => ({
+      alias: dHandle.value.trim() || "direct-probe",
+      direct: {
+        host: dHost.value.trim(),
+        user: dUser.value.trim() || "ubuntu",
+        port: Number(dPort.value) || 22,
+        identityFile: dKey.value.trim() || null,
+        proxyJump: dJump.value.trim() || null,
+      },
+    }));
 
     const submitBtn = el("button", { type: "submit", className: "btn primary" }, "Add server");
     const form = el(
@@ -300,6 +314,7 @@ export function openAddServerDialog(
                 user: dUser.value.trim(),
                 port,
                 identityFile: dKey.value.trim() || null,
+                proxyJump: dJump.value.trim() || null,
               },
               ...(dTag.value ? { tag: dTag.value } : {}),
             });
@@ -318,8 +333,11 @@ export function openAddServerDialog(
         el("label", { className: "field" }, "SSH user", dUser),
         el("label", { className: "field" }, "Port", dPort),
         el("label", { className: "field" }, "Identity file (optional)", dKey),
+        el("label", { className: "field" }, "Jump host -J (optional)", dJump),
+        el("label", { className: "field" }, "Environment tag (optional)", dTag),
       ),
-      el("label", { className: "field" }, "Environment tag (optional)", dTag),
+      el("div", { className: "row-actions" }, diag.button),
+      diag.resultHost,
       el("div", { className: "banner" },
         el("div", null,
           el("strong", null, "Native OpenSSH · ~/.ssh/config stays untouched"),
@@ -348,6 +366,7 @@ export function openAddServerDialog(
           }, el("option", { value: "" }, "Pick an alias..."), ...aliases.map((a) => el("option", { value: a }, a))))
       : null;
 
+    const diag = createConnectionTester(() => ({ alias: aAlias.value.trim() }));
     const saveBtn = el("button", { type: "submit", className: "btn primary" }, "Add server");
     const form = el(
       "form",
@@ -377,6 +396,8 @@ export function openAddServerDialog(
         el("label", { className: "field" }, "OpenSSH alias", aAlias),
       ),
       el("label", { className: "field" }, "Environment tag (optional)", aTag),
+      el("div", { className: "row-actions" }, diag.button),
+      diag.resultHost,
       el("div", { className: "banner" },
         el("div", null,
           el("strong", null, "Before connecting via OpenSSH alias:"),

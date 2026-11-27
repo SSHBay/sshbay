@@ -41,6 +41,10 @@ pub struct ProductionHelperStatus {
     pub package_update: bool,
     pub max_packages_per_operation: usize,
     pub policy_hash: Option<String>,
+    pub distro_id: Option<String>,
+    pub distro_pretty: Option<String>,
+    pub ubuntu_supported: bool,
+    pub setup_command: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -143,6 +147,7 @@ pub fn build_bundle_archive(project_root: &Path) -> AppResult<Vec<u8>> {
 }
 
 pub async fn get_helper_status(
+    data_dir: &Path,
     store: &Store,
     observations: &ObservationManager,
     actions: &ActionManager,
@@ -153,11 +158,13 @@ pub async fn get_helper_status(
     if !profile.access.view {
         return Err(AppError::forbidden("viewDenied", "View access is disabled for this server."));
     }
-    let snap = observations.snapshot(profile);
+    let snap = observations.snapshot(profile.clone());
     if snap.connection.state != "connected" {
         return Err(AppError::unavailable("serverNotConnected", "Connect this server first."));
     }
     let caps = actions.read_capabilities(server_id, refresh, true).await;
+    let (distro_id, distro_pretty) = probe_distro(data_dir, observations, server_id).await;
+    let ubuntu_supported = distro_id.as_deref() == Some("ubuntu");
 
     // Fix #4: include running, failed, and exited non-protected systemd units so crashed units can be recovered.
     let mut candidates: Vec<String> = snap
@@ -178,6 +185,15 @@ pub async fn get_helper_status(
     candidates.sort();
     candidates.dedup();
 
+    let hint_services: Vec<String> = if let Some(ref c) = caps {
+        c.allowed_services.clone()
+    } else if !candidates.is_empty() {
+        candidates.iter().take(2).cloned().collect()
+    } else {
+        vec!["nginx.service".into()]
+    };
+    let setup_command = build_helper_setup_hint(&profile, &hint_services);
+
     Ok(match caps {
         Some(c) => ProductionHelperStatus {
             installed: true,
@@ -187,6 +203,10 @@ pub async fn get_helper_status(
             package_update: c.package_update,
             max_packages_per_operation: c.max_packages_per_operation,
             policy_hash: Some(c.policy_hash),
+            distro_id,
+            distro_pretty,
+            ubuntu_supported,
+            setup_command,
         },
         None => ProductionHelperStatus {
             installed: false,
@@ -196,8 +216,49 @@ pub async fn get_helper_status(
             package_update: false,
             max_packages_per_operation: 20,
             policy_hash: None,
+            distro_id,
+            distro_pretty,
+            ubuntu_supported,
+            setup_command,
         },
     })
+}
+
+async fn probe_distro(
+    data_dir: &Path,
+    observations: &ObservationManager,
+    server_id: &str,
+) -> (Option<String>, Option<String>) {
+    let Ok((binding, target, _)) = observations.verified_binding(server_id) else {
+        return (None, None);
+    };
+    let Ok(lease) = acquire_pinned_known_hosts(data_dir, &binding, &target.host_key) else {
+        return (None, None);
+    };
+    let cmd = "printf 'ID='; grep '^ID=' /etc/os-release 2>/dev/null | head -n1 | cut -d= -f2 | tr -d '\"'; printf 'PRETTY='; grep '^PRETTY_NAME=' /etc/os-release 2>/dev/null | head -n1 | cut -d= -f2- | tr -d '\"'";
+    let Ok(out) = run_ssh(&binding, Some(&lease.path), cmd, None, Duration::from_secs(6), 8192).await else {
+        return (None, None);
+    };
+    if out.host_key.as_deref() != Some(target.host_key.as_str()) {
+        return (None, None);
+    }
+    crate::ssh_diagnostics::parse_os_release_kv(&out.stdout)
+}
+
+fn build_helper_setup_hint(profile: &crate::storage::ServerProfile, services: &[String]) -> Option<String> {
+    let root = find_project_root()?;
+    if profile.direct.is_none() {
+        return Some(build_powershell_command(&root, &profile.alias, services));
+    }
+    let sh_path = root.join("scripts/Install-UbuntuProductionActions.sh");
+    let sh_clean = sh_path.to_string_lossy().replace(r"\\?\", "");
+    let account = profile.target.as_ref().map(|t| t.account.as_str()).unwrap_or("ubuntu");
+    Some(format!(
+        "# Run on target Ubuntu server as root (or via ssh with interactive sudo):\nsudo /bin/sh '{}' {} . '{}'",
+        sh_clean,
+        account,
+        services.join(",")
+    ))
 }
 
 pub async fn try_install_helper(

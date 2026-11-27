@@ -170,6 +170,8 @@ export function sparkline(samples: (number | null)[]): SVGSVGElement {
   return svg;
 }
 
+import type { TimezonePref } from "./types";
+
 const dateFmt = new Intl.DateTimeFormat("en-GB", {
   day: "2-digit",
   month: "short",
@@ -179,10 +181,31 @@ const dateFmt = new Intl.DateTimeFormat("en-GB", {
   second: "2-digit",
 });
 
+const utcDateFmt = new Intl.DateTimeFormat("en-GB", {
+  day: "2-digit",
+  month: "short",
+  year: "numeric",
+  hour: "2-digit",
+  minute: "2-digit",
+  second: "2-digit",
+  timeZone: "UTC",
+});
+
+let timezonePref: TimezonePref = "local";
+
+export function setTimezonePref(pref: TimezonePref): void {
+  timezonePref = pref === "utc" ? "utc" : "local";
+}
+
+export function getTimezonePref(): TimezonePref {
+  return timezonePref;
+}
+
 export function formatTimestamp(iso: string | null | undefined): string {
   if (!iso) return "Unknown";
   const d = new Date(iso);
-  return Number.isFinite(d.valueOf()) ? dateFmt.format(d) : "Unknown";
+  if (!Number.isFinite(d.valueOf())) return "Unknown";
+  return timezonePref === "utc" ? `${utcDateFmt.format(d)} UTC` : dateFmt.format(d);
 }
 
 export function formatAge(iso: string | null | undefined, now = Date.now()): string {

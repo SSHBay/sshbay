@@ -64,6 +64,7 @@ export function parseSshCommand(raw: string): { ok: true; value: ParsedSshComman
   let port = 22;
   let user: string | null = null;
   let identityFile: string | null = null;
+  let proxyJump: string | null = null;
   let hasExplicitFlags = false;
   let target: string | null = null;
 
@@ -73,7 +74,7 @@ export function parseSshCommand(raw: string): { ok: true; value: ParsedSshComman
       if (i + 1 < tokens.length) target = tokens[i + 1]!;
       break;
     }
-    if (tok === "-p" || tok === "-l" || tok === "-i") {
+    if (tok === "-p" || tok === "-l" || tok === "-i" || tok === "-J") {
       const next = tokens[++i];
       if (!next) return { ok: false, error: `Missing value after ${tok}.` };
       if (tok === "-p") {
@@ -82,8 +83,10 @@ export function parseSshCommand(raw: string): { ok: true; value: ParsedSshComman
         port = parsed;
       } else if (tok === "-l") {
         user = next;
-      } else {
+      } else if (tok === "-i") {
         identityFile = next;
+      } else {
+        proxyJump = next;
       }
       hasExplicitFlags = true;
       continue;
@@ -105,7 +108,12 @@ export function parseSshCommand(raw: string): { ok: true; value: ParsedSshComman
       hasExplicitFlags = true;
       continue;
     }
-    if (tok === "-o" || tok === "-F" || tok === "-J") {
+    if (tok.startsWith("-J") && tok.length > 2) {
+      proxyJump = tok.slice(2);
+      hasExplicitFlags = true;
+      continue;
+    }
+    if (tok === "-o" || tok === "-F") {
       i += 1;
       continue;
     }
@@ -138,7 +146,7 @@ export function parseSshCommand(raw: string): { ok: true; value: ParsedSshComman
       kind: "direct",
       displayName: humanizeAlias(cleanHost),
       alias: slugifyHandle(port === 22 ? cleanHost : `${cleanHost}-${port}`),
-      direct: { host: cleanHost, user: (user || "ubuntu").trim(), port, identityFile },
+      direct: { host: cleanHost, user: (user || "ubuntu").trim(), port, identityFile, ...(proxyJump ? { proxyJump } : {}) },
     },
   };
 }
@@ -192,6 +200,7 @@ export function parseServerImportText(raw: string): { items: ServerImportDraft[]
     const user = norm.user ?? norm.username ?? norm.account ?? "";
     const portRaw = norm.port ?? "";
     const identityFile = norm.identityfile ?? norm.keypath ?? norm.identity ?? norm.key ?? "";
+    const proxyJump = norm.proxyjump ?? norm.jumphost ?? norm.bastion ?? "";
     const tag = norm.tag ?? norm.environment ?? norm.env ?? "";
     const port = portRaw ? Number(portRaw) : 22;
     if (portRaw && (!Number.isInteger(port) || port < 1 || port > 65535)) {
@@ -218,7 +227,7 @@ export function parseServerImportText(raw: string): { items: ServerImportDraft[]
       items.push({
         displayName,
         alias: uniqueAlias,
-        direct: { host, user: user || "ubuntu", port, identityFile: identityFile || null },
+        direct: { host, user: user || "ubuntu", port, identityFile: identityFile || null, ...(proxyJump ? { proxyJump } : {}) },
         ...(tag ? { tag } : {}),
       });
     } else {

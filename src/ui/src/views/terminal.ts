@@ -3,6 +3,7 @@ import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { el, icon, statusPill } from "../dom";
 import type { CommandSnippet, LiveServerSnapshot, TerminalSessionInfo } from "../types";
+import { createSearchStrip, exportTerminalTranscript } from "./terminal-toolbar";
 
 interface MountedTerminal {
   info: TerminalSessionInfo;
@@ -30,10 +31,14 @@ export class TerminalController {
   private readonly pendingOutput = new Map<string, string[]>();
   private readonly earlyClosed = new Set<string>();
   private activeId: string | null = null;
+  private secondId: string | null = null;
+  private splitMode = false;
   private snippets: CommandSnippet[] = [];
   private readonly container = el("div", { className: "main-inner" });
   private readonly headerSlot = el("div", null);
   private readonly tabsSlot = el("div", { className: "tabs" });
+  private readonly toolsSlot = el("div", { className: "row-actions" });
+  private readonly searchStrip = createSearchStrip(() => (this.activeId ? this.mounted.get(this.activeId)?.term ?? null : null));
   private readonly stageSlot = el("div", null);
   private readonly snippetsSlot = el("div", null);
   private readonly emptySlot = el(
@@ -43,11 +48,15 @@ export class TerminalController {
   );
 
   constructor(private readonly cb: TerminalControllerCallbacks) {
-    this.container.append(this.headerSlot, this.tabsSlot, this.stageSlot, this.emptySlot, this.snippetsSlot);
+    this.container.append(this.headerSlot, this.tabsSlot, this.toolsSlot, this.searchStrip.element, this.stageSlot, this.emptySlot, this.snippetsSlot);
   }
 
   element(): HTMLElement {
     return this.container;
+  }
+
+  toggleSearch(): void {
+    if (this.activeId) this.searchStrip.toggle();
   }
 
   updateHeader(snap: LiveServerSnapshot | null, busy: boolean): void {
@@ -150,6 +159,13 @@ export class TerminalController {
     };
     const observer = new ResizeObserver(() => requestAnimationFrame(doFit));
     observer.observe(viewport);
+    shell.addEventListener("pointerdown", () => {
+      if (this.splitMode && this.activeId !== info.sessionId) {
+        this.secondId = this.activeId;
+        this.activeId = info.sessionId;
+        this.syncVisibility();
+      }
+    });
 
     const entry: MountedTerminal = { info, term, fit, shell, viewport, observer, fontSize, fullscreen: false };
     fsBtn.addEventListener("click", () => {
@@ -232,6 +248,9 @@ export class TerminalController {
   }
 
   private select(sessionId: string): void {
+    if (this.splitMode && this.activeId && this.activeId !== sessionId) {
+      this.secondId = this.activeId;
+    }
     this.activeId = sessionId;
     this.syncVisibility();
     const entry = this.mounted.get(sessionId);
@@ -375,10 +394,20 @@ export class TerminalController {
 
   private syncVisibility(): void {
     this.tabsSlot.replaceChildren();
+    this.toolsSlot.replaceChildren();
+    if (this.mounted.size < 2) this.splitMode = false;
+    const secondaryId = this.splitMode
+      ? (this.secondId && this.secondId !== this.activeId && this.mounted.has(this.secondId)
+        ? this.secondId
+        : [...this.mounted.keys()].find((k) => k !== this.activeId) ?? null)
+      : null;
+    const isSplit = Boolean(this.splitMode && secondaryId);
+    this.stageSlot.classList.toggle("terminal-stage-split", isSplit);
+
     let idx = 1;
     for (const [id, entry] of this.mounted) {
       const active = id === this.activeId;
-      entry.shell.hidden = !active;
+      entry.shell.hidden = !(active || (isSplit && id === secondaryId));
       this.tabsSlot.appendChild(
         el(
           "button",
@@ -392,6 +421,32 @@ export class TerminalController {
         ),
       );
     }
+
+    if (this.mounted.size > 0 && this.activeId) {
+      const cur = this.mounted.get(this.activeId);
+      this.toolsSlot.append(
+        el("button", { type: "button", className: "btn sm", onClick: () => this.searchStrip.toggle() }, icon("search", 13), "Search (Ctrl+Shift+F)"),
+        el("button", { type: "button", className: "btn sm", onClick: () => { if (cur) exportTerminalTranscript(cur.term, cur.info.alias); } }, "Export log"),
+        el("button", {
+          type: "button",
+          className: "btn sm",
+          disabled: this.mounted.size < 2,
+          "aria-pressed": isSplit ? "true" : "false",
+          onClick: () => {
+            this.splitMode = !this.splitMode;
+            this.syncVisibility();
+            requestAnimationFrame(() => {
+              for (const entry of this.mounted.values()) {
+                if (!entry.shell.hidden) try { entry.fit.fit(); } catch { /* ignore */ }
+              }
+            });
+          },
+        }, isSplit ? "Single pane" : "Split view"),
+      );
+    } else {
+      this.searchStrip.close();
+    }
+
     this.emptySlot.hidden = this.mounted.size > 0;
     this.renderSnippets();
   }

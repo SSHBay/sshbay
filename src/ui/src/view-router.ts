@@ -1,10 +1,13 @@
 import { api, DEFAULT_THRESHOLDS, errMsg } from "./app-actions";
+import * as appTools from "./app-tools";
 import type { ThemePref, ViewId } from "./chrome";
 import { el } from "./dom";
 import { FALLBACK_EDITION_INFO } from "./pro-catalog";
 import type { AddServerTab } from "./server-import";
 import type {
   AlertThresholds,
+  AppUpdateCheckResult,
+  AppUpdateSettings,
   AuditExportResult,
   ChangePlan,
   DiscoveredSshHost,
@@ -26,10 +29,12 @@ import type {
   ServerDetailPayload,
   ServerImportDraft,
   ServerProfile,
+  TimezonePref,
   TunnelInfo,
   TunnelPreset,
   WebAccessStatus,
   WorkloadItem,
+  WorkspaceBackupImportResult,
 } from "./types";
 import { renderAccessView } from "./views/access-settings";
 import { openEditProfileDialog } from "./views/edit-server-modal";
@@ -77,6 +82,13 @@ export interface RouterContext {
   updatesState: UpdatesState;
   busy: boolean;
   theme: ThemePref;
+  timezone: TimezonePref;
+  updateSettings: AppUpdateSettings | null;
+  updateResult: AppUpdateCheckResult | null;
+  updateChecking: boolean;
+  updateInstalling: boolean;
+  lastBackupImport: WorkspaceBackupImportResult | null;
+  backupBusy: boolean;
   edition: EditionInfo;
   extensions: ExtensionDescriptor[];
   proStatus: ProStatus | null;
@@ -103,6 +115,7 @@ export interface RouterActions {
   loadDiagnostics: (id: string) => Promise<void>;
   openRemoteDir: (id: string, path: string) => Promise<void>;
   openRemoteFile: (id: string, path: string) => Promise<void>;
+  downloadRemoteFile: (id: string, path: string) => Promise<void>;
   loadAccessExtras: (id: string, refresh: boolean) => Promise<void>;
   loadLogs: (serverId: string, item: WorkloadItem) => Promise<void>;
   previewAction: (p: ServerProfile, kind: string, targets: string[]) => Promise<void>;
@@ -112,7 +125,7 @@ export interface RouterActions {
   onServerDeleted: () => void;
 }
 
-export function createInitialContext(theme: ThemePref): RouterContext {
+export function createInitialContext(theme: ThemePref, timezone: TimezonePref = "local"): RouterContext {
   return {
     view: "fleet", serverId: null, fleet: [], discoveredHosts: [], detail: null, plans: new Map<string, ChangePlan>(),
     helperStatus: null, helperLoading: false, helperBusy: false, helperSelected: [], helperResult: null,
@@ -122,7 +135,9 @@ export function createInitialContext(theme: ThemePref): RouterContext {
     thresholds: { ...DEFAULT_THRESHOLDS }, webAccess: null, retention: null,
     fleetSearch: "", fleetTagFilter: "",
     workloadsState: { filter: "all", search: "", openIds: new Set<string>(), logsByTarget: {} },
-    updatesState: { group: "security", selected: [] }, busy: false, theme, edition: FALLBACK_EDITION_INFO,
+    updatesState: { group: "security", selected: [] }, busy: false, theme, timezone,
+    updateSettings: null, updateResult: null, updateChecking: false, updateInstalling: false,
+    lastBackupImport: null, backupBusy: false, edition: FALLBACK_EDITION_INFO,
     extensions: [], proStatus: null, proWebhooks: [], proLastExport: null,
   };
 }
@@ -176,18 +191,6 @@ export async function loadProExtras(ctx: RouterContext, onDone: () => void): Pro
   if (ctx.view === "settings" || ctx.view === "overview") onDone();
 }
 
-function downloadTextFile(filename: string, content: string, mime: string): void {
-  const blob = new Blob([content], { type: mime });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = filename;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-}
-
 export function renderActiveView(ctx: RouterContext, act: RouterActions): HTMLElement {
   if (ctx.view === "fleet") {
     return renderFleetView(
@@ -218,85 +221,96 @@ export function renderActiveView(ctx: RouterContext, act: RouterActions): HTMLEl
   }
 
   if (ctx.view === "settings") {
-    return renderSettingsView(ctx.webAccess, ctx.retention, ctx.thresholds, ctx.theme, ctx.edition, ctx.proStatus, ctx.proWebhooks, ctx.proLastExport, {
-      onToggleWebAccess: async (enabled, port) => {
-        try {
-          ctx.webAccess = await api.setWebAccess(enabled, port);
-          act.flash("ok", enabled ? `Web access enabled on 127.0.0.1:${ctx.webAccess.activePort}.` : "Web access turned off.");
+    const toolsHost: appTools.ToolsHost = { ctx, flash: act.flash, render: act.render, renderBody: act.renderBody, loadFleet: act.loadFleet, loadSettings: act.loadSettings };
+    return renderSettingsView(
+      ctx.webAccess, ctx.retention, ctx.thresholds, ctx.theme, ctx.edition, ctx.proStatus, ctx.proWebhooks, ctx.proLastExport,
+      { timezone: ctx.timezone, updateSettings: ctx.updateSettings, updateResult: ctx.updateResult, updateChecking: ctx.updateChecking, updateInstalling: ctx.updateInstalling, lastBackupImport: ctx.lastBackupImport, backupBusy: ctx.backupBusy },
+      {
+        onToggleWebAccess: async (enabled, port) => {
+          try {
+            ctx.webAccess = await api.setWebAccess(enabled, port);
+            act.flash("ok", enabled ? `Web access enabled on 127.0.0.1:${ctx.webAccess.activePort}.` : "Web access turned off.");
+            act.render();
+          } catch (err) {
+            act.flash("err", errMsg(err));
+            await act.loadSettings();
+            act.render();
+          }
+        },
+        onRotateToken: async () => {
+          try {
+            ctx.webAccess = await api.rotateWebToken();
+            act.flash("ok", "Web access token rotated. Existing browser tabs must re-open the new link.");
+            act.renderBody();
+          } catch (err) { act.flash("err", errMsg(err)); }
+        },
+        onOpenInBrowser: async () => {
+          try { await api.openWebInBrowser(); } catch (err) { act.flash("err", errMsg(err)); }
+        },
+        onThemeChange: (t) => act.setTheme(t),
+        onTimezoneChange: (tz) => appTools.setTimezoneOp(toolsHost, tz),
+        onToggleAutoUpdate: (en) => appTools.toggleAutoUpdateOp(toolsHost, en),
+        onCheckUpdate: () => appTools.checkUpdateOp(toolsHost),
+        onInstallUpdate: () => appTools.installUpdateOp(toolsHost),
+        onExportBackup: () => appTools.exportWorkspaceBackupOp(toolsHost),
+        onImportBackup: (txt) => appTools.importWorkspaceBackupOp(toolsHost, txt),
+        onSaveThresholds: async (next) => {
+          try {
+            ctx.thresholds = await api.setThresholds(next);
+            act.flash("ok", `Alert thresholds saved (CPU ${ctx.thresholds.cpuPercent}% · RAM ${ctx.thresholds.memoryPercent}% · Disk ${ctx.thresholds.diskPercent}%).`);
+            act.render();
+          } catch (err) { act.flash("err", errMsg(err)); }
+        },
+        onExplorePro: () => act.navigate("pro"),
+        onOpenProUrl: act.openProUrl,
+        onActivateLicense: async (key) => {
+          ctx.proStatus = await api.proActivateLicense(key);
+          await Promise.all([loadProExtras(ctx, () => {}), act.loadSettings()]);
+          act.flash("ok", "SSHBay Pro license activated.");
           act.render();
-        } catch (err) {
-          act.flash("err", errMsg(err));
+        },
+        onDeactivateLicense: async () => {
+          ctx.proStatus = await api.proDeactivateLicense();
+          ctx.proWebhooks = [];
+          if (ctx.metricRange === "30d" || ctx.metricRange === "90d") ctx.metricRange = "1h";
           await act.loadSettings();
+          act.flash("ok", "SSHBay Pro license deactivated.");
           act.render();
-        }
-      },
-      onRotateToken: async () => {
-        try {
-          ctx.webAccess = await api.rotateWebToken();
-          act.flash("ok", "Web access token rotated. Existing browser tabs must re-open the new link.");
+        },
+        onAddWebhook: async (name, provider, url, chatId, secret) => {
+          await api.proAddWebhook(name, provider, url, chatId, secret);
+          ctx.proWebhooks = await api.proListWebhooks();
+          act.flash("ok", `Added webhook "${name}".`);
           act.renderBody();
-        } catch (err) { act.flash("err", errMsg(err)); }
-      },
-      onOpenInBrowser: async () => {
-        try { await api.openWebInBrowser(); } catch (err) { act.flash("err", errMsg(err)); }
-      },
-      onThemeChange: (t) => act.setTheme(t),
-      onSaveThresholds: async (next) => {
-        try {
-          ctx.thresholds = await api.setThresholds(next);
-          act.flash("ok", `Alert thresholds saved (CPU ${ctx.thresholds.cpuPercent}% · RAM ${ctx.thresholds.memoryPercent}% · Disk ${ctx.thresholds.diskPercent}%).`);
-          act.render();
-        } catch (err) { act.flash("err", errMsg(err)); }
-      },
-      onExplorePro: () => act.navigate("pro"),
-      onOpenProUrl: act.openProUrl,
-      onActivateLicense: async (key) => {
-        ctx.proStatus = await api.proActivateLicense(key);
-        await Promise.all([loadProExtras(ctx, () => {}), act.loadSettings()]);
-        act.flash("ok", "SSHBay Pro license activated.");
-        act.render();
-      },
-      onDeactivateLicense: async () => {
-        ctx.proStatus = await api.proDeactivateLicense();
-        ctx.proWebhooks = [];
-        if (ctx.metricRange === "30d" || ctx.metricRange === "90d") ctx.metricRange = "1h";
-        await act.loadSettings();
-        act.flash("ok", "SSHBay Pro license deactivated.");
-        act.render();
-      },
-      onAddWebhook: async (name, provider, url, chatId, secret) => {
-        await api.proAddWebhook(name, provider, url, chatId, secret);
-        ctx.proWebhooks = await api.proListWebhooks();
-        act.flash("ok", `Added webhook "${name}".`);
-        act.renderBody();
-      },
-      onToggleWebhook: async (id, enabled) => {
-        await api.proToggleWebhook(id, enabled);
-        ctx.proWebhooks = await api.proListWebhooks();
-        act.renderBody();
-      },
-      onTestWebhook: async (id) => {
-        const updated = await api.proTestWebhook(id);
-        ctx.proWebhooks = ctx.proWebhooks.map((w) => (w.id === id ? updated : w));
-        act.flash("ok", `Test sent to "${updated.name}" (${updated.lastDetail ?? "OK"}).`);
-        act.renderBody();
-      },
-      onDeleteWebhook: async (id) => {
-        await api.proDeleteWebhook(id);
-        ctx.proWebhooks = await api.proListWebhooks();
-        act.flash("ok", "Webhook removed.");
-        act.renderBody();
-      },
-      onExportAudit: async (format) => {
-        try {
-          const res = await api.proExportAudit(format);
-          ctx.proLastExport = res;
-          downloadTextFile(res.filename, res.content, format === "json" ? "application/json" : "text/csv");
-          act.flash("ok", `Exported ${res.operationCount} operations (${res.filename}).`);
+        },
+        onToggleWebhook: async (id, enabled) => {
+          await api.proToggleWebhook(id, enabled);
+          ctx.proWebhooks = await api.proListWebhooks();
           act.renderBody();
-        } catch (err) { act.flash("err", errMsg(err)); }
+        },
+        onTestWebhook: async (id) => {
+          const updated = await api.proTestWebhook(id);
+          ctx.proWebhooks = ctx.proWebhooks.map((w) => (w.id === id ? updated : w));
+          act.flash("ok", `Test sent to "${updated.name}" (${updated.lastDetail ?? "OK"}).`);
+          act.renderBody();
+        },
+        onDeleteWebhook: async (id) => {
+          await api.proDeleteWebhook(id);
+          ctx.proWebhooks = await api.proListWebhooks();
+          act.flash("ok", "Webhook removed.");
+          act.renderBody();
+        },
+        onExportAudit: async (format) => {
+          try {
+            const res = await api.proExportAudit(format);
+            ctx.proLastExport = res;
+            appTools.triggerTextDownload(res.filename, res.content, format === "json" ? "application/json" : "text/csv");
+            act.flash("ok", `Exported ${res.operationCount} operations (${res.filename}).`);
+            act.renderBody();
+          } catch (err) { act.flash("err", errMsg(err)); }
+        },
       },
-    });
+    );
   }
 
   const detail = ctx.detail;
@@ -320,6 +334,11 @@ export function renderActiveView(ctx: RouterContext, act: RouterActions): HTMLEl
         act.renderBody();
         void loadMetricHistory(ctx, p.id, r, () => act.renderBody());
       },
+      onSaveNotes: async (notes) => {
+        await api.setServerNotes(p.id, notes);
+        await Promise.all([act.loadFleet(), act.loadDetail(p.id)]);
+        act.flash("ok", "Operator notes saved.");
+      },
     });
   }
   if (ctx.view === "workloads") {
@@ -328,6 +347,7 @@ export function renderActiveView(ctx: RouterContext, act: RouterActions): HTMLEl
       onSearch: (s) => { ctx.workloadsState.search = s; },
       onLoadLogs: (item) => { void act.loadLogs(p.id, item); },
       onPreviewRestart: (item) => { void act.previewAction(p, "serviceRestart", [item.id]); },
+      onOpenAccess: () => act.navigate("access"),
     });
   }
   if (ctx.view === "updates") {
@@ -341,13 +361,14 @@ export function renderActiveView(ctx: RouterContext, act: RouterActions): HTMLEl
       },
       onPreviewRefresh: () => { void act.previewAction(p, "aptRefresh", []); },
       onPreviewPackages: (targets) => { void act.previewAction(p, "packageUpdate", targets); },
+      onOpenAccess: () => act.navigate("access"),
     });
   }
   if (ctx.view === "network") {
     return renderNetworkView(connected, ctx.hostDiag, ctx.diagLoading, ctx.tunnels.filter((t) => t.serverId === p.id), ctx.tunnelPresets.filter((t) => t.serverId === p.id), {
       onRefreshDiag: () => { void act.loadDiagnostics(p.id); },
-      onSavePreset: async (lp, rh, rp, label) => {
-        const saved = await api.saveTunnelPreset(p.id, lp, rh, rp, label);
+      onSavePreset: async (lp, rh, rp, label, mode) => {
+        const saved = await api.saveTunnelPreset(p.id, lp, rh, rp, label, mode);
         act.flash("ok", `Saved tunnel preset "${saved.label}".`);
         await loadTunnelPresets(ctx, () => act.renderBody());
       },
@@ -356,9 +377,9 @@ export function renderActiveView(ctx: RouterContext, act: RouterActions): HTMLEl
         act.flash("ok", "Tunnel preset deleted.");
         await loadTunnelPresets(ctx, () => act.renderBody());
       },
-      onStartTunnel: async (lp, rh, rp, label) => {
-        await api.startTunnel(p.id, lp, rh, rp, label);
-        act.flash("ok", `Tunnel started on 127.0.0.1:${lp} → ${rh}:${rp}.`);
+      onStartTunnel: async (lp, rh, rp, label, mode) => {
+        await api.startTunnel(p.id, lp, rh, rp, label, mode);
+        act.flash("ok", mode === "dynamic" ? `SOCKS5 proxy active on 127.0.0.1:${lp}.` : `Tunnel started on 127.0.0.1:${lp}.`);
         await act.loadTunnels();
       },
       onStopTunnel: async (tid) => {
@@ -374,6 +395,7 @@ export function renderActiveView(ctx: RouterContext, act: RouterActions): HTMLEl
     return renderFilesView(connected, ctx.remoteDir, ctx.remotePreview, ctx.filesLoading, {
       onNavigateDir: (path) => { void act.openRemoteDir(p.id, path); },
       onPreviewFile: (path) => { void act.openRemoteFile(p.id, path); },
+      onDownloadFile: (path) => { void act.downloadRemoteFile(p.id, path); },
     });
   }
   if (ctx.view === "review") {

@@ -1,4 +1,3 @@
-import { copyTextSafe } from "../app-actions";
 import { el, icon, statusPill } from "../dom";
 import type {
   ProductionHelperInstallResult,
@@ -9,6 +8,8 @@ import type {
   ServerProfile,
 } from "../types";
 import { renderChecksCard, renderRecoveryCard, type ChecksCallbacks } from "./access-checks";
+import { renderHelperWizardCard } from "./helper-wizard";
+import { createConnectionTester } from "./ssh-diag-panel";
 
 export interface AccessViewData {
   detail: ServerDetailPayload;
@@ -63,6 +64,8 @@ export function renderAccessView(data: AccessViewData, cb: AccessCallbacks): HTM
     ),
   );
 
+  const diag = createConnectionTester(() => ({ alias: profile.alias, direct: profile.direct }));
+
   const profileCard = el(
     "section",
     { className: "card" },
@@ -73,6 +76,7 @@ export function renderAccessView(data: AccessViewData, cb: AccessCallbacks): HTM
       el(
         "div",
         { className: "row-actions" },
+        diag.button,
         el("button", { type: "button", className: "btn sm", onClick: () => cb.onEditProfile(profile) }, "Edit"),
         el(
           "button",
@@ -93,11 +97,13 @@ export function renderAccessView(data: AccessViewData, cb: AccessCallbacks): HTM
       profile.direct
         ? kv("Direct OpenSSH", `${profile.direct.user}@${profile.direct.host}:${profile.direct.port}${profile.direct.identityFile ? ` · ${profile.direct.identityFile}` : ""}`)
         : null,
+      profile.direct?.proxyJump ? kv("Jump host (-J)", profile.direct.proxyJump) : null,
       kv("Target", [connection.account ?? profile.target?.account, connection.endpoint ?? profile.target?.endpoint].filter(Boolean).join("@") || "Not yet verified"),
       kv("Host key", connection.hostKey ?? profile.target?.hostKey ?? "Pending first verified connection"),
       kv("Generation / policy", `gen ${profile.generation} · rev ${profile.policyRevision}`),
       el("div", { className: "kv-row" }, el("dt", null, "Environment tag"), el("dd", null, tagSelect)),
     ),
+    diag.resultHost,
     connection.diagnosticDetail ? el("div", { className: "banner warn" }, connection.diagnosticDetail) : null,
   );
 
@@ -111,7 +117,15 @@ export function renderAccessView(data: AccessViewData, cb: AccessCallbacks): HTM
     el("p", { className: "muted" }, "Toggling Guided actions or Interactive shell keeps live monitoring connected as long as View stays enabled."),
   );
 
-  const helperCard = renderHelperCard(data, cb);
+  const helperCard = renderHelperWizardCard({
+    profile,
+    connected: connection.state === "connected",
+    helper: data.helper,
+    helperLoading: data.helperLoading,
+    helperBusy: data.helperBusy,
+    helperSelected: data.helperSelected,
+    helperResult: data.helperResult,
+  }, cb);
   const checksCard = renderChecksCard(data.checks, cb);
   const workloadNames = profileWorkloadNames(data);
   const recoveryCard = renderRecoveryCard(data.checks, workloadNames, cb.onSaveRecovery);
@@ -121,111 +135,6 @@ export function renderAccessView(data: AccessViewData, cb: AccessCallbacks): HTM
 
 function profileWorkloadNames(data: AccessViewData): string[] {
   return data.detail.snapshot.workloads?.items.map((w) => w.id) ?? [];
-}
-
-function renderHelperCard(data: AccessViewData, cb: AccessCallbacks): HTMLElement {
-  const { profile, connection } = data.detail.snapshot;
-  const h = data.helper;
-  const connected = connection.state === "connected";
-  const allUnits = h ? Array.from(new Set([...h.allowedServices, ...h.candidateServices])).sort() : [];
-
-  let body: HTMLElement;
-  if (!connected) {
-    body = el("p", { className: "muted" }, "Connect this server to inspect or configure the Ubuntu production action helper.");
-  } else if (data.helperLoading && !h) {
-    body = el("p", { className: "muted", role: "status" }, "Checking remote helper status...");
-  } else if (!h) {
-    body = el("button", { type: "button", className: "btn sm", onClick: cb.onHelperRefresh }, "Check helper status");
-  } else {
-    body = el(
-      "div",
-      { style: "display:flex;flex-direction:column;gap:12px;" },
-      h.installed
-        ? el(
-            "dl",
-            { className: "kv-list" },
-            kv("APT refresh / updates", `${h.aptRefresh ? "Enabled" : "Disabled"} / ${h.packageUpdate ? `Enabled (max ${h.maxPackagesPerOperation} pkgs)` : "Disabled"}`),
-            kv("Root policy SHA-256", h.policyHash ?? "Unknown"),
-          )
-        : null,
-      el(
-        "div",
-        { className: "card-head" },
-        el("strong", null, `Allowlisted systemd services (${data.helperSelected.length} selected)`),
-        allUnits.length > 0
-          ? el(
-              "div",
-              { className: "row-actions" },
-              el("button", { type: "button", className: "btn sm", onClick: () => cb.onHelperSelectAll(allUnits) }, "Select all"),
-              el("button", { type: "button", className: "btn ghost sm", disabled: data.helperSelected.length === 0, onClick: () => cb.onHelperSelectAll([]) }, "Clear"),
-            )
-          : null,
-      ),
-      allUnits.length > 0
-        ? el(
-            "div",
-            { className: "service-grid" },
-            ...allUnits.map((u) =>
-              el(
-                "label",
-                { className: "check-item" },
-                el("input", { type: "checkbox", checked: data.helperSelected.includes(u), onChange: () => cb.onHelperToggle(u) }),
-                el("code", null, u),
-              ),
-            ),
-          )
-        : el("p", { className: "muted" }, "No eligible systemd units discovered yet."),
-      el("p", { className: "muted" }, "Includes running, failed, and stopped non-protected units. Protected units (ssh, tailscaled, containerd, networking, dbus) are never eligible."),
-      !profile.access.guidedActions
-        ? el("div", { className: "banner warn" }, "Enable Guided actions in Permissions above and save before installing or updating the helper.")
-        : null,
-      el(
-        "div",
-        { className: "row-actions" },
-        el(
-          "button",
-          {
-            type: "button",
-            className: "btn primary",
-            disabled: !profile.access.guidedActions || data.helperBusy || data.helperSelected.length === 0,
-            onClick: cb.onHelperInstall,
-          },
-          data.helperBusy ? "Installing..." : h.installed ? "Update helper allowlist" : "Install action helper",
-        ),
-        el("button", { type: "button", className: "btn", disabled: data.helperLoading || data.helperBusy, onClick: cb.onHelperRefresh }, icon("refresh", 14), "Refresh helper status"),
-      ),
-      data.helperResult ? renderInstallResult(data.helperResult) : null,
-    );
-  }
-
-  return el(
-    "section",
-    { className: "card" },
-    el(
-      "div",
-      { className: "card-head" },
-      el("div", null, el("h2", null, "Ubuntu production action helper"), el("div", { className: "muted" }, "Read-only monitoring & SSH terminal need no helper. Guided actions use a root-owned helper so SSHBay never handles sudo passwords.")),
-      h ? statusPill(h.installed ? "ok" : "muted", h.installed ? "Installed" : "Not installed") : null,
-    ),
-    body,
-  );
-}
-
-function renderInstallResult(res: ProductionHelperInstallResult): HTMLElement {
-  const copyBtn = el("button", { type: "button", className: "btn sm" }, icon("copy", 13), "Copy PowerShell command");
-  if (res.command) {
-    const cmd = res.command;
-    copyBtn.addEventListener("click", async () => {
-      if (await copyTextSafe(cmd)) copyBtn.textContent = "Copied";
-    });
-  }
-  return el(
-    "div",
-    { className: res.installed ? "banner ok" : "banner warn", style: "flex-direction:column;align-items:stretch;" },
-    el("div", null, res.detail),
-    res.requiresInteractiveSudo && res.command ? el("pre", { className: "command-box" }, res.command) : null,
-    res.requiresInteractiveSudo && res.command ? el("div", { className: "row-actions" }, copyBtn) : null,
-  );
 }
 
 function permRow(label: string, desc: string, checked: boolean, onChange: (v: boolean) => void): HTMLElement {

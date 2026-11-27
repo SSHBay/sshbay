@@ -1,19 +1,49 @@
 import { copyTextSafe } from "../app-actions";
 import { el, icon, statusPill } from "../dom";
-import type { AlertThresholds, AuditExportResult, EditionInfo, ProStatus, ProWebhook, RetentionStatus, WebAccessStatus } from "../types";
+import type {
+  AlertThresholds,
+  AppUpdateCheckResult,
+  AppUpdateSettings,
+  AuditExportResult,
+  EditionInfo,
+  ProStatus,
+  ProWebhook,
+  RetentionStatus,
+  TimezonePref,
+  WebAccessStatus,
+  WorkspaceBackupImportResult,
+} from "../types";
 import { renderProSettingsSections, type ProSettingsCallbacks } from "./pro-settings";
+import {
+  renderTimezoneRow,
+  renderUpdaterGroup,
+  renderWorkspaceBackupGroup,
+  type BackupCallbacks,
+  type UpdaterCallbacks,
+} from "./settings-extra";
 
-export interface SettingsCallbacks extends ProSettingsCallbacks {
+export interface SettingsExtraState {
+  timezone: TimezonePref;
+  updateSettings: AppUpdateSettings | null;
+  updateResult: AppUpdateCheckResult | null;
+  updateChecking: boolean;
+  updateInstalling: boolean;
+  lastBackupImport: WorkspaceBackupImportResult | null;
+  backupBusy: boolean;
+}
+
+export interface SettingsCallbacks extends ProSettingsCallbacks, UpdaterCallbacks, BackupCallbacks {
   onToggleWebAccess: (enabled: boolean, port: number) => Promise<void>;
   onRotateToken: () => Promise<void>;
   onOpenInBrowser: () => Promise<void>;
   onThemeChange: (theme: "dark" | "light" | "system") => void;
+  onTimezoneChange: (timezone: TimezonePref) => Promise<void>;
   onSaveThresholds: (thresholds: AlertThresholds) => Promise<void>;
   onExplorePro: () => void;
   onOpenProUrl: () => Promise<void>;
 }
 
-/** PandaCode-style Settings view: Web access, Alert thresholds, Appearance, Local retention, Edition/Pro. */
+/** PandaCode-style Settings view: Web access, Alert thresholds, Appearance, Retention, Updates, Backup, Edition/Pro. */
 export function renderSettingsView(
   web: WebAccessStatus | null,
   retention: RetentionStatus | null,
@@ -23,6 +53,7 @@ export function renderSettingsView(
   proStatus: ProStatus | null,
   proWebhooks: ProWebhook[],
   proLastExport: AuditExportResult | null,
+  extra: SettingsExtraState,
   cb: SettingsCallbacks,
 ): HTMLElement {
   const enabled = web?.enabled ?? false;
@@ -219,6 +250,7 @@ export function renderSettingsView(
         ),
       ),
     ),
+    renderTimezoneRow(extra.timezone, cb.onTimezoneChange),
   );
 
   const retentionGroup = el(
@@ -277,11 +309,14 @@ export function renderSettingsView(
     ),
   );
 
+  const updaterGroup = renderUpdaterGroup(extra.updateSettings, extra.updateResult, extra.updateChecking, extra.updateInstalling, cb);
+  const backupGroup = renderWorkspaceBackupGroup(extra.lastBackupImport, extra.backupBusy, cb);
+
   const proOrEditionSections = proStatus
     ? renderProSettingsSections(proStatus, proWebhooks, proLastExport, cb)
     : [editionGroup];
 
-  return el("div", { className: "main-inner" }, webGroup, alertsGroup, appearanceGroup, retentionGroup, ...proOrEditionSections);
+  return el("div", { className: "main-inner" }, webGroup, alertsGroup, appearanceGroup, retentionGroup, updaterGroup, backupGroup, ...proOrEditionSections);
 }
 
 function clampPct(raw: string, fallback: number): number {

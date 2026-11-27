@@ -45,6 +45,7 @@ pub struct TunnelPreset {
     pub local_port: u16,
     pub remote_host: String,
     pub remote_port: u16,
+    pub mode: String,
 }
 
 const MAX_PRESETS_PER_SERVER: i64 = 32;
@@ -77,6 +78,7 @@ impl WorkspacePrefs {
                 local_port INTEGER NOT NULL,
                 remote_host TEXT NOT NULL,
                 remote_port INTEGER NOT NULL,
+                mode TEXT NOT NULL DEFAULT 'local',
                 created_at TEXT NOT NULL
             );",
         )?;
@@ -223,7 +225,7 @@ impl WorkspacePrefs {
     pub fn list_tunnel_presets(&self, server_id: Option<&str>) -> AppResult<Vec<TunnelPreset>> {
         let conn = self.conn()?;
         let mut stmt = conn.prepare(
-            "SELECT id, server_id, label, local_port, remote_host, remote_port FROM tunnel_presets
+            "SELECT id, server_id, label, local_port, remote_host, remote_port, COALESCE(mode, 'local') FROM tunnel_presets
              WHERE (?1 IS NULL OR server_id = ?1) ORDER BY created_at ASC, id ASC",
         )?;
         let rows = stmt.query_map(params![server_id], |r| {
@@ -234,6 +236,7 @@ impl WorkspacePrefs {
                 local_port: r.get(3)?,
                 remote_host: r.get(4)?,
                 remote_port: r.get(5)?,
+                mode: r.get(6)?,
             })
         })?;
         let mut out = Vec::new();
@@ -250,20 +253,41 @@ impl WorkspacePrefs {
         remote_host: &str,
         remote_port: u16,
         label: &str,
+        mode: &str,
     ) -> AppResult<TunnelPreset> {
-        if local_port < 1024 {
-            return Err(AppError::bad_request("invalidPort", "Local tunnel port must be between 1024 and 65535."));
+        let mode = crate::tunnels::normalize_tunnel_mode(mode)?;
+        if mode == "remote" {
+            if local_port == 0 {
+                return Err(AppError::bad_request("invalidPort", "Local target port must be between 1 and 65535."));
+            }
+            if remote_port < 1024 {
+                return Err(AppError::bad_request("invalidPort", "Remote bind port must be between 1024 and 65535."));
+            }
+        } else {
+            if local_port < 1024 {
+                return Err(AppError::bad_request("invalidPort", "Local tunnel port must be between 1024 and 65535."));
+            }
+            if mode == "local" && remote_port == 0 {
+                return Err(AppError::bad_request("invalidPort", "Remote port must be between 1 and 65535."));
+            }
         }
-        if remote_port == 0 {
-            return Err(AppError::bad_request("invalidPort", "Remote port must be between 1 and 65535."));
-        }
-        let remote_host = remote_host.trim();
-        if remote_host.is_empty() || !crate::ssh::is_valid_host(remote_host) {
-            return Err(AppError::bad_request("invalidHost", "Enter a valid remote host (e.g. 127.0.0.1)."));
-        }
+        let clean_host = if mode == "dynamic" {
+            "socks5".to_string()
+        } else {
+            let trimmed = remote_host.trim();
+            if trimmed.is_empty() || !crate::ssh::is_valid_host(trimmed) {
+                return Err(AppError::bad_request("invalidHost", "Enter a valid host (e.g. 127.0.0.1)."));
+            }
+            trimmed.to_string()
+        };
+        let clean_rport = if mode == "dynamic" { 0 } else { remote_port };
         let cleaned: String = label.trim().chars().filter(|c| !c.is_control()).take(60).collect();
         let label = if cleaned.is_empty() {
-            format!("127.0.0.1:{local_port} -> {remote_host}:{remote_port}")
+            match mode {
+                "dynamic" => format!("SOCKS5 127.0.0.1:{local_port}"),
+                "remote" => format!("Remote 127.0.0.1:{clean_rport} -> {clean_host}:{local_port}"),
+                _ => format!("127.0.0.1:{local_port} -> {clean_host}:{clean_rport}"),
+            }
         } else {
             cleaned
         };
@@ -274,27 +298,28 @@ impl WorkspacePrefs {
         }
         let dup: Option<String> = conn
             .query_row(
-                "SELECT id FROM tunnel_presets WHERE server_id = ?1 AND local_port = ?2",
-                params![server_id, local_port],
+                "SELECT id FROM tunnel_presets WHERE server_id = ?1 AND COALESCE(mode, 'local') = ?2 AND local_port = ?3 AND remote_port = ?4",
+                params![server_id, mode, local_port, clean_rport],
                 |r| r.get(0),
             )
             .optional()?;
         if dup.is_some() {
-            return Err(AppError::conflict("duplicatePresetPort", format!("A preset already uses local port {local_port}.")));
+            return Err(AppError::conflict("duplicatePresetPort", format!("A {mode} preset already uses those ports.")));
         }
         let id = Uuid::new_v4().to_string();
         conn.execute(
-            "INSERT INTO tunnel_presets (id, server_id, label, local_port, remote_host, remote_port, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-            params![&id, server_id, &label, local_port, remote_host, remote_port, Utc::now().to_rfc3339()],
+            "INSERT INTO tunnel_presets (id, server_id, label, local_port, remote_host, remote_port, mode, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![&id, server_id, &label, local_port, &clean_host, clean_rport, mode, Utc::now().to_rfc3339()],
         )?;
         Ok(TunnelPreset {
             id,
             server_id: server_id.into(),
             label,
             local_port,
-            remote_host: remote_host.into(),
-            remote_port,
+            remote_host: clean_host,
+            remote_port: clean_rport,
+            mode: mode.into(),
         })
     }
 
@@ -333,18 +358,22 @@ mod tests {
         let db = dir.path().join("control.sqlite3");
         let _store = Store::open(&db).unwrap();
         let prefs = WorkspacePrefs::open(&db).unwrap();
-        let p = prefs.save_tunnel_preset("srv-1", 15432, "127.0.0.1", 5432, " Postgres ").unwrap();
-        assert_eq!((p.label.as_str(), p.local_port, p.remote_port), ("Postgres", 15432, 5432));
-        let auto = prefs.save_tunnel_preset("srv-1", 18080, "localhost", 80, "").unwrap();
+        let p = prefs.save_tunnel_preset("srv-1", 15432, "127.0.0.1", 5432, " Postgres ", "local").unwrap();
+        assert_eq!((p.label.as_str(), p.local_port, p.remote_port, p.mode.as_str()), ("Postgres", 15432, 5432, "local"));
+        let auto = prefs.save_tunnel_preset("srv-1", 18080, "localhost", 80, "", "local").unwrap();
         assert_eq!(auto.label, "127.0.0.1:18080 -> localhost:80");
-        assert!(prefs.save_tunnel_preset("srv-1", 15432, "127.0.0.1", 6379, "Dup").is_err());
-        assert!(prefs.save_tunnel_preset("srv-1", 80, "127.0.0.1", 80, "Low").is_err());
-        assert!(prefs.save_tunnel_preset("srv-1", 20000, "127.0.0.1", 0, "Zero").is_err());
-        assert!(prefs.save_tunnel_preset("srv-1", 20001, "bad host;rm", 22, "Bad").is_err());
-        prefs.save_tunnel_preset("srv-2", 15432, "127.0.0.1", 5432, "Other server").unwrap();
-        assert_eq!(prefs.list_tunnel_presets(Some("srv-1")).unwrap().len(), 2);
-        assert_eq!(prefs.list_tunnel_presets(None).unwrap().len(), 3);
+        let socks = prefs.save_tunnel_preset("srv-1", 1080, "", 0, "", "dynamic").unwrap();
+        assert_eq!((socks.mode.as_str(), socks.remote_port, socks.label.as_str()), ("dynamic", 0, "SOCKS5 127.0.0.1:1080"));
+        let rev = prefs.save_tunnel_preset("srv-1", 3000, "127.0.0.1", 19000, "Webhook", "remote").unwrap();
+        assert_eq!(rev.mode, "remote");
+        assert!(prefs.save_tunnel_preset("srv-1", 15432, "127.0.0.1", 5432, "Dup", "local").is_err());
+        assert!(prefs.save_tunnel_preset("srv-1", 80, "127.0.0.1", 80, "Low", "local").is_err());
+        assert!(prefs.save_tunnel_preset("srv-1", 20000, "127.0.0.1", 0, "Zero", "local").is_err());
+        assert!(prefs.save_tunnel_preset("srv-1", 20001, "bad host;rm", 22, "Bad", "local").is_err());
+        prefs.save_tunnel_preset("srv-2", 15432, "127.0.0.1", 5432, "Other server", "local").unwrap();
+        assert_eq!(prefs.list_tunnel_presets(Some("srv-1")).unwrap().len(), 4);
+        assert_eq!(prefs.list_tunnel_presets(None).unwrap().len(), 5);
         prefs.delete_tunnel_preset(&p.id).unwrap();
-        assert_eq!(prefs.list_tunnel_presets(Some("srv-1")).unwrap().len(), 1);
+        assert_eq!(prefs.list_tunnel_presets(Some("srv-1")).unwrap().len(), 3);
     }
 }

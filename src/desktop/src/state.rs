@@ -10,7 +10,7 @@ use crate::tunnels::TunnelManager;
 use crate::web_server::{AssetFn, WebAccessManager};
 use serde_json::Value;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use tokio::sync::broadcast;
 
 pub struct AppState {
@@ -24,6 +24,7 @@ pub struct AppState {
     pub terminals: Arc<TerminalManager>,
     pub tunnels: Arc<TunnelManager>,
     pub web_access: Arc<WebAccessManager>,
+    pub app_handle: OnceLock<tauri::AppHandle>,
 }
 
 impl AppState {
@@ -92,6 +93,7 @@ impl AppState {
             terminals,
             tunnels,
             web_access,
+            app_handle: OnceLock::new(),
         }))
     }
 

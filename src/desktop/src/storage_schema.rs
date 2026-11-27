@@ -10,7 +10,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
 
 pub const MAX_SERVERS: usize = 128;
-pub const CURRENT_SCHEMA_VERSION: i32 = 2;
+pub const CURRENT_SCHEMA_VERSION: i32 = 3;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -51,6 +51,8 @@ pub struct ServerProfile {
     pub target: Option<VerifiedTarget>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub direct: Option<DirectSshConfig>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notes: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -119,6 +121,8 @@ pub fn init_schema(conn: &Connection) -> AppResult<()> {
             direct_user TEXT,
             direct_port INTEGER,
             direct_identity_file TEXT,
+            direct_proxy_jump TEXT,
+            notes TEXT,
             created_at TEXT NOT NULL,
             updated_at TEXT NOT NULL
         );
@@ -170,6 +174,7 @@ pub fn init_schema(conn: &Connection) -> AppResult<()> {
             local_port INTEGER NOT NULL,
             remote_host TEXT NOT NULL,
             remote_port INTEGER NOT NULL,
+            mode TEXT NOT NULL DEFAULT 'local',
             created_at TEXT NOT NULL
         );
         CREATE INDEX IF NOT EXISTS idx_tunnel_presets_server ON tunnel_presets(server_id, created_at ASC);
@@ -179,6 +184,7 @@ pub fn init_schema(conn: &Connection) -> AppResult<()> {
         );",
     )?;
     ensure_direct_columns(conn)?;
+    crate::storage_v3::ensure_v3_columns(conn)?;
     if version < CURRENT_SCHEMA_VERSION {
         conn.pragma_update(None, "user_version", CURRENT_SCHEMA_VERSION)?;
         conn.execute(
@@ -306,6 +312,7 @@ pub fn map_server_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<ServerProfile> 
             user,
             port,
             identity_file: r.get::<_, Option<String>>(15).ok().flatten(),
+            proxy_jump: r.get::<_, Option<String>>(16).ok().flatten(),
         }),
         _ => None,
     };
@@ -322,6 +329,7 @@ pub fn map_server_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<ServerProfile> 
         },
         target,
         direct,
+        notes: r.get::<_, Option<String>>(17).ok().flatten(),
     })
 }
 
@@ -457,11 +465,11 @@ mod tests {
             ).unwrap();
         }
         let store = Store::open(&db).unwrap();
-        assert_eq!(store.schema_version().unwrap(), 2);
+        assert_eq!(store.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);
         let direct = store.add_server_with_direct(
             "Quick Node",
             "quick-203-0-113-10",
-            Some(DirectSshConfig { host: "203.0.113.10".into(), user: "ops".into(), port: 2222, identity_file: Some("~/.ssh/id_ed25519".into()) }),
+            Some(DirectSshConfig { host: "203.0.113.10".into(), user: "ops".into(), port: 2222, identity_file: Some("~/.ssh/id_ed25519".into()), proxy_jump: None }),
         ).unwrap();
         let loaded = store.get_server(&direct.id).unwrap();
         assert_eq!(loaded.direct.as_ref().unwrap().port, 2222);

@@ -1,0 +1,52 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  publish-windows-release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: src/ui/package-lock.json
+      - uses: dtolnay/rust-toolchain@stable
+
+      - run: npm --prefix src/ui ci
+      - run: npm --prefix src/ui run build
+
+      - name: Build signed NSIS installer & updater metadata
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        with:
+          projectPath: src/desktop
+          args: --bundles nsis
+          tagName: ${{ github.ref_name }}
+          releaseName: SSHBay ${{ github.ref_name }}
+          releaseDraft: true
+          prerelease: false
+          includeUpdaterJson: true
+
+      - name: Generate SHA256SUMS.txt
+        shell: pwsh
+        run: |
+          $bundleDir = "src/desktop/target/release/bundle/nsis"
+          $files = Get-ChildItem $bundleDir -File | Where-Object { $_.Extension -in ".exe", ".zip" }
+          $lines = foreach ($f in $files) {
+            $h = (Get-FileHash $f.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$h  $($f.Name)"
+          }
+          $out = Join-Path $bundleDir "SHA256SUMS.txt"
+          $lines | Set-Content -Path $out -Encoding ascii
+          Write-Host "Wrote $out"

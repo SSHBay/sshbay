@@ -14,6 +14,8 @@ pub struct DirectSshConfig {
     pub port: u16,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub identity_file: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proxy_jump: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -24,6 +26,8 @@ pub struct DiscoveredSshHost {
     pub user: Option<String>,
     pub port: Option<u16>,
     pub identity_file: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proxy_jump: Option<String>,
     pub source_file: String,
     pub host_key_status: String,
     pub already_registered: bool,
@@ -35,6 +39,7 @@ struct ParsedHostEntry {
     user: Option<String>,
     port: Option<u16>,
     identity_file: Option<String>,
+    proxy_jump: Option<String>,
     source_file: String,
 }
 
@@ -77,11 +82,16 @@ pub fn validate_direct_config(cfg: &DirectSshConfig) -> AppResult<DirectSshConfi
         }
         _ => None,
     };
+    let proxy_jump = match cfg.proxy_jump.as_deref().map(str::trim) {
+        Some(raw) if !raw.is_empty() => Some(crate::ssh_diagnostics::validate_proxy_jump(raw)?),
+        _ => None,
+    };
     Ok(DirectSshConfig {
         host: host.to_string(),
         user: user.to_string(),
         port: cfg.port,
         identity_file,
+        proxy_jump,
     })
 }
 
@@ -133,6 +143,7 @@ fn discover_in_ssh_dir(ssh_dir: &Path, registered_aliases: &HashSet<String>) -> 
                 user: info.user,
                 port: info.port,
                 identity_file: info.identity_file,
+                proxy_jump: info.proxy_jump,
                 source_file: info.source_file,
                 host_key_status,
                 already_registered,
@@ -252,15 +263,26 @@ fn parse_config_file(
                     }
                 }
             }
+            "proxyjump" => {
+                if let Some(raw_jump) = split_ssh_tokens(val).into_iter().next() {
+                    if let Ok(clean_jump) = crate::ssh_diagnostics::validate_proxy_jump(&raw_jump) {
+                        for a in &active_aliases {
+                            if let Some(e) = entries.get_mut(a) {
+                                if e.proxy_jump.is_none() {
+                                    e.proxy_jump = Some(clean_jump.clone());
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             _ => {}
         }
     }
 }
 
 fn expand_include_pattern(ssh_dir: &Path, pattern: &str) -> Vec<PathBuf> {
-    let raw_path = if pattern.starts_with("~/") || pattern.starts_with("~\\") {
-        expand_ssh_path(pattern)
-    } else {
+    let raw_path = if pattern.starts_with("~/") || pattern.starts_with("~\\") { expand_ssh_path(pattern) } else {
         let p = Path::new(pattern);
         if p.is_absolute() { p.to_path_buf() } else { ssh_dir.join(p) }
     };
@@ -270,43 +292,23 @@ fn expand_include_pattern(ssh_dir: &Path, pattern: &str) -> Vec<PathBuf> {
         return if raw_path.is_file() { vec![raw_path] } else { vec![] };
     }
     let Ok(read_dir) = std::fs::read_dir(parent) else { return vec![] };
-    let mut matches: Vec<PathBuf> = read_dir
-        .filter_map(|e| e.ok().map(|x| x.path()))
-        .filter(|p| {
-            p.is_file()
-                && p.file_name()
-                    .and_then(|s| s.to_str())
-                    .is_some_and(|name| simple_glob_match(file_pat, name))
-        })
+    let mut matches: Vec<PathBuf> = read_dir.filter_map(|e| e.ok().map(|x| x.path()))
+        .filter(|p| p.is_file() && p.file_name().and_then(|s| s.to_str()).is_some_and(|n| glob_eq(&file_pat.to_ascii_lowercase(), &n.to_ascii_lowercase())))
         .collect();
     matches.sort();
     matches
 }
 
-fn simple_glob_match(pattern: &str, candidate: &str) -> bool {
-    let p: Vec<char> = pattern.to_ascii_lowercase().chars().collect();
-    let s: Vec<char> = candidate.to_ascii_lowercase().chars().collect();
-    let (mut pi, mut si) = (0, 0);
-    let (mut star, mut match_idx) = (None, 0);
+fn glob_eq(pat: &str, text: &str) -> bool {
+    let (p, s) = (pat.as_bytes(), text.as_bytes());
+    let (mut pi, mut si, mut star, mut mi) = (0, 0, None, 0);
     while si < s.len() {
-        if pi < p.len() && (p[pi] == '?' || p[pi] == s[si]) {
-            pi += 1;
-            si += 1;
-        } else if pi < p.len() && p[pi] == '*' {
-            star = Some(pi);
-            match_idx = si;
-            pi += 1;
-        } else if let Some(st) = star {
-            pi = st + 1;
-            match_idx += 1;
-            si = match_idx;
-        } else {
-            return false;
-        }
+        if pi < p.len() && (p[pi] == b'?' || p[pi] == s[si]) { pi += 1; si += 1; }
+        else if pi < p.len() && p[pi] == b'*' { star = Some(pi); mi = si; pi += 1; }
+        else if let Some(st) = star { pi = st + 1; mi += 1; si = mi; }
+        else { return false; }
     }
-    while pi < p.len() && p[pi] == '*' {
-        pi += 1;
-    }
+    while pi < p.len() && p[pi] == b'*' { pi += 1; }
     pi == p.len()
 }
 
@@ -454,25 +456,30 @@ mod tests {
             user: "ops".into(),
             port: 22,
             identity_file: None,
+            proxy_jump: None,
         }).is_err());
         assert!(validate_direct_config(&DirectSshConfig {
             host: "203.0.113.10".into(),
             user: "ops".into(),
             port: 0,
             identity_file: None,
+            proxy_jump: None,
         }).is_err());
         assert!(validate_direct_config(&DirectSshConfig {
             host: "203.0.113.10".into(),
             user: "ops".into(),
             port: 2222,
             identity_file: Some("bad\"quote".into()),
+            proxy_jump: None,
         }).is_err());
         let ok = validate_direct_config(&DirectSshConfig {
             host: "203.0.113.10".into(),
             user: "ops".into(),
             port: 2222,
             identity_file: Some("  ".into()),
+            proxy_jump: Some("bastion.example.com".into()),
         }).unwrap();
         assert_eq!(ok.identity_file, None);
+        assert_eq!(ok.proxy_jump.as_deref(), Some("bastion.example.com"));
     }
 }

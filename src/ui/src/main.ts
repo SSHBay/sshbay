@@ -1,8 +1,9 @@
 import "./styles.css";
 import { api, buildPaletteItems, errMsg } from "./app-actions";
 import * as appOps from "./app-ops";
+import { checkUpdateOp } from "./app-tools";
 import { renderSidebar, renderTopbar, type ThemePref, type ViewId } from "./chrome";
-import { el, icon } from "./dom";
+import { el, icon, setTimezonePref } from "./dom";
 import { initTransport, subscribeEvents } from "./ipc";
 import { openCommandPalette } from "./palette";
 import type { CommandSnippet, LiveServerSnapshot, ProStatus, ServerProfile, WebAccessStatus } from "./types";
@@ -12,6 +13,7 @@ import { TerminalController } from "./views/terminal";
 class App {
   private readonly ctx: RouterContext = createInitialContext(
     ((localStorage.getItem("sshbay_theme") || localStorage.getItem("hostward_theme") || localStorage.getItem("vps_theme")) as ThemePref) || "dark",
+    localStorage.getItem("sshbay_tz") === "utc" ? "utc" : "local",
   );
 
   private snippets: CommandSnippet[] = [];
@@ -57,6 +59,7 @@ class App {
 
   async start(): Promise<void> {
     this.applyTheme();
+    setTimezonePref(this.ctx.timezone);
     const { mode, authenticated } = initTransport();
     this.runtimeMode = mode;
     if (!authenticated) {
@@ -79,6 +82,10 @@ class App {
     subscribeEvents((event, payload) => this.onEvent(event, payload));
     window.addEventListener("keydown", (ev) => {
       if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === "k") { ev.preventDefault(); this.openPalette(); }
+      if ((ev.ctrlKey || ev.metaKey) && ev.shiftKey && ev.key.toLowerCase() === "f" && this.ctx.view === "terminal") {
+        ev.preventDefault();
+        this.terminalCtrl.toggleSearch();
+      }
     });
 
     window.matchMedia("(prefers-color-scheme: light)").addEventListener("change", () => {
@@ -90,6 +97,9 @@ class App {
 
     await Promise.all([this.loadFleet(), this.loadSettings(), this.loadWorkspacePrefs(), this.hydrateTerminals(), loadProExtras(this.ctx, () => this.renderBody())]);
     this.render();
+    if (this.ctx.updateSettings?.autoCheckUpdates) {
+      void checkUpdateOp({ ctx: this.ctx, flash: (t, m) => this.flash(t, m), render: () => this.render(), renderBody: () => this.renderBody(), loadFleet: () => this.loadFleet(), loadSettings: () => this.loadSettings() }, true);
+    }
   }
 
   private async hydrateTerminals(): Promise<void> {
@@ -230,6 +240,13 @@ class App {
     });
   }
 
+  private downloadRemoteFile(id: string, path: string): Promise<void> {
+    return this.withLoading("filesLoading", async () => {
+      const res = await api.downloadRemoteFile(id, path);
+      this.flash("ok", `Downloaded ${res.savedPath} (SHA-256 ${res.sha256.slice(0, 12)}…)`);
+    });
+  }
+
   private async loadAccessExtras(id: string, refreshHelper = false): Promise<void> {
     const snap = this.currentSnapshot();
     if (!snap || snap.profile.id !== id) return;
@@ -252,10 +269,14 @@ class App {
   }
 
   private async loadSettings(): Promise<void> {
-    const [web, ret, ed] = await Promise.allSettled([api.getWebAccess(), api.getRetention(), api.getEditionInfo()]);
+    const [web, ret, ed, ui, upd] = await Promise.allSettled([
+      api.getWebAccess(), api.getRetention(), api.getEditionInfo(), api.getUiPrefs(), api.getUpdateSettings(),
+    ]);
     if (web.status === "fulfilled") this.ctx.webAccess = web.value;
     if (ret.status === "fulfilled") this.ctx.retention = ret.value;
     if (ed.status === "fulfilled") this.ctx.edition = ed.value;
+    if (ui.status === "fulfilled") { this.ctx.timezone = ui.value.timezone; setTimezonePref(ui.value.timezone); }
+    if (upd.status === "fulfilled") this.ctx.updateSettings = upd.value;
   }
 
   private async openProUrl(): Promise<void> {
@@ -437,6 +458,7 @@ class App {
         loadDiagnostics: (id) => this.loadDiagnostics(id),
         openRemoteDir: (id, path) => this.openRemoteDir(id, path),
         openRemoteFile: (id, path) => this.openRemoteFile(id, path),
+        downloadRemoteFile: (id, path) => this.downloadRemoteFile(id, path),
         loadAccessExtras: (id, refresh) => this.loadAccessExtras(id, refresh),
         loadLogs: (sid, item) => appOps.loadWorkloadLogsOp(ops, sid, item),
         previewAction: (p, kind, targets) => appOps.previewActionOp(ops, p, kind, targets),

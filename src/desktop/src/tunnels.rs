@@ -27,8 +27,40 @@ pub struct TunnelInfo {
     pub local_port: u16,
     pub remote_host: String,
     pub remote_port: u16,
+    pub mode: String,
     pub label: String,
     pub active: bool,
+}
+
+pub fn normalize_tunnel_mode(raw: &str) -> AppResult<&'static str> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "" | "local" => Ok("local"),
+        "remote" => Ok("remote"),
+        "dynamic" => Ok("dynamic"),
+        _ => Err(AppError::bad_request(
+            "invalidTunnelMode",
+            "Tunnel mode must be local (-L), remote (-R), or dynamic (-D).",
+        )),
+    }
+}
+
+pub fn format_tunnel_arg(mode: &str, local_port: u16, remote_host: &str, remote_port: u16) -> (&'static str, String) {
+    match mode {
+        "remote" => ("-R", format!("127.0.0.1:{remote_port}:{remote_host}:{local_port}")),
+        "dynamic" => ("-D", format!("127.0.0.1:{local_port}")),
+        _ => ("-L", format!("127.0.0.1:{local_port}:{remote_host}:{remote_port}")),
+    }
+}
+
+fn check_local_port_free(port: u16) -> AppResult<()> {
+    let listener = std::net::TcpListener::bind(("127.0.0.1", port)).map_err(|e| {
+        AppError::conflict(
+            "portBusy",
+            format!("Local port 127.0.0.1:{port} is already in use ({e}). Pick another port."),
+        )
+    })?;
+    drop(listener);
+    Ok(())
 }
 
 struct ActiveTunnel {
@@ -76,17 +108,34 @@ impl TunnelManager {
         remote_host: &str,
         remote_port: u16,
         label: &str,
+        mode: &str,
     ) -> AppResult<TunnelInfo> {
-        if local_port < 1024 {
-            return Err(AppError::bad_request("invalidPort", "Local tunnel port must be between 1024 and 65535."));
+        let mode = normalize_tunnel_mode(mode)?;
+        if mode == "remote" {
+            if local_port == 0 {
+                return Err(AppError::bad_request("invalidPort", "Local target port must be between 1 and 65535."));
+            }
+            if remote_port < 1024 {
+                return Err(AppError::bad_request("invalidPort", "Remote bind port must be between 1024 and 65535."));
+            }
+        } else {
+            if local_port < 1024 {
+                return Err(AppError::bad_request("invalidPort", "Local tunnel port must be between 1024 and 65535."));
+            }
+            if mode == "local" && remote_port == 0 {
+                return Err(AppError::bad_request("invalidPort", "Remote port must be between 1 and 65535."));
+            }
         }
-        if remote_port == 0 {
-            return Err(AppError::bad_request("invalidPort", "Remote port must be between 1 and 65535."));
-        }
-        let remote_host = remote_host.trim();
-        if remote_host.is_empty() || !is_valid_host(remote_host) {
-            return Err(AppError::bad_request("invalidHost", "Enter a valid remote host (e.g. 127.0.0.1)."));
-        }
+        let clean_host = if mode == "dynamic" {
+            "socks5".to_string()
+        } else {
+            let trimmed = remote_host.trim();
+            if trimmed.is_empty() || !is_valid_host(trimmed) {
+                return Err(AppError::bad_request("invalidHost", "Enter a valid host (e.g. 127.0.0.1)."));
+            }
+            trimmed.to_string()
+        };
+        let clean_rport = if mode == "dynamic" { 0 } else { remote_port };
         let label = label.trim().chars().take(60).collect::<String>();
         let profile = self.store.get_server(server_id)?;
         if !profile.access.view {
@@ -97,9 +146,12 @@ impl TunnelManager {
             if guard.len() >= MAX_TUNNELS {
                 return Err(AppError::conflict("tunnelQuota", "Maximum concurrent SSH tunnels reached (16)."));
             }
-            if guard.values().any(|t| t.info.local_port == local_port) {
+            if mode != "remote" && guard.values().any(|t| t.info.mode != "remote" && t.info.local_port == local_port) {
                 return Err(AppError::conflict("portInUse", format!("Local port {local_port} is already used by an active tunnel.")));
             }
+        }
+        if mode != "remote" {
+            check_local_port_free(local_port)?;
         }
 
         let (binding, target, _) = self.observations.verified_binding(server_id)?;
@@ -123,8 +175,9 @@ impl TunnelManager {
         cmd.arg("-o").arg("ExitOnForwardFailure=yes");
         cmd.arg("-o").arg("ServerAliveInterval=15");
         cmd.arg("-o").arg("ServerAliveCountMax=2");
+        let (flag, spec) = format_tunnel_arg(mode, local_port, &clean_host, clean_rport);
         cmd.arg("-N");
-        cmd.arg("-L").arg(format!("127.0.0.1:{local_port}:{remote_host}:{remote_port}"));
+        cmd.arg(flag).arg(&spec);
         let mut target_args = Vec::new();
         fresh.push_target_args(&mut target_args);
         cmd.args(target_args);
@@ -169,15 +222,21 @@ impl TunnelManager {
         }
 
         let id = Uuid::new_v4().to_string();
+        let auto_label = match mode {
+            "dynamic" => format!("SOCKS5 127.0.0.1:{local_port}"),
+            "remote" => format!("Remote 127.0.0.1:{clean_rport} -> {clean_host}:{local_port}"),
+            _ => format!("127.0.0.1:{local_port} -> {clean_host}:{clean_rport}"),
+        };
         let info = TunnelInfo {
             id: id.clone(),
             server_id: profile.id.clone(),
             display_name: profile.display_name,
             alias: profile.alias,
             local_port,
-            remote_host: remote_host.to_string(),
-            remote_port,
-            label: if label.is_empty() { format!("127.0.0.1:{local_port} -> {remote_host}:{remote_port}") } else { label },
+            remote_host: clean_host,
+            remote_port: clean_rport,
+            mode: mode.to_string(),
+            label: if label.is_empty() { auto_label } else { label },
             active: true,
         };
         let (kill_tx, kill_rx) = oneshot::channel();
@@ -237,5 +296,41 @@ impl TunnelManager {
         for id in ids {
             let _ = self.stop(&id);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tunnel_modes_and_loopback_specs_are_validated() {
+        assert_eq!(normalize_tunnel_mode("").unwrap(), "local");
+        assert_eq!(normalize_tunnel_mode("REMOTE").unwrap(), "remote");
+        assert_eq!(normalize_tunnel_mode("dynamic").unwrap(), "dynamic");
+        assert!(normalize_tunnel_mode("socks4").is_err());
+
+        assert_eq!(
+            format_tunnel_arg("local", 15432, "127.0.0.1", 5432),
+            ("-L", "127.0.0.1:15432:127.0.0.1:5432".into())
+        );
+        assert_eq!(
+            format_tunnel_arg("remote", 3000, "127.0.0.1", 18080),
+            ("-R", "127.0.0.1:18080:127.0.0.1:3000".into())
+        );
+        assert_eq!(
+            format_tunnel_arg("dynamic", 1080, "socks5", 0),
+            ("-D", "127.0.0.1:1080".into())
+        );
+    }
+
+    #[test]
+    fn local_port_preflight_detects_occupied_loopback_port() {
+        let bound = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = bound.local_addr().unwrap().port();
+        let err = check_local_port_free(port).unwrap_err();
+        assert_eq!(err.code, "portBusy");
+        drop(bound);
+        check_local_port_free(port).unwrap();
     }
 }

@@ -87,6 +87,8 @@ function mockState(options = {}) {
   let snippets = [
     { id: "builtin-journal-err", title: "Recent system errors", category: "Logs", command: "journalctl -p err -n 40 --no-pager", builtin: true },
   ];
+  let timezone = "local";
+  let updateSettings = { autoCheckUpdates: false, currentVersion: "0.1.0", lastCheckedAt: null, endpoint: "https://github.com/SSHBay/sshbay/releases/latest/download/latest.json" };
   const calls = [];
   let seq = 1;
   const makeProfileSnapshot = (displayName, alias, direct = null) => ({
@@ -142,8 +144,28 @@ function mockState(options = {}) {
         return { targetId: args.targetId, kind: args.kind, source: `journalctl -u ${args.targetId} -n 60`, truncated: false, observedAt: now, lines: ["2026-11-25T19:00:00Z systemd[1]: Started Docker Application Container Engine."] };
       }
       if (cmd === "get_production_helper") {
-        return { installed: true, allowedServices: ["docker.service"], candidateServices: ["cron.service", "docker.service"], aptRefresh: true, packageUpdate: true, maxPackagesPerOperation: 20, policyHash: "f".repeat(64) };
+        return { installed: true, allowedServices: ["docker.service"], candidateServices: ["cron.service", "docker.service"], aptRefresh: true, packageUpdate: true, maxPackagesPerOperation: 20, policyHash: "f".repeat(64), distroId: "ubuntu", distroPretty: "Ubuntu 24.04.1 LTS", ubuntuSupported: true, setupCommand: "sudo ./Install-UbuntuProductionActions.sh" };
       }
+      if (cmd === "test_ssh_connection") {
+        return { reachable: true, latencyMs: 14, resolvedAccount: "ops", resolvedEndpoint: "203.0.113.55:2222", knownHostsStatus: "pinned", agentAvailable: true, agentKeyCount: 1, distroId: "ubuntu", distroPretty: "Ubuntu 24.04.1 LTS", ubuntuSupported: true, detail: "SSH handshake succeeded on 203.0.113.55:2222.", remediation: null };
+      }
+      if (cmd === "set_server_notes") {
+        servers = servers.map((s) => s.profile.id === args.serverId ? { ...s, profile: { ...s.profile, notes: args.notes || null } } : s);
+        return servers.find((s) => s.profile.id === args.serverId).profile;
+      }
+      if (cmd === "get_ui_prefs") return { timezone };
+      if (cmd === "set_ui_prefs") { timezone = args.timezone; return { timezone }; }
+      if (cmd === "get_update_settings") return updateSettings;
+      if (cmd === "set_update_settings") {
+        updateSettings = { ...updateSettings, autoCheckUpdates: Boolean(args.autoCheckUpdates) };
+        return updateSettings;
+      }
+      if (cmd === "check_app_update") {
+        updateSettings = { ...updateSettings, lastCheckedAt: now };
+        return { status: "up-to-date", available: false, currentVersion: "0.1.0", latestVersion: "0.1.0", publishedAt: null, notes: null, detail: "You are running the latest SSHBay release (v0.1.0)." };
+      }
+      if (cmd === "export_workspace_backup") return { format: "sshbay-workspace-backup", version: 1, servers: [], snippets: [] };
+      if (cmd === "download_remote_file") return { remotePath: args.path, savedPath: "Downloads/SSHBay-Downloads/prod-web-01/hostname", size: 8, sha256: "b".repeat(64) };
       if (cmd === "get_checks") return checksDoc;
       if (cmd === "save_recovery") {
         checksDoc = {
@@ -178,6 +200,7 @@ function mockState(options = {}) {
           localPort: args.localPort,
           remoteHost: args.remoteHost,
           remotePort: args.remotePort,
+          mode: args.mode || "local",
         };
         presets = [...presets, pr];
         return pr;
@@ -224,7 +247,7 @@ function mockState(options = {}) {
       }
       if (cmd === "list_tunnels") return tunnels;
       if (cmd === "start_tunnel") {
-        const t = { id: `tun-${++tunnelSeq}`, serverId: args.serverId, displayName: "Primary VPS", alias: "prod-web-01", localPort: args.localPort, remoteHost: args.remoteHost, remotePort: args.remotePort, label: args.label || "Tunnel", active: true };
+        const t = { id: `tun-${++tunnelSeq}`, serverId: args.serverId, displayName: "Primary VPS", alias: "prod-web-01", localPort: args.localPort, remoteHost: args.remoteHost, remotePort: args.remotePort, mode: args.mode || "local", label: args.label || "Tunnel", active: true };
         tunnels = [...tunnels, t];
         return t;
       }
@@ -357,6 +380,13 @@ test("plain TypeScript desktop UI covers fleet, Wave 1 features (tunnels, files,
   await expect(page.getByText("MIT Open Source")).toBeVisible();
   await expect(page.getByText("External alert webhooks")).toHaveCount(0);
   await expect(page.getByText("Signed audit export")).toHaveCount(0);
+  const autoUpd = page.getByRole("switch", { name: "Check for updates automatically on startup" });
+  await expect(autoUpd).toHaveAttribute("aria-checked", "false");
+  await page.getByRole("button", { name: "Check now" }).click();
+  await expect(page.getByText("SSHBay is up to date")).toBeVisible();
+  await page.getByRole("button", { name: "UTC", exact: true }).click();
+  await expect(page.getByRole("button", { name: "UTC", exact: true })).toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByText("Workspace backup & restore")).toBeVisible();
   const axeSettings = await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa"]).analyze();
   expect(axeSettings.violations).toEqual([]);
 
@@ -385,6 +415,9 @@ test("plain TypeScript desktop UI covers fleet, Wave 1 features (tunnels, files,
   await expect(addDialog.getByLabel("Host or IP")).toHaveValue("203.0.113.55");
   await expect(addDialog.getByLabel("SSH user")).toHaveValue("ops");
   await expect(addDialog.getByLabel("Port")).toHaveValue("2222");
+  await expect(addDialog.getByLabel("Jump host -J (optional)")).toBeVisible();
+  await addDialog.getByRole("button", { name: "Test SSH & agent" }).click();
+  await expect(addDialog).toContainText("SSH handshake succeeded");
   await addDialog.getByRole("button", { name: "Import CSV / JSON" }).click();
   await addDialog.getByLabel(/Or paste CSV \/ JSON server list/).fill("name,host,user,port,password,tag\nEdge Node,203.0.113.60,ops,22,secret123,Staging");
   await expect(addDialog).toContainText("Password/secret columns were stripped");
@@ -408,6 +441,9 @@ test("plain TypeScript desktop UI covers fleet, Wave 1 features (tunnels, files,
   await page.getByRole("button", { name: "7d", exact: true }).click();
   await expect(page.getByText(/2-hour averages/)).toBeVisible();
   await expect(page.getByRole("img", { name: /^7d history\./ })).toBeVisible();
+  await page.getByLabel("Server operator notes").fill("Edge ingress node · certbot timer");
+  await page.getByRole("button", { name: "Save notes" }).click();
+  await expect(page.getByText("Operator notes saved.")).toBeVisible();
   const axeOverview = await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa"]).analyze();
   expect(axeOverview.violations).toEqual([]);
 
@@ -447,6 +483,11 @@ test("plain TypeScript desktop UI covers fleet, Wave 1 features (tunnels, files,
   await presetRow.getByRole("button", { name: "Stop preset Redis cache" }).click();
   await expect(presetRow).toContainText("Stopped");
   await expect(page.getByText("Saved tunnel presets (1)")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Export JSON" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Import JSON" })).toBeVisible();
+  await page.getByLabel("Tunnel mode").selectOption("dynamic");
+  await expect(page.getByLabel("Remote port")).toBeDisabled();
+  await page.getByLabel("Tunnel mode").selectOption("local");
 
   const axeNetwork = await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa"]).analyze();
   expect(axeNetwork.violations).toEqual([]);
@@ -458,7 +499,9 @@ test("plain TypeScript desktop UI covers fleet, Wave 1 features (tunnels, files,
   // Read-only remote file browser + bounded text preview.
   await page.getByRole("button", { name: "Files", exact: true }).click();
   await expect(page.getByText("Read-only remote file browser")).toBeVisible();
-  await page.getByRole("button", { name: "hostname" }).click();
+  await page.getByRole("button", { name: "Download hostname" }).click();
+  await expect(page.getByText(/Downloaded Downloads\/SSHBay-Downloads/)).toBeVisible();
+  await page.getByRole("button", { name: "hostname", exact: true }).click();
   await expect(page.locator(".log-box")).toContainText("prod-eu");
 
   // Terminal -> saved command snippets drawer + add custom snippet.
@@ -520,6 +563,8 @@ test("empty fleet shows clean onboarding without seeded server and passes axe", 
       if (cmd === "get_retention") return route.fulfill({ json: { rawMetricHours: 24, minuteAggregateDays: 7, operationDays: 90, cleanupIntervalMinutes: 5, state: "ready", lastCleanupAt: null, rawSamples: 0, minuteBuckets: 0, walReclaimed: true, permanentReplayMarkers: true } });
       if (cmd === "get_edition_info") return route.fulfill({ json: { edition: "open-source", editionName: "SSHBay Open Source", license: "MIT", version: "0.1.0", proUrl: "https://sshbay.com/pro", isPlaceholderUrl: false } });
       if (cmd === "get_extensions") return route.fulfill({ json: [] });
+      if (cmd === "get_ui_prefs") return route.fulfill({ json: { timezone: "local" } });
+      if (cmd === "get_update_settings") return route.fulfill({ json: { autoCheckUpdates: false, currentVersion: "0.1.0", lastCheckedAt: null, endpoint: "https://github.com/SSHBay/sshbay/releases/latest/download/latest.json" } });
       return route.fulfill({ json: { ok: true } });
     }
     const rel = url.pathname === "/" ? "index.html" : url.pathname.slice(1);

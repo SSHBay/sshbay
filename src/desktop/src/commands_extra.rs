@@ -28,16 +28,20 @@ pub async fn dispatch_extra(state: Arc<AppState>, cmd: &str, args: Value) -> Opt
             struct Input {
                 server_id: String,
                 local_port: u16,
+                #[serde(default)]
                 remote_host: String,
+                #[serde(default)]
                 remote_port: u16,
                 #[serde(default)]
                 label: String,
+                #[serde(default = "default_tunnel_mode")]
+                mode: String,
             }
             let input: Input = match parse(args) { Ok(v) => v, Err(e) => return Some(Err(e)) };
             Some(
                 state
                     .tunnels
-                    .start(&input.server_id, input.local_port, &input.remote_host, input.remote_port, &input.label)
+                    .start(&input.server_id, input.local_port, &input.remote_host, input.remote_port, &input.label, &input.mode)
                     .await
                     .map(|t| serde_json::to_value(t).unwrap_or(Value::Null)),
             )
@@ -100,13 +104,24 @@ pub async fn dispatch_extra(state: Arc<AppState>, cmd: &str, args: Value) -> Opt
         "save_tunnel_preset" => {
             #[derive(Deserialize)]
             #[serde(rename_all = "camelCase")]
-            struct Input { server_id: String, local_port: u16, remote_host: String, remote_port: u16, #[serde(default)] label: String }
+            struct Input {
+                server_id: String,
+                local_port: u16,
+                #[serde(default)]
+                remote_host: String,
+                #[serde(default)]
+                remote_port: u16,
+                #[serde(default)]
+                label: String,
+                #[serde(default = "default_tunnel_mode")]
+                mode: String,
+            }
             let input: Input = match parse(args) { Ok(v) => v, Err(e) => return Some(Err(e)) };
             if let Err(e) = state.store.get_server(&input.server_id) { return Some(Err(e)); }
             Some(
                 state
                     .prefs
-                    .save_tunnel_preset(&input.server_id, input.local_port, &input.remote_host, input.remote_port, &input.label)
+                    .save_tunnel_preset(&input.server_id, input.local_port, &input.remote_host, input.remote_port, &input.label, &input.mode)
                     .map(|p| serde_json::to_value(p).unwrap_or(Value::Null)),
             )
         }
@@ -242,6 +257,7 @@ pub async fn dispatch_extra(state: Arc<AppState>, cmd: &str, args: Value) -> Opt
 }
 
 fn default_range() -> String { "1h".into() }
+fn default_tunnel_mode() -> String { "local".into() }
 fn default_status() -> u16 { 200 }
 fn default_timeout() -> u64 { 3000 }
 

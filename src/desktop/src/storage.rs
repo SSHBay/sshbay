@@ -50,7 +50,8 @@ impl Store {
             "SELECT id, display_name, alias, generation, policy_revision,
                     access_view, access_guided, access_shell,
                     target_host_key, target_machine_id, target_account, target_endpoint,
-                    direct_host, direct_user, direct_port, direct_identity_file
+                    direct_host, direct_user, direct_port, direct_identity_file,
+                    direct_proxy_jump, notes
              FROM servers ORDER BY created_at ASC, id ASC",
         )?;
         let rows = stmt.query_map([], map_server_row)?;
@@ -67,7 +68,8 @@ impl Store {
             "SELECT id, display_name, alias, generation, policy_revision,
                     access_view, access_guided, access_shell,
                     target_host_key, target_machine_id, target_account, target_endpoint,
-                    direct_host, direct_user, direct_port, direct_identity_file
+                    direct_host, direct_user, direct_port, direct_identity_file,
+                    direct_proxy_jump, notes
              FROM servers WHERE id = ?1",
             params![id],
             map_server_row,
@@ -104,9 +106,9 @@ impl Store {
         conn.execute(
             "INSERT INTO servers (id, display_name, alias, generation, policy_revision,
               access_view, access_guided, access_shell,
-              direct_host, direct_user, direct_port, direct_identity_file, created_at, updated_at)
-             VALUES (?1, ?2, ?3, 1, 1, 1, 0, 0, ?4, ?5, ?6, ?7, ?8, ?8)",
-            params![&id, &name, &alias, direct.as_ref().map(|d| d.host.as_str()), direct.as_ref().map(|d| d.user.as_str()), direct.as_ref().map(|d| i64::from(d.port)), direct.as_ref().and_then(|d| d.identity_file.as_deref()), &now],
+              direct_host, direct_user, direct_port, direct_identity_file, direct_proxy_jump, created_at, updated_at)
+             VALUES (?1, ?2, ?3, 1, 1, 1, 0, 0, ?4, ?5, ?6, ?7, ?8, ?9, ?9)",
+            params![&id, &name, &alias, direct.as_ref().map(|d| d.host.as_str()), direct.as_ref().map(|d| d.user.as_str()), direct.as_ref().map(|d| i64::from(d.port)), direct.as_ref().and_then(|d| d.identity_file.as_deref()), direct.as_ref().and_then(|d| d.proxy_jump.as_deref()), &now],
         )?;
         conn.execute("INSERT OR REPLACE INTO app_meta (key, value) VALUES ('seeded_default', '1')", [])?;
         self.get_server(&id)
@@ -145,8 +147,8 @@ impl Store {
                 "UPDATE servers SET display_name=?1, alias=?2, generation=generation+1, policy_revision=policy_revision+1,
                  access_guided=0, access_shell=0,
                  target_host_key=NULL, target_machine_id=NULL, target_account=NULL, target_endpoint=NULL,
-                 direct_host=?3, direct_user=?4, direct_port=?5, direct_identity_file=?6, updated_at=?7 WHERE id=?8",
-                params![&name, &alias, direct.as_ref().map(|d| d.host.as_str()), direct.as_ref().map(|d| d.user.as_str()), direct.as_ref().map(|d| i64::from(d.port)), direct.as_ref().and_then(|d| d.identity_file.as_deref()), &now, id],
+                 direct_host=?3, direct_user=?4, direct_port=?5, direct_identity_file=?6, direct_proxy_jump=?7, updated_at=?8 WHERE id=?9",
+                params![&name, &alias, direct.as_ref().map(|d| d.host.as_str()), direct.as_ref().map(|d| d.user.as_str()), direct.as_ref().map(|d| i64::from(d.port)), direct.as_ref().and_then(|d| d.identity_file.as_deref()), direct.as_ref().and_then(|d| d.proxy_jump.as_deref()), &now, id],
             )?;
         } else {
             conn.execute("UPDATE servers SET display_name=?1, updated_at=?2 WHERE id=?3", params![&name, &now, id])?;

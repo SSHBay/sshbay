@@ -27,6 +27,7 @@
   "bundle": {
     "active": true,
     "targets": ["nsis"],
+    "createUpdaterArtifacts": true,
     "resources": {
       "../ui/dist/**/*": "web/",
       "../../scripts/Install-UbuntuProductionActions.ps1": "scripts/Install-UbuntuProductionActions.ps1",
@@ -39,5 +40,16 @@
       "icons/128x128@2x.png",
       "icons/sshbay.ico"
     ]
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IERCNkY3MzFCNEU2MThFODIKUldTQ2ptRk9HM052MnpEWUxLY1N3aGR0L3U4RzN0ZXQ2Ry9VbkJlSFl0dU5yTmhCWVp4MnYvdkEK",
+      "endpoints": [
+        "https://github.com/SSHBay/sshbay/releases/latest/download/latest.json"
+      ],
+      "windows": {
+        "installMode": "passive"
+      }
+    }
   }
 }

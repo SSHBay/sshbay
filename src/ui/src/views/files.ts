@@ -5,6 +5,7 @@ import type { RemoteDirListing, RemoteFilePreview } from "../types";
 export interface FilesCallbacks {
   onNavigateDir: (path: string) => void;
   onPreviewFile: (path: string) => void;
+  onDownloadFile: (path: string) => void;
 }
 
 export function renderFilesView(
@@ -57,7 +58,7 @@ export function renderFilesView(
           el(
             "table",
             { className: "data-table" },
-            el("thead", null, el("tr", null, el("th", null, "Name"), el("th", null, "Permissions"), el("th", null, "Size"), el("th", null, "Modified"))),
+            el("thead", null, el("tr", null, el("th", null, "Name"), el("th", null, "Permissions"), el("th", null, "Size"), el("th", null, "Modified"), el("th", null, ""))),
             el(
               "tbody",
               null,
@@ -82,6 +83,13 @@ export function renderFilesView(
                   el("td", { className: "muted" }, el("code", null, entry.mode)),
                   el("td", { className: "muted" }, entry.kind === "dir" ? "—" : `${entry.size.toLocaleString("en-GB")} B`),
                   el("td", { className: "muted" }, formatTimestamp(entry.modifiedAt)),
+                  el(
+                    "td",
+                    null,
+                    entry.kind === "file"
+                      ? el("button", { type: "button", className: "btn sm", disabled: loading, "aria-label": `Download ${entry.name}`, onClick: () => cb.onDownloadFile(entry.path) }, "Download")
+                      : null,
+                  ),
                 ),
               ),
             ),
@@ -98,12 +106,17 @@ export function renderFilesView(
           "div",
           { className: "card-head" },
           el("div", null, el("h3", null, preview.path), el("div", { className: "muted" }, `${preview.size.toLocaleString("en-GB")} bytes${preview.truncated ? " (truncated to 128 KiB)" : ""}`)),
-          !preview.binary
-            ? el("button", { type: "button", className: "btn sm", onClick: (ev: Event) => {
-                const btn = ev.currentTarget as HTMLButtonElement;
-                void copyTextSafe(preview.content).then((ok) => { if (ok) btn.textContent = "Copied"; });
-              } }, icon("copy", 13), "Copy text")
-            : null,
+          el(
+            "div",
+            { className: "row-actions" },
+            el("button", { type: "button", className: "btn sm", disabled: loading, onClick: () => cb.onDownloadFile(preview.path) }, "Download verified (SHA-256)"),
+            !preview.binary
+              ? el("button", { type: "button", className: "btn sm", onClick: (ev: Event) => {
+                  const btn = ev.currentTarget as HTMLButtonElement;
+                  void copyTextSafe(preview.content).then((ok) => { if (ok) btn.textContent = "Copied"; });
+                } }, icon("copy", 13), "Copy text")
+              : null,
+          ),
         ),
         preview.binary
           ? el("p", { className: "muted" }, "Binary file preview is disabled for safety.")

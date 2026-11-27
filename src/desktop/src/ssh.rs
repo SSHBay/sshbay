@@ -69,6 +69,9 @@ impl SshAliasBinding {
     pub fn push_target_args(&self, args: &mut Vec<String>) {
         if let Some(ref d) = self.direct {
             args.extend(["-F".into(), "none".into(), "-p".into(), d.port.to_string(), "-l".into(), d.user.clone()]);
+            if let Some(ref jump) = d.proxy_jump {
+                args.extend(["-J".into(), jump.clone()]);
+            }
             if let Some(ref key) = d.identity_file {
                 args.extend(["-o".into(), "IdentitiesOnly=yes".into(), "-i".into(), expand_ssh_path(key).to_string_lossy().into_owned()]);
             }
@@ -467,7 +470,7 @@ mod tests {
         assert!(verified_fingerprint_from_stderr("debug1: Server host key: ssh-ed25519 SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\n").is_none());
         let direct_binding = SshAliasBinding {
             alias: "quick-node".into(), host: "203.0.113.10".into(), account: "ops".into(), port: 2222, known_hosts: vec![],
-            direct: Some(DirectSshConfig { host: "203.0.113.10".into(), user: "ops".into(), port: 2222, identity_file: Some("/keys/id_ed25519".into()) }),
+            direct: Some(DirectSshConfig { host: "203.0.113.10".into(), user: "ops".into(), port: 2222, identity_file: Some("/keys/id_ed25519".into()), proxy_jump: None }),
         };
         let mut args = Vec::new();
         direct_binding.push_target_args(&mut args);

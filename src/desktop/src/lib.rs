@@ -1,15 +1,18 @@
 pub mod acl;
 pub mod action_types;
 pub mod actions;
+pub mod backup;
 pub mod checks;
 pub mod collector_scripts;
 pub mod collectors;
 pub mod commands;
 pub mod commands_extra;
+pub mod commands_tools;
 pub mod diagnostics;
 pub mod edition;
 pub mod error;
 pub mod extensions;
+pub mod file_transfer;
 pub mod files;
 pub mod helper;
 pub mod metrics_history;
@@ -17,12 +20,15 @@ pub mod observations;
 pub mod power;
 pub mod snippets;
 pub mod ssh;
+pub mod ssh_diagnostics;
 pub mod ssh_discovery;
 pub mod state;
 pub mod storage;
 pub mod storage_schema;
+pub mod storage_v3;
 pub mod terminal;
 pub mod tunnels;
+pub mod updater;
 pub mod web_http;
 pub mod web_server;
 
@@ -76,6 +82,8 @@ pub fn run_with_context(
 ) {
     let ext_mutex = Arc::new(std::sync::Mutex::new(Some(extensions)));
     tauri::Builder::default()
+        .plugin(tauri_plugin_process::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             if let Some(window) = app.get_webview_window("main") {
                 let _ = window.unminimize();
@@ -95,6 +103,7 @@ pub fn run_with_context(
             let list = ext_mutex.lock().unwrap().take().unwrap_or_default();
             let app_state = AppState::initialize_with_extensions(web_root, Some(asset_loader), list)
                 .map_err(|e| std::io::Error::other(e.to_string()))?;
+            let _ = app_state.app_handle.set(app.handle().clone());
 
             let handle = app.handle().clone();
             let mut rx = app_state.events_tx.subscribe();

@@ -19,8 +19,8 @@ Authoritative source for prioritized work items, editions, dependencies, and cur
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | OS-01 | Dedicated in-app "SSHBay Pro" view, sidebar entry, palette command, and Settings card | P0 | Open Source | Transparently explains Pro benefits & edition comparison from a typed status catalog without nagging | S | SH-01, AR-01 | Implemented |
 | OS-02 | Clean first-run onboarding when zero servers are registered (replacing hardcoded default seed) | P0 | Open Source | New public users start with a clear empty state and guided `~/.ssh/config` import instead of an unfamiliar alias | S | — | Implemented |
-| OS-03 | Remote helper installation wizard UX & non-Ubuntu distribution clear capability notices | P1 | Open Source | Smooths guided-actions setup on fresh Ubuntu hosts and clearly states OS/distros supported | M | — | Proposed |
-| OS-04 | Expanded SSH tunnel presets import/export & quick port-conflict preflight | P2 | Open Source | Prevents silent `-N -L` bind failures and lets solo users back up tunnel configurations locally | S | — | Proposed |
+| OS-03 | Remote helper 4-step installation wizard UX, non-Ubuntu distribution clear capability notices, `ProxyJump (-J)` & SSH connection test diagnostics | P1 | Open Source | Smooths guided-actions setup on fresh Ubuntu hosts, clarifies supported distros, and validates bastion/`known_hosts` reachability before saving | M | — | Implemented |
+| OS-04 | Expanded SSH tunnels (`-L`/`-R`/`-D` SOCKS5), port-conflict preflight, preset JSON import/export, terminal search/split/export, SHA-256 file download, operator notes & secret-free backup, plus signed opt-in updater | P1 | Open Source | Gives solo operators complete daily-driver SSH ergonomics locally without credentials leaving OpenSSH | M | — | Implemented |
 | OS-05 | Optional local-probe endpoint support (via explicit helper allowlist) alongside public HTTPS checks | P2 | Open Source | Lets solo operators verify loopback-bound services before/after restarts without exposing ports publicly | M | AR-04 | Proposed |
 
 ## 2. Pro-Exclusive Features
@@ -49,7 +49,7 @@ Authoritative source for prioritized work items, editions, dependencies, and cur
 | SH-01 | Central Edition Config module (`edition.rs` / `get_edition_info`) & typed feature-availability registry | P0 | Shared | Single source of truth for edition (`open-source` / `pro`), URLs, and truthful `Available` vs. `Planned` flags | S | — | Implemented |
 | SH-02 | Split large orchestrator files (`src/ui/src/main.ts`, `src/desktop/src/commands.rs`) | P0 | Shared | Prevents CI `<500` line gate breakage before adding any new views, IPC commands, or Pro extension seams | S | — | Implemented |
 | SH-03 | Explicit SQLite schema versioning (`PRAGMA user_version` / migration runner) in `storage_schema.rs` | P1 | Shared | Guarantees safe, tested schema evolution and additive `pro_*` tables without corrupting user data | M | — | Implemented |
-| SH-04 | Configurable UI timezone / date display preference (currently browser locale `en-GB` in `dom.ts`) | P2 | Shared | Lets global operators align timestamps cleanly with server UTC or local workstation time | S | — | Proposed |
+| SH-04 | Configurable UI timezone / date display preference (`Local` vs. `UTC` in `dom.ts` & Settings) | P2 | Shared | Lets global operators align timestamps cleanly with server UTC or local workstation time | S | — | Implemented |
 
 ## 4. Security and Privacy Improvements
 

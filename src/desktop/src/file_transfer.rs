@@ -1,0 +1,160 @@
+//! Read-only remote file download to local Downloads folder with SHA-256 verification.
+
+use crate::collector_scripts::wrap_python;
+use crate::error::{AppError, AppResult};
+use crate::files::validate_remote_path;
+use crate::observations::ObservationManager;
+use crate::ssh::{acquire_pinned_known_hosts, run_ssh};
+use crate::storage::Store;
+use base64::Engine;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+use subtle::ConstantTimeEq;
+
+const MAX_DOWNLOAD_BYTES: u64 = 16 * 1024 * 1024;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteFileDownloadResult {
+    pub remote_path: String,
+    pub saved_path: String,
+    pub size: u64,
+    pub sha256: String,
+}
+
+pub fn sanitize_filename_segment(raw: &str, fallback: &str) -> String {
+    let cleaned: String = raw
+        .trim()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') { c } else { '_' })
+        .take(80)
+        .collect();
+    if cleaned.is_empty() || cleaned == "." || cleaned == ".." || cleaned.chars().all(|c| c == '.') {
+        fallback.to_string()
+    } else {
+        cleaned
+    }
+}
+
+pub fn allocate_non_clobbering_path(dir: &Path, filename: &str) -> AppResult<PathBuf> {
+    std::fs::create_dir_all(dir)?;
+    let safe = sanitize_filename_segment(filename, "download.bin");
+    let candidate = dir.join(&safe);
+    if !candidate.exists() {
+        return Ok(candidate);
+    }
+    let path_obj = Path::new(&safe);
+    let stem = path_obj.file_stem().and_then(|s| s.to_str()).unwrap_or("file");
+    let ext = path_obj.extension().and_then(|s| s.to_str());
+    for i in 1..1000u32 {
+        let name = match ext {
+            Some(e) if !e.is_empty() => format!("{stem}-{i}.{e}"),
+            _ => format!("{stem}-{i}"),
+        };
+        let next = dir.join(name);
+        if !next.exists() {
+            return Ok(next);
+        }
+    }
+    Err(AppError::conflict("downloadPathBusy", "Could not allocate a unique download filename."))
+}
+
+pub async fn download_remote_file(
+    data_dir: &Path,
+    store: &Store,
+    observations: &ObservationManager,
+    server_id: &str,
+    raw_path: &str,
+) -> AppResult<RemoteFileDownloadResult> {
+    let path = validate_remote_path(raw_path)?;
+    let profile = store.get_server(server_id)?;
+    if !profile.access.view {
+        return Err(AppError::forbidden("viewDenied", "View access is required to download files."));
+    }
+    let (binding, target, _) = observations.verified_binding(server_id)?;
+    let lease = acquire_pinned_known_hosts(data_dir, &binding, &target.host_key)?;
+
+    let path_json = serde_json::to_string(&path).map_err(|e| AppError::internal(e.to_string()))?;
+    let py = format!(
+        r#"import base64, hashlib, json, os, stat
+target = os.path.realpath(json.loads({path_json:?}))
+st = os.stat(target)
+if not stat.S_ISREG(st.st_mode):
+    raise ValueError('not a regular file')
+if st.st_size > {MAX_DOWNLOAD_BYTES}:
+    raise ValueError('file exceeds 16 MiB cap')
+h = hashlib.sha256()
+chunks = []
+with open(target, 'rb') as f:
+    while True:
+        buf = f.read(65536)
+        if not buf:
+            break
+        h.update(buf)
+        chunks.append(buf)
+raw = b''.join(chunks)
+print(json.dumps({{'path': target, 'size': len(raw), 'sha256': h.hexdigest(), 'b64': base64.b64encode(raw).decode('ascii')}}, separators=(',',':')))
+"#
+    );
+
+    let out = run_ssh(&binding, Some(&lease.path), &wrap_python(&py), None, Duration::from_secs(30), 24 * 1024 * 1024).await?;
+    if out.host_key.as_deref() != Some(target.host_key.as_str()) {
+        return Err(AppError::conflict("remoteIdentityChanged", "SSH host key verification mismatch."));
+    }
+    if out.exit_code != 0 {
+        return Err(AppError::unavailable("fileDownloadFailed", "Could not download file (must be a readable regular file <= 16 MiB)."));
+    }
+
+    let root: Value = serde_json::from_str(out.stdout.trim())
+        .map_err(|_| AppError::unavailable("invalidObservation", "Invalid file transfer payload."))?;
+    let remote_path = root.get("path").and_then(Value::as_str).unwrap_or(&path).to_string();
+    let remote_sha = root.get("sha256").and_then(Value::as_str).ok_or_else(|| AppError::unavailable("invalidObservation", "Missing file SHA-256."))?;
+    let b64 = root.get("b64").and_then(Value::as_str).ok_or_else(|| AppError::unavailable("invalidObservation", "Missing encoded payload."))?;
+
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(b64.as_bytes())
+        .map_err(|_| AppError::unavailable("invalidObservation", "Corrupt base64 download payload."))?;
+    let local_sha = hex::encode(Sha256::digest(&bytes));
+    if remote_sha.len() != local_sha.len() || !bool::from(remote_sha.to_ascii_lowercase().as_bytes().ct_eq(local_sha.as_bytes())) {
+        return Err(AppError::conflict("checksumMismatch", "Downloaded file SHA-256 verification failed."));
+    }
+
+    let base_dir = dirs::download_dir().unwrap_or_else(|| data_dir.join("downloads"));
+    let alias_dir = sanitize_filename_segment(&profile.alias, "server");
+    let raw_name = Path::new(&remote_path).file_name().and_then(|s| s.to_str()).unwrap_or("file.bin");
+    let dest = allocate_non_clobbering_path(&base_dir.join("SSHBay-Downloads").join(alias_dir), raw_name)?;
+    std::fs::write(&dest, &bytes)?;
+
+    Ok(RemoteFileDownloadResult {
+        remote_path,
+        saved_path: dest.to_string_lossy().into_owned(),
+        size: bytes.len() as u64,
+        sha256: local_sha,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn filename_sanitizer_blocks_traversal_and_special_chars() {
+        assert_eq!(sanitize_filename_segment("../etc/passwd", "f"), ".._etc_passwd");
+        assert_eq!(sanitize_filename_segment("..", "f"), "f");
+        assert_eq!(sanitize_filename_segment(".", "f"), "f");
+        assert_eq!(sanitize_filename_segment("nginx.conf", "f"), "nginx.conf");
+    }
+
+    #[test]
+    fn non_clobbering_path_increments_cleanly() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = allocate_non_clobbering_path(dir.path(), "app.log").unwrap();
+        std::fs::write(&first, b"a").unwrap();
+        let second = allocate_non_clobbering_path(dir.path(), "app.log").unwrap();
+        assert_ne!(first, second);
+        assert!(second.file_name().unwrap().to_str().unwrap().starts_with("app-1.log"));
+    }
+}

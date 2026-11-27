@@ -42,7 +42,7 @@ pub struct RemoteFilePreview {
     pub content: String,
 }
 
-fn validate_remote_path(raw: &str) -> AppResult<String> {
+pub(crate) fn validate_remote_path(raw: &str) -> AppResult<String> {
     let trimmed = raw.trim();
     if trimmed.is_empty()
         || trimmed.len() > 1024

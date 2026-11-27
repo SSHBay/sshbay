@@ -16,6 +16,7 @@ export interface DirectSshConfig {
   user: string;
   port: number;
   identityFile?: string | null;
+  proxyJump?: string | null;
 }
 
 export interface ServerProfile {
@@ -27,6 +28,7 @@ export interface ServerProfile {
   access: ServerAccess;
   target: VerifiedTarget | null;
   direct?: DirectSshConfig | null;
+  notes?: string | null;
 }
 
 export interface DiscoveredSshHost {
@@ -35,6 +37,7 @@ export interface DiscoveredSshHost {
   user: string | null;
   port: number | null;
   identityFile: string | null;
+  proxyJump?: string | null;
   sourceFile: string;
   hostKeyStatus: "pinned" | "missing" | "hashed";
   alreadyRegistered: boolean;
@@ -253,6 +256,10 @@ export interface ProductionHelperStatus {
   packageUpdate: boolean;
   maxPackagesPerOperation: number;
   policyHash: string | null;
+  distroId?: string | null;
+  distroPretty?: string | null;
+  ubuntuSupported?: boolean;
+  setupCommand?: string;
 }
 
 export interface ProductionHelperInstallResult {
@@ -334,6 +341,7 @@ export interface TunnelInfo {
   localPort: number;
   remoteHost: string;
   remotePort: number;
+  mode?: "local" | "remote" | "dynamic";
   label: string;
   active: boolean;
 }
@@ -434,6 +442,7 @@ export interface TunnelPreset {
   localPort: number;
   remoteHost: string;
   remotePort: number;
+  mode?: "local" | "remote" | "dynamic";
 }
 
 export interface AlertThresholds {
@@ -442,50 +451,4 @@ export interface AlertThresholds {
   diskPercent: number;
 }
 
-export interface ExtensionDescriptor {
-  id: string;
-  name: string;
-  version: string;
-  capabilities: unknown;
-}
-
-export interface ProStatus {
-  licensed: boolean;
-  tier: string | null;
-  email: string | null;
-  licenseId: string | null;
-  expiresAt: string | null;
-  retentionDays: number;
-  features: string[];
-}
-
-export interface ProWebhook {
-  id: string;
-  name: string;
-  provider: "discord" | "slack" | "telegram" | "ntfy" | "generic";
-  maskedUrl: string;
-  chatId: string;
-  hasSecret: boolean;
-  enabled: boolean;
-  lastStatus: string | null;
-  lastSentAt: string | null;
-  lastDetail: string | null;
-}
-
-export interface AuditExportResult {
-  format: "json" | "csv";
-  filename: string;
-  content: string;
-  sha256: string;
-  operationCount: number;
-  exportedAt: string;
-}
-
-export interface EditionInfo {
-  edition: "open-source" | "pro";
-  editionName: string;
-  license: string;
-  version: string;
-  proUrl: string;
-  isPlaceholderUrl: boolean;
-}
+export * from "./types-extra";

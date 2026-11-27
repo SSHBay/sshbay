@@ -14,6 +14,7 @@ export interface WorkloadsCallbacks {
   onSearch: (search: string) => void;
   onLoadLogs: (item: WorkloadItem) => void;
   onPreviewRestart: (item: WorkloadItem) => void;
+  onOpenAccess?: () => void;
 }
 
 export function renderWorkloadsView(
@@ -157,7 +158,16 @@ export function renderWorkloadsView(
 
   renderList();
 
-  return el("div", { className: "main-inner" }, el("section", { className: "card" }, toolbar, listHost));
+  const helperHint = snapshot.connection.state === "connected" && !detail.capabilities && cb.onOpenAccess
+    ? el(
+        "div",
+        { className: "banner" },
+        el("span", null, "Monitoring is read-only. To enable guided service restarts without storing sudo passwords, configure the root action helper."),
+        el("button", { type: "button", className: "btn sm", onClick: cb.onOpenAccess }, "Open helper setup"),
+      )
+    : null;
+
+  return el("div", { className: "main-inner" }, helperHint, el("section", { className: "card" }, toolbar, listHost));
 }
 
 function renderLogSection(

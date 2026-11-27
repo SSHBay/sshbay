@@ -1,21 +1,39 @@
-# SSHBay
+<div align="center">
 
-[![CI](https://github.com/SSHBay/sshbay/actions/workflows/ci.yml/badge.svg)](https://github.com/SSHBay/sshbay/actions/workflows/ci.yml)
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![Platform](https://img.shields.io/badge/Platform-Windows%2010%20%2F%2011-0f172a)](#build-and-test-windows)
-[![Accessibility](https://img.shields.io/badge/WCAG-2.2%20AA-22c55e)](#build-and-test-windows)
+<h1>SSHBay</h1>
 
-A calm, native Windows desktop workspace for managing Linux (Ubuntu) servers over the OpenSSH you already use.
+<p><strong>A calm, native Windows desktop workspace for managing Linux (Ubuntu) servers over the OpenSSH you already use.</strong></p>
+
+<p>
+  <a href="https://sshbay.com">sshbay.com</a> ·
+  <a href="docs/QUICKSTART.md">Quickstart</a> ·
+  <a href="SECURITY.md">Security Model</a> ·
+  <a href="docs/FEATURE_ROADMAP.md">Roadmap</a> ·
+  <a href="https://sshbay.com/pro">SSHBay Pro (Planned)</a>
+</p>
+
+<p>
+  <img src="https://img.shields.io/badge/Tauri_2-Rust-ea580c?logo=tauri&logoColor=white" alt="Tauri 2 + Rust" />
+  <img src="https://img.shields.io/badge/TypeScript-strict-3178C6?logo=typescript&logoColor=white" alt="TypeScript strict" />
+  <img src="https://img.shields.io/badge/SQLite-WAL_v3-003B57?logo=sqlite&logoColor=white" alt="SQLite WAL v3" />
+  <img src="https://img.shields.io/badge/OpenSSH-native-0f172a" alt="Native OpenSSH" />
+  <a href="#build-and-test-windows"><img src="https://img.shields.io/badge/WCAG-2.2%20AA-22c55e" alt="WCAG 2.2 AA" /></a>
+  <a href="https://github.com/SSHBay/sshbay/actions/workflows/ci.yml"><img src="https://github.com/SSHBay/sshbay/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-2563eb" alt="MIT License" /></a>
+  <a href="CONTRIBUTING.md"><img src="https://img.shields.io/badge/PRs-welcome-38d591" alt="PRs welcome" /></a>
+</p>
+
+<p>
+  <a href="https://github.com/SSHBay/sshbay/releases"><img height="36" src="https://img.shields.io/badge/Download_for_Windows_x64-v0.1.0-0078D4?style=for-the-badge&logo=windows&logoColor=white" alt="Download for Windows x64" /></a>&nbsp;&nbsp;
+  <a href="docs/FEATURE_ROADMAP.md#11-future-development-opportunities"><img height="36" src="https://img.shields.io/badge/macOS_(Apple_Silicon_%26_Intel)-Planned-1e293b?style=for-the-badge&logo=apple&logoColor=white" alt="macOS Planned" /></a>&nbsp;&nbsp;
+  <a href="docs/FEATURE_ROADMAP.md#11-future-development-opportunities"><img height="36" src="https://img.shields.io/badge/Linux_(.deb_%2F_AppImage)-Planned-1e293b?style=for-the-badge&logo=linux&logoColor=white" alt="Linux Planned" /></a>
+</p>
+
+</div>
 
 SSHBay connects via native OpenSSH (`ssh.exe`), trusts only host keys already pinned in `~/.ssh/known_hosts`, never asks for or stores a `sudo` password or SSH passphrase, and **never modifies `~/.ssh/config` or `~/.ssh/known_hosts`**. Built with Tauri 2, Rust, SQLite and plain TypeScript: no bundled Chromium, no resident Node server, no React.
 
 ![SSHBay Fleet Overview (Dark Theme)](docs/assets/fleet-dark.png)
-
-## Quick links
-
-- **[Quickstart Guide (Windows OpenSSH setup & key pinning)](docs/QUICKSTART.md)**
-- **[Security Model & Reporting](SECURITY.md)**
-- **[Changelog](CHANGELOG.md)** · **[Roadmap](docs/FEATURE_ROADMAP.md)** · **[SSHBay Pro (Planned)](https://sshbay.com/pro)**
 
 ---
 
@@ -23,18 +41,19 @@ SSHBay connects via native OpenSSH (`ssh.exe`), trusts only host keys already pi
 
 - **Flexible server onboarding (4 workflows)**:
   1. **OpenSSH auto-discovery**: scans `~/.ssh/config` and `Include` files read-only, displays resolved `user@host:port` endpoints and `~/.ssh/known_hosts` pin status, and supports 1-click or batch import.
-  2. **Quick connect (Direct OpenSSH profiles)**: enter `Host`, `User`, `Port`, and optional `IdentityFile` — or paste an existing `ssh ...` command — executed via native OpenSSH `-F none` flags without touching `~/.ssh/config`.
+  2. **Quick connect (Direct OpenSSH profiles)**: enter `Host`, `User`, `Port`, optional `IdentityFile`, and optional `ProxyJump (-J)` — or paste an existing `ssh ...` command — with non-mutating **Test connection** latency/host-key/agent diagnostics, executed via native OpenSSH `-F none` flags without touching `~/.ssh/config`.
   3. **OpenSSH alias**: add any configured `Host` alias manually.
   4. **CSV / JSON bulk import**: import local server lists while stripping any password/secret fields automatically.
-- **Fleet overview** with live CPU, memory, disk and uptime metrics, per-server environment tags and local alert thresholds.
-- **Historical charts** (1h / 24h / 7d) built from local SQLite rollups.
+- **Fleet overview** with live CPU, memory, disk and uptime metrics, per-server environment tags, local alert thresholds, and secret-free **Operator notes & runbook** per host.
+- **Historical charts** (1h / 24h / 7d) built from local SQLite rollups, with configurable **Local / UTC** timestamp display (`Settings`).
 - **Workloads and updates**: services, containers and APT packages, with selectable security/package updates.
-- **Guided actions** that always show a dry-run preview and an exact change plan before anything runs, executed through a root-owned, allowlisted helper (`/usr/local/libexec/sshbay-action`) on the server.
-- **Native terminal** (ConPTY + OpenSSH) with saved command snippets.
-- **SSH tunnels**: start and stop `-N -L` forwards from a visual manager, and save favourites as one-click presets.
-- **Backup attestations**: record backup artifacts and restore drills per server.
+- **Guided actions & 4-step helper setup wizard** showing OS compatibility (`Ubuntu LTS`), exact change plan and SHA-256 verification before anything runs through the root-owned allowlisted helper (`/usr/local/libexec/sshbay-action`).
+- **Native terminal** (ConPTY + OpenSSH) with saved command snippets, **scrollback search (`Ctrl+Shift+F`)**, **side-by-side split pane view**, and **transcript `.log.txt` export**.
+- **SSH tunnels**: start and stop loopback-only local (`-L`), remote (`-R`), and dynamic SOCKS5 (`-D`) forwards with local port-conflict preflight and JSON preset export/import.
+- **Backup attestations & workspace backup**: record backup artifacts/drills per server, and export/import **secret-free JSON workspace backups** (automatically stripping any secret fields).
 - **Network, security and process inspector** for listening ports, UFW firewall and live processes.
-- **Read-only remote file browser** with a bounded text viewer.
+- **Read-only remote file browser** with a bounded text viewer and **SHA-256 verified file download** (up to 16 MiB) into your local Downloads folder.
+- **Signed, opt-in application updater**: off by default (zero background phone-home unless enabled or manually checked in Settings).
 - **Command palette** (`Ctrl+K`) and full dark / light themes tested to zero `axe-core` WCAG 2.2 AA violations.
 - **Serve in browser** (optional): a loopback-only (`127.0.0.1`) web view protected by a 256-bit ephemeral token.
 - Active SSH sessions, terminals and tunnels close automatically when Windows locks or suspends.
@@ -68,7 +87,7 @@ See [SECURITY.md](SECURITY.md) for the complete invariants and vulnerability rep
 
 | Layer | Technology | Location |
 | --- | --- | --- |
-| Desktop shell and backend | Tauri 2, Rust, SQLite (`rusqlite`, `user_version = 2`) | `src/desktop/` |
+| Desktop shell and backend | Tauri 2, Rust, SQLite (`rusqlite`, `user_version = 3`) | `src/desktop/` |
 | User interface | Plain TypeScript + Vite + xterm.js | `src/ui/` |
 | Ubuntu helper and checks | Python 3 | `src/remote/` |
 | Tests & screenshot tooling | Rust, Python `unittest`, Playwright + `axe-core` | `src/desktop/`, `tests/`, `scripts/` |

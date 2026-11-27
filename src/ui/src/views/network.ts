@@ -1,12 +1,41 @@
 import { el, formatAge, icon, statusPill } from "../dom";
-import type { HostDiagnostics, TunnelInfo, TunnelPreset } from "../types";
+import type { HostDiagnostics, TunnelInfo, TunnelMode, TunnelPreset } from "../types";
 
 export interface NetworkCallbacks {
   onRefreshDiag: () => void;
-  onStartTunnel: (localPort: number, remoteHost: string, remotePort: number, label: string) => Promise<void>;
+  onStartTunnel: (localPort: number, remoteHost: string, remotePort: number, label: string, mode: TunnelMode) => Promise<void>;
   onStopTunnel: (tunnelId: string) => Promise<void>;
-  onSavePreset: (localPort: number, remoteHost: string, remotePort: number, label: string) => Promise<void>;
+  onSavePreset: (localPort: number, remoteHost: string, remotePort: number, label: string, mode: TunnelMode) => Promise<void>;
   onDeletePreset: (presetId: string) => Promise<void>;
+}
+
+function modeBadge(mode?: TunnelMode): string {
+  return mode === "remote" ? "-R Remote" : mode === "dynamic" ? "-D SOCKS5" : "-L Local";
+}
+
+function formatPresetEndpoints(p: { mode?: TunnelMode; localPort: number; remoteHost: string; remotePort: number }): [string, string] {
+  if (p.mode === "dynamic") return [`127.0.0.1:${p.localPort}`, "SOCKS5 proxy"];
+  if (p.mode === "remote") return [`local ${p.remoteHost}:${p.localPort}`, `remote 127.0.0.1:${p.remotePort}`];
+  return [`127.0.0.1:${p.localPort}`, `${p.remoteHost}:${p.remotePort}`];
+}
+
+function exportPresetsJson(presets: TunnelPreset[]): void {
+  const clean = presets.map((p) => ({
+    label: p.label,
+    mode: p.mode ?? "local",
+    localPort: p.localPort,
+    remoteHost: p.remoteHost,
+    remotePort: p.remotePort,
+  }));
+  const blob = new Blob([JSON.stringify(clean, null, 2)], { type: "application/json" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = "sshbay-tunnel-presets.json";
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 function renderPresetsCard(connected: boolean, tunnels: TunnelInfo[], presets: TunnelPreset[], cb: NetworkCallbacks): HTMLElement {
@@ -15,17 +44,40 @@ function renderPresetsCard(connected: boolean, tunnels: TunnelInfo[], presets: T
     err.hidden = true;
     try { await job(); } catch (e) { err.textContent = e instanceof Error ? e.message : String(e); err.hidden = false; }
   };
+  const fileIn = el("input", {
+    type: "file",
+    accept: "application/json,.json",
+    hidden: true,
+    onChange: () => {
+      const f = fileIn.files?.[0];
+      fileIn.value = "";
+      if (!f) return;
+      void guard(async () => {
+        const parsed: unknown = JSON.parse(await f.text());
+        if (!Array.isArray(parsed)) throw new Error("Expected a JSON array of tunnel presets.");
+        for (const item of parsed.slice(0, 32)) {
+          if (!item || typeof item !== "object") continue;
+          const rec = item as Record<string, unknown>;
+          const mRaw = String(rec.mode ?? "local").toLowerCase();
+          const mode: TunnelMode = mRaw === "remote" || mRaw === "dynamic" ? mRaw : "local";
+          await cb.onSavePreset(Number(rec.localPort ?? 0), String(rec.remoteHost ?? "127.0.0.1"), Number(rec.remotePort ?? 0), String(rec.label ?? ""), mode);
+        }
+      });
+    },
+  });
   const rows = presets.map((p) => {
-    const active = tunnels.find((t) => t.localPort === p.localPort && t.remoteHost === p.remoteHost && t.remotePort === p.remotePort);
+    const mode: TunnelMode = p.mode === "remote" || p.mode === "dynamic" ? p.mode : "local";
+    const [srcCol, dstCol] = formatPresetEndpoints(p);
+    const active = tunnels.find((t) => (t.mode ?? "local") === mode && t.localPort === p.localPort && t.remotePort === p.remotePort);
     const toggle = active
       ? el("button", { type: "button", className: "btn danger sm", "aria-label": `Stop preset ${p.label}`, onClick: () => { void guard(() => cb.onStopTunnel(active.id)); } }, "Stop")
-      : el("button", { type: "button", className: "btn primary sm", "aria-label": `Start preset ${p.label}`, disabled: !connected, onClick: () => { void guard(() => cb.onStartTunnel(p.localPort, p.remoteHost, p.remotePort, p.label)); } }, "Start");
+      : el("button", { type: "button", className: "btn primary sm", "aria-label": `Start preset ${p.label}`, disabled: !connected, onClick: () => { void guard(() => cb.onStartTunnel(p.localPort, p.remoteHost, p.remotePort, p.label, mode)); } }, "Start");
     return el(
       "tr",
       null,
-      el("td", null, el("strong", null, p.label)),
-      el("td", null, el("code", null, `127.0.0.1:${p.localPort}`)),
-      el("td", null, el("code", null, `${p.remoteHost}:${p.remotePort}`)),
+      el("td", null, el("strong", null, p.label), el("div", { className: "muted" }, el("code", null, modeBadge(mode)))),
+      el("td", null, el("code", null, srcCol)),
+      el("td", null, el("code", null, dstCol)),
       el("td", null, active ? statusPill("ok", "Active") : statusPill("muted", "Stopped")),
       el("td", null, el("div", { className: "row-actions" }, toggle, el("button", { type: "button", className: "btn ghost sm", "aria-label": `Delete preset ${p.label}`, onClick: () => { void guard(() => cb.onDeletePreset(p.id)); } }, "Delete"))),
     );
@@ -33,9 +85,21 @@ function renderPresetsCard(connected: boolean, tunnels: TunnelInfo[], presets: T
   return el(
     "section",
     { className: "card" },
-    el("div", { className: "card-head" }, el("div", null, el("h2", null, `Saved tunnel presets (${presets.length})`), el("div", { className: "muted" }, connected ? "Start favourite forwards in one click." : "Connect this server to start a preset.")), statusPill("ok", "Loopback only")),
+    el(
+      "div",
+      { className: "card-head" },
+      el("div", null, el("h2", null, `Saved tunnel presets (${presets.length})`), el("div", { className: "muted" }, connected ? "Start favourite forwards in one click or export/import JSON." : "Connect this server to start a preset.")),
+      el(
+        "div",
+        { className: "row-actions" },
+        presets.length > 0 ? el("button", { type: "button", className: "btn sm", onClick: () => exportPresetsJson(presets) }, "Export JSON") : null,
+        el("button", { type: "button", className: "btn sm", onClick: () => fileIn.click() }, "Import JSON"),
+        statusPill("ok", "Loopback only"),
+      ),
+    ),
+    fileIn,
     presets.length > 0
-      ? el("div", { className: "table-wrap" }, el("table", { className: "data-table" }, el("thead", null, el("tr", null, ...["Label", "Local", "Remote", "Status", ""].map((h) => el("th", null, h)))), el("tbody", null, ...rows)))
+      ? el("div", { className: "table-wrap" }, el("table", { className: "data-table" }, el("thead", null, el("tr", null, ...["Preset", "Local", "Remote", "Status", ""].map((h) => el("th", null, h)))), el("tbody", null, ...rows)))
       : el("p", { className: "muted" }, "No saved tunnel presets for this server yet."),
     err,
   );
@@ -58,15 +122,32 @@ export function renderNetworkView(
     );
   }
 
-  const localIn = el("input", { className: "input", type: "number", min: "1024", max: "65535", placeholder: "Local port (e.g. 15432)", "aria-label": "Local port", style: "width:170px;" });
-  const rHostIn = el("input", { className: "input", value: "127.0.0.1", placeholder: "Remote host", "aria-label": "Remote host", style: "width:150px;" });
-  const rPortIn = el("input", { className: "input", type: "number", min: "1", max: "65535", placeholder: "Remote port (e.g. 5432)", "aria-label": "Remote port", style: "width:175px;" });
-  const labelIn = el("input", { className: "input", placeholder: "Label (e.g. Postgres)", "aria-label": "Tunnel label", maxLength: 60, style: "width:160px;" });
+  const modeSel = el(
+    "select",
+    { className: "input", "aria-label": "Tunnel mode", style: "width:165px;" },
+    el("option", { value: "local" }, "Local (-L)"),
+    el("option", { value: "remote" }, "Remote (-R)"),
+    el("option", { value: "dynamic" }, "Dynamic SOCKS5 (-D)"),
+  );
+  const localIn = el("input", { className: "input", type: "number", min: "1", max: "65535", placeholder: "Local port (e.g. 15432)", "aria-label": "Local port", style: "width:170px;" });
+  const rHostIn = el("input", { className: "input", value: "127.0.0.1", placeholder: "Remote host", "aria-label": "Remote host", style: "width:140px;" });
+  const rPortIn = el("input", { className: "input", type: "number", min: "1", max: "65535", placeholder: "Remote port (e.g. 5432)", "aria-label": "Remote port", style: "width:170px;" });
+  const labelIn = el("input", { className: "input", placeholder: "Label (e.g. Postgres)", "aria-label": "Tunnel label", maxLength: 60, style: "width:155px;" });
+  modeSel.addEventListener("change", () => {
+    const mode = modeSel.value as TunnelMode;
+    const isDyn = mode === "dynamic";
+    rHostIn.disabled = isDyn;
+    rPortIn.disabled = isDyn;
+    localIn.placeholder = isDyn ? "SOCKS5 port (e.g. 1080)" : mode === "remote" ? "Local target port" : "Local port (e.g. 15432)";
+    rPortIn.placeholder = mode === "remote" ? "Remote bind port (>=1024)" : "Remote port (e.g. 5432)";
+  });
   const tunnelErr = el("div", { className: "banner err", role: "alert", hidden: true });
+  const readMode = (): TunnelMode => (modeSel.value === "remote" || modeSel.value === "dynamic" ? modeSel.value : "local");
   const savePreset = async (): Promise<void> => {
     tunnelErr.hidden = true;
     try {
-      await cb.onSavePreset(Number(localIn.value), rHostIn.value.trim(), Number(rPortIn.value), labelIn.value.trim());
+      const mode = readMode();
+      await cb.onSavePreset(Number(localIn.value), mode === "dynamic" ? "socks5" : rHostIn.value.trim(), mode === "dynamic" ? 0 : Number(rPortIn.value), labelIn.value.trim(), mode);
       localIn.value = "";
       rPortIn.value = "";
       labelIn.value = "";
@@ -82,7 +163,7 @@ export function renderNetworkView(
     el(
       "div",
       { className: "card-head" },
-      el("div", null, el("h2", null, `Local SSH tunnels (${tunnels.length})`), el("div", { className: "muted" }, "Bind remote private ports safely to 127.0.0.1 over pinned OpenSSH (-N -L).")),
+      el("div", null, el("h2", null, `SSH tunnels (${tunnels.length})`), el("div", { className: "muted" }, "Loopback-only (-L, -R, or SOCKS5 -D) over pinned OpenSSH with local port-conflict preflight.")),
       statusPill("ok", "Loopback only"),
     ),
     tunnels.length > 0
@@ -92,21 +173,22 @@ export function renderNetworkView(
           el(
             "table",
             { className: "data-table" },
-            el("thead", null, el("tr", null, el("th", null, "Label"), el("th", null, "Local"), el("th", null, "Remote"), el("th", null, "Status"), el("th", null, ""))),
+            el("thead", null, el("tr", null, el("th", null, "Tunnel"), el("th", null, "Local"), el("th", null, "Remote"), el("th", null, "Status"), el("th", null, ""))),
             el(
               "tbody",
               null,
-              ...tunnels.map((t) =>
-                el(
+              ...tunnels.map((t) => {
+                const [srcCol, dstCol] = formatPresetEndpoints(t);
+                return el(
                   "tr",
                   null,
-                  el("td", null, el("strong", null, t.label)),
-                  el("td", null, el("code", null, `127.0.0.1:${t.localPort}`)),
-                  el("td", null, el("code", null, `${t.remoteHost}:${t.remotePort}`)),
+                  el("td", null, el("strong", null, t.label), el("div", { className: "muted" }, el("code", null, modeBadge(t.mode)))),
+                  el("td", null, el("code", null, srcCol)),
+                  el("td", null, el("code", null, dstCol)),
                   el("td", null, statusPill("ok", "Active")),
                   el("td", null, el("button", { type: "button", className: "btn danger sm", onClick: () => { void cb.onStopTunnel(t.id); } }, "Stop")),
-                ),
-              ),
+                );
+              }),
             ),
           ),
         )
@@ -119,7 +201,8 @@ export function renderNetworkView(
           ev.preventDefault();
           tunnelErr.hidden = true;
           try {
-            await cb.onStartTunnel(Number(localIn.value), rHostIn.value.trim(), Number(rPortIn.value), labelIn.value.trim());
+            const mode = readMode();
+            await cb.onStartTunnel(Number(localIn.value), mode === "dynamic" ? "socks5" : rHostIn.value.trim(), mode === "dynamic" ? 0 : Number(rPortIn.value), labelIn.value.trim(), mode);
             localIn.value = "";
             rPortIn.value = "";
             labelIn.value = "";
@@ -129,6 +212,7 @@ export function renderNetworkView(
           }
         },
       },
+      modeSel,
       localIn,
       rHostIn,
       rPortIn,

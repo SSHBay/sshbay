@@ -1,6 +1,7 @@
 import { renderHistoryChartCard } from "../charts";
 import { el, formatAge, formatBytes, formatUptime, sparkline, statusPill } from "../dom";
 import type { AlertThresholds, MetricHistoryResponse, MetricRange, ServerDetailPayload } from "../types";
+import { renderNotesCard } from "./notes-card";
 
 export interface HistoryView {
   history: MetricHistoryResponse | null;
@@ -8,6 +9,7 @@ export interface HistoryView {
   loading: boolean;
   retentionDays?: number;
   onSelectRange: (r: MetricRange) => void;
+  onSaveNotes?: (notes: string) => Promise<void>;
 }
 
 export function renderOverviewView(
@@ -36,7 +38,13 @@ export function renderOverviewView(
         ),
       ),
     );
-    return hv.history && hv.history.points.length > 0 ? el("div", { className: "main-inner" }, empty, chart) : empty;
+    return el(
+      "div",
+      { className: "main-inner" },
+      empty,
+      hv.history && hv.history.points.length > 0 ? chart : null,
+      hv.onSaveNotes ? renderNotesCard(snapshot.profile.id, snapshot.profile.notes, hv.onSaveNotes) : null,
+    );
   }
 
   const kpis = el(
@@ -155,7 +163,15 @@ export function renderOverviewView(
     ),
   );
 
-  return el("div", { className: "main-inner" }, kpis, chart, el("div", { className: "two-col" }, findingsCard, statusCard), fsCard);
+  return el(
+    "div",
+    { className: "main-inner" },
+    kpis,
+    chart,
+    el("div", { className: "two-col" }, findingsCard, statusCard),
+    hv.onSaveNotes ? renderNotesCard(snapshot.profile.id, snapshot.profile.notes, hv.onSaveNotes) : null,
+    fsCard,
+  );
 }
 
 function metricKpi(label: string, value: string, sub: string, series: (number | null)[]): HTMLElement {

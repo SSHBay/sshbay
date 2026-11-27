@@ -3,6 +3,8 @@ import { call } from "./ipc";
 import type { PaletteItem } from "./palette";
 import type {
   AlertThresholds,
+  AppUpdateCheckResult,
+  AppUpdateSettings,
   AuditExportResult,
   ChangeOperation,
   ChangePlan,
@@ -22,6 +24,7 @@ import type {
   ProWebhook,
   RecoveryAttestation,
   RemoteDirListing,
+  RemoteFileDownloadResult,
   RemoteFilePreview,
   RetentionStatus,
   ServerAccess,
@@ -29,12 +32,16 @@ import type {
   ServerDetailPayload,
   ServerImportDraft,
   ServerProfile,
+  SshConnectionDiagnostic,
   TerminalSessionInfo,
+  TimezonePref,
   TunnelInfo,
+  TunnelMode,
   TunnelPreset,
   WebAccessStatus,
   WorkloadItem,
   WorkloadLogs,
+  WorkspaceBackupImportResult,
 } from "./types";
 
 export const DEFAULT_THRESHOLDS: AlertThresholds = {
@@ -57,6 +64,8 @@ export const api = {
   listFleet: () => call<LiveServerSnapshot[]>("list_fleet"),
   listSshAliases: () => call<string[]>("list_ssh_aliases"),
   discoverSshHosts: () => call<DiscoveredSshHost[]>("discover_ssh_hosts"),
+  testSshConnection: (alias: string, direct?: DirectSshConfig | null) =>
+    call<SshConnectionDiagnostic>("test_ssh_connection", { alias, ...(direct ? { direct } : {}) }),
   addServer: (displayName: string, alias: string, direct?: DirectSshConfig | null, tag?: string) =>
     call<ServerProfile>("add_server", {
       displayName,
@@ -105,20 +114,30 @@ export const api = {
   openWebInBrowser: () => call("open_web_access_in_browser"),
   getRetention: () => call<RetentionStatus>("get_retention"),
   listTunnels: (serverId?: string) => call<TunnelInfo[]>("list_tunnels", serverId ? { serverId } : {}),
-  startTunnel: (serverId: string, localPort: number, remoteHost: string, remotePort: number, label: string) =>
-    call<TunnelInfo>("start_tunnel", { serverId, localPort, remoteHost, remotePort, label }),
+  startTunnel: (serverId: string, localPort: number, remoteHost: string, remotePort: number, label: string, mode: TunnelMode = "local") =>
+    call<TunnelInfo>("start_tunnel", { serverId, localPort, remoteHost, remotePort, label, mode }),
   stopTunnel: (tunnelId: string) => call("stop_tunnel", { tunnelId }),
   getMetricHistory: (serverId: string, range: MetricRange) =>
     call<MetricHistoryResponse>("get_metric_history", { serverId, range }),
   listTunnelPresets: (serverId?: string) => call<TunnelPreset[]>("list_tunnel_presets", serverId ? { serverId } : {}),
-  saveTunnelPreset: (serverId: string, localPort: number, remoteHost: string, remotePort: number, label: string) =>
-    call<TunnelPreset>("save_tunnel_preset", { serverId, localPort, remoteHost, remotePort, label }),
+  saveTunnelPreset: (serverId: string, localPort: number, remoteHost: string, remotePort: number, label: string, mode: TunnelMode = "local") =>
+    call<TunnelPreset>("save_tunnel_preset", { serverId, localPort, remoteHost, remotePort, label, mode }),
   deleteTunnelPreset: (id: string) => call("delete_tunnel_preset", { id }),
   saveRecovery: (serverId: string, recovery: RecoveryAttestation[]) =>
     call<ServerChecksDoc>("save_recovery", { serverId, recovery }),
   getHostDiagnostics: (serverId: string) => call<HostDiagnostics>("get_host_diagnostics", { serverId }),
   listRemoteDir: (serverId: string, path: string) => call<RemoteDirListing>("list_remote_dir", { serverId, path }),
   previewRemoteFile: (serverId: string, path: string) => call<RemoteFilePreview>("preview_remote_file", { serverId, path }),
+  downloadRemoteFile: (serverId: string, path: string) => call<RemoteFileDownloadResult>("download_remote_file", { serverId, path }),
+  setServerNotes: (serverId: string, notes: string) => call<ServerProfile>("set_server_notes", { serverId, notes }),
+  exportWorkspaceBackup: () => call<Record<string, unknown>>("export_workspace_backup"),
+  importWorkspaceBackup: (payload: unknown) => call<WorkspaceBackupImportResult>("import_workspace_backup", payload as Record<string, unknown>),
+  getUiPrefs: () => call<{ timezone: TimezonePref }>("get_ui_prefs"),
+  setUiPrefs: (timezone: TimezonePref) => call<{ timezone: TimezonePref }>("set_ui_prefs", { timezone }),
+  getUpdateSettings: () => call<AppUpdateSettings>("get_update_settings"),
+  setUpdateSettings: (autoCheckUpdates: boolean) => call<AppUpdateSettings>("set_update_settings", { autoCheckUpdates }),
+  checkAppUpdate: () => call<AppUpdateCheckResult>("check_app_update"),
+  installAppUpdate: () => call<{ installed: boolean; restarting?: boolean; detail?: string }>("install_app_update"),
   listSnippets: () => call<CommandSnippet[]>("list_snippets"),
   saveSnippet: (title: string, category: string, command: string) =>
     call<CommandSnippet>("save_snippet", { title, category, command }),

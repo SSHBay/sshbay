@@ -22,6 +22,9 @@ pub async fn dispatch_command(state: Arc<AppState>, cmd: &str, args: Value) -> A
     if let Some(res) = crate::commands_extra::dispatch_extra(state.clone(), cmd, args.clone()).await {
         return res;
     }
+    if let Some(res) = crate::commands_tools::dispatch_tools(state.clone(), cmd, args.clone()).await {
+        return res;
+    }
     match cmd {
         "list_ssh_aliases" => Ok(json!(list_ssh_config_aliases())),
         "discover_ssh_hosts" => {
@@ -329,6 +332,7 @@ pub async fn dispatch_command(state: Arc<AppState>, cmd: &str, args: Value) -> A
             }
             let input: Input = parse_args(args)?;
             let status = helper::get_helper_status(
+                &state.data_dir,
                 &state.store,
                 &state.observations,
                 &state.actions,
