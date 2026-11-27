@@ -90,6 +90,53 @@ export function icon(name: keyof typeof ICONS, size = 16): SVGSVGElement {
   return svg;
 }
 
+export function brandMark(size = 28): SVGSVGElement {
+  const ns = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(ns, "svg");
+  svg.setAttribute("width", String(size));
+  svg.setAttribute("height", String(size));
+  svg.setAttribute("viewBox", "0 0 64 64");
+  svg.setAttribute("fill", "none");
+  svg.setAttribute("aria-hidden", "true");
+
+  const bg = document.createElementNS(ns, "rect");
+  bg.setAttribute("width", "64");
+  bg.setAttribute("height", "64");
+  bg.setAttribute("rx", "14");
+  bg.setAttribute("fill", "#0c0f14");
+  svg.appendChild(bg);
+
+  for (const d of [
+    "M28.5 16H21Q15.5 16 15.5 21.5V42.5Q15.5 48 21 48H23.5",
+    "M35.5 16H43Q48.5 16 48.5 21.5V42.5Q48.5 48 43 48H40.5",
+  ]) {
+    const bracket = document.createElementNS(ns, "path");
+    bracket.setAttribute("d", d);
+    bracket.setAttribute("stroke", "#edf2f7");
+    bracket.setAttribute("stroke-width", "5.5");
+    bracket.setAttribute("stroke-linejoin", "round");
+    svg.appendChild(bracket);
+  }
+
+  const chevron = document.createElementNS(ns, "path");
+  chevron.setAttribute("d", "M25 26L31.5 31.5L25 37");
+  chevron.setAttribute("stroke", "#82aaff");
+  chevron.setAttribute("stroke-width", "4.5");
+  chevron.setAttribute("stroke-linejoin", "miter");
+  svg.appendChild(chevron);
+
+  const cursor = document.createElementNS(ns, "rect");
+  cursor.setAttribute("x", "33");
+  cursor.setAttribute("y", "34.5");
+  cursor.setAttribute("width", "8.5");
+  cursor.setAttribute("height", "3.8");
+  cursor.setAttribute("rx", "0.8");
+  cursor.setAttribute("fill", "#2f63d6");
+  svg.appendChild(cursor);
+
+  return svg;
+}
+
 export function sparkline(samples: (number | null)[]): SVGSVGElement {
   const ns = "http://www.w3.org/2000/svg";
   const svg = document.createElementNS(ns, "svg");

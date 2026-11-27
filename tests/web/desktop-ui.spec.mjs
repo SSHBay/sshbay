@@ -277,7 +277,7 @@ test("plain TypeScript desktop UI covers fleet, Wave 1 features (tunnels, files,
     const rel = url.pathname === "/" ? "index.html" : url.pathname.slice(1);
     const file = path.join(distDir, rel);
     if (!fs.existsSync(file)) return route.fulfill({ status: 404, body: "not found" });
-    const ct = rel.endsWith(".html") ? "text/html" : rel.endsWith(".js") ? "application/javascript" : "text/css";
+    const ct = rel.endsWith(".html") ? "text/html" : rel.endsWith(".js") ? "application/javascript" : rel.endsWith(".svg") ? "image/svg+xml" : "text/css";
     return route.fulfill({ contentType: ct, body: fs.readFileSync(file) });
   });
 
@@ -467,7 +467,7 @@ test("empty fleet shows clean onboarding without seeded server and passes axe", 
     const rel = url.pathname === "/" ? "index.html" : url.pathname.slice(1);
     const file = path.join(distDir, rel);
     if (!fs.existsSync(file)) return route.fulfill({ status: 404, body: "not found" });
-    const ct = rel.endsWith(".html") ? "text/html" : rel.endsWith(".js") ? "application/javascript" : "text/css";
+    const ct = rel.endsWith(".html") ? "text/html" : rel.endsWith(".js") ? "application/javascript" : rel.endsWith(".svg") ? "image/svg+xml" : "text/css";
     return route.fulfill({ contentType: ct, body: fs.readFileSync(file) });
   });
 
@@ -498,7 +498,7 @@ test("SSHBay Pro extension unlocks license activation, webhooks, audit export, 9
     const rel = url.pathname === "/" ? "index.html" : url.pathname.slice(1);
     const file = path.join(distDir, rel);
     if (!fs.existsSync(file)) return route.fulfill({ status: 404, body: "not found" });
-    const ct = rel.endsWith(".html") ? "text/html" : rel.endsWith(".js") ? "application/javascript" : "text/css";
+    const ct = rel.endsWith(".html") ? "text/html" : rel.endsWith(".js") ? "application/javascript" : rel.endsWith(".svg") ? "image/svg+xml" : "text/css";
     return route.fulfill({ contentType: ct, body: fs.readFileSync(file) });
   });
 

@@ -1,4 +1,4 @@
-import { el, icon, statusPill } from "./dom";
+import { brandMark, el, icon, statusPill } from "./dom";
 import type { LiveServerSnapshot, ServerProfile, WebAccessStatus } from "./types";
 
 export type ViewId =
@@ -97,7 +97,7 @@ export function renderSidebar(target: HTMLElement, s: ChromeState, cb: ChromeCal
     el(
       "div",
       { className: "brand-row" },
-      el("div", { className: "brand-id" }, el("span", { className: "brand-mark" }, icon("review", 16)), "SSHBay"),
+      el("div", { className: "brand-id" }, el("span", { className: "brand-mark" }, brandMark(28)), "SSHBay"),
       el("span", { className: "mode-tag" }, s.runtimeMode === "desktop" ? "Desktop" : "Web"),
     ),
     el(
