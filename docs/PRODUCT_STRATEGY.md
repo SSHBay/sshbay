@@ -8,7 +8,7 @@ Authoritative source for: vision, edition philosophy, personas, positioning, in-
 | Prioritized work items and status | [FEATURE_ROADMAP.md](FEATURE_ROADMAP.md) |
 | Architecture and licensing mechanics | [ARCHITECTURE_DECISIONS.md](ARCHITECTURE_DECISIONS.md) |
 | Pre-release gates | [RELEASE_CHECKLIST.md](RELEASE_CHECKLIST.md) |
-| Competitors, pricing, Pro feature evaluation (private repo) | `C:\Projects\sshbay-pro\docs\COMMERCIAL_STRATEGY.md` |
+| Competitors, pricing, Pro feature evaluation (private repo) | Separate private Pro repository (not stored in this public repo) |
 
 Status legend used in all strategy docs: **Proposed** = written by the agent, not yet approved by the owner. **Approved** = owner confirmed. **Implemented** = built and verified.
 

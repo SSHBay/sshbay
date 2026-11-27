@@ -29,3 +29,7 @@ Thumbs.db
 
 # Private commercial strategy and local-only docs (never publish to the public OSS repo)
 docs/private/
+
+# Local agent instructions (stay local, not published in public OSS repo)
+CLAUDE.md
+AGENTS.md

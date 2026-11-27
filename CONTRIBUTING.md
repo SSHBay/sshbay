@@ -1,39 +1,74 @@
 # Contributing to SSHBay
 
-Thanks for helping. SSHBay is MIT-licensed; contributions are accepted under the same license.
+Thanks for helping build **SSHBay**. The Open Source core is MIT-licensed; contributions are accepted under the same license.
 
-## Prerequisites
+---
 
-- Rust (stable) and `cargo`
-- Node.js 20+
-- Python 3.10+
-- Windows: WebView2 runtime; for the installer, `cargo install tauri-cli` (NSIS is downloaded by Tauri)
+## Project layout
 
-## Local development
+| Path | Responsibility |
+| --- | --- |
+| `src/desktop/` | Tauri 2 shell, Rust backend, SQLite store (`user_version = 2`), OpenSSH process runner, `sshbay_lib::extensions::SshbayExtension` seam |
+| `src/ui/` | Zero-framework plain TypeScript + Vite + `xterm.js` frontend |
+| `src/remote/` | Allowlisted Ubuntu production action helper (`actions/`) and probe scripts (`checks/`) |
+| `tests/` | Python helper/check `unittest` suites, PowerShell installer tests, Playwright + `axe-core` UI tests |
+| `scripts/` | Build, installer, screenshot, and offline release-gate scripts |
+
+---
+
+## Edition boundaries & product ethics
+
+- **SSHBay Open Source (MIT)** is complete on its own. Never gate, throttle, or degrade Open Source capabilities, and keep essential security fixes unified across editions.
+- Commercial Pro extensions (`SSHBay Pro`, planned in a separate repository atop `sshbay_lib::extensions::SshbayExtension`) must not leak proprietary licensing code, keys, or unreleased Pro promises into this public repository.
+- Unbuilt Pro capabilities shown in comparisons (`src/ui/src/pro-catalog.ts`, `docs/EDITION_COMPARISON.md`) must stay marked **Planned**.
+- Official Pro link policy: `PRO_WEBSITE_URL` is centralized in `src/desktop/src/edition.rs` (`https://sshbay.com/pro`, ADR-003). External browser opens use the narrow allowlisted `open_external_link` command (`https://` only), while `open_url_in_browser` stays restricted to `http://127.0.0.1:`.
+
+---
+
+## Hard security invariants
+
+Changes violating [SECURITY.md](SECURITY.md) will not be accepted:
+
+1. Never capture, store, or transmit `sudo` passwords, SSH passphrases, or private keys (strip password/secret fields during imports too).
+2. Never modify `~/.ssh/config` or `~/.ssh/known_hosts` (direct OpenSSH profiles run via `-F none` + explicit flags and still enforce pinned `known_hosts`).
+3. Bind Web Access strictly to `127.0.0.1` with a rotatable 256-bit ephemeral token.
+4. Keep server-side state mutations routed through the root-owned allowlisted remote helper (`/usr/local/libexec/sshbay-action`, protocol v1) after a two-step preview (`dry-run` manifest + explicit user approval).
+5. Preserve SQLite schema compatibility (`PRAGMA user_version` + idempotent additive migrations in `src/desktop/src/storage_schema.rs`).
+
+---
+
+## Code standards
+
+- **Strict file size gate:** EVERY file in `src/desktop/src/` and `src/ui/src/` must stay **strictly under 500 lines** (`Check-ReleaseGates.ps1` and CI enforce this). Split cohesive modules rather than growing large files.
+- Zero Rust compiler warnings, zero `clippy -- -D warnings` lints, zero `tsc --noEmit` errors.
+- Zero `axe-core` WCAG 2.2 AA violations across all UI views and dialogs.
+- Keep all product UI copy in clear, calm English, and never commit personal server aliases, keys, credentials, or local workspace paths.
+
+---
+
+## Local development & full verification
+
+Prerequisites: Rust (stable) + `cargo`, Node.js 22+, Python 3.10+, WebView2 (Windows 11), and `cargo install tauri-cli` for NSIS packaging.
+
+Hot-reload UI work: `npm --prefix src/ui run dev`, then `cargo tauri dev` from `src/desktop`.
+
+Run the full verification suite before opening a PR:
 
 ```powershell
 npm --prefix src/ui install
-npm --prefix src/ui run build          # type-check + bundle the UI
-cargo test --manifest-path src/desktop/Cargo.toml
-python -m unittest discover -s tests/remote/actions -p "test_*.py"
-python -m unittest discover -s tests/remote/checks -p "test_*.py"
-npm --prefix src/ui test               # Playwright + axe-core
+npm --prefix src/ui run build                                                       # TypeScript check + Vite production bundle
+cargo clippy --manifest-path src/desktop/Cargo.toml --all-targets -- -D warnings   # Zero-warning lint gate
+cargo test --manifest-path src/desktop/Cargo.toml                                  # Rust backend tests
+python -m unittest discover -s tests/remote/actions -p "test_*.py"                 # Remote helper action tests
+python -m unittest discover -s tests/remote/checks -p "test_*.py"                  # Remote check tests
+npm --prefix src/ui test                                                           # Playwright + axe-core (WCAG 2.2 AA)
+./scripts/Check-ReleaseGates.ps1 -Release                                          # Line limit, URL, hygiene & license audit
 ```
-
-For hot-reload UI work: `npm --prefix src/ui run dev`, then `cargo tauri dev` from `src/desktop`.
-
-## Conventions
-
-- Every source file in `src/desktop/src/` and `src/ui/src/` stays under 500 lines. Split by feature instead.
-- Zero compiler warnings and zero TypeScript errors.
-- The UI must pass axe-core WCAG 2.2 AA checks.
-- Never add code that captures `sudo` passwords or SSH passphrases, or that edits `~/.ssh/config` or `known_hosts`.
-- Keep the Ubuntu helper protocol backwards-compatible, or document the migration.
-- Fix lint, type and test findings of every severity, not only the serious ones.
 
 ## Pull request checklist
 
-- [ ] Tests added or updated, and all suites above pass
-- [ ] No file over 500 lines, no new warnings
-- [ ] No secrets, credentials or `.env` files committed
+- [ ] Tests added or updated, and every suite above passes
+- [ ] All source files in `src/desktop/src/` and `src/ui/src/` stay under 500 lines
+- [ ] Zero compiler/Clippy/TypeScript warnings and zero `axe-core` violations
+- [ ] No secrets, credentials, `.env` files, or local developer machine paths committed
 - [ ] Security-relevant changes explained in the PR description

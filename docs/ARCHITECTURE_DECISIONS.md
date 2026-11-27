@@ -2,10 +2,10 @@
 
 Authoritative source for architecture and licensing mechanics.
 
-## Current architecture (Milestone 2, 2026-11-27)
+## Current architecture (Milestone 3, 2026-11-27)
 
 - **Desktop shell and backend:** Tauri 2 + Rust in `src/desktop/` (`sshbay_lib`, v0.1.0, identifier `com.sshbay.desktop`, productName `SSHBay`). One IPC command `invoke_cmd` goes to `dispatch_command` in `commands.rs`, which delegates to `commands_extra.rs` and falls back to `extensions.rs`. The same dispatcher also serves the optional loopback web access (`web_server.rs`). `extensions.rs` + `run_with_context` in `lib.rs` define the MIT `SshbayExtension` trait / `ExtensionRegistry` seam (command dispatch, retention override, metric sample hook).
-- **Storage:** SQLite (`rusqlite`, bundled) in `%LOCALAPPDATA%\SSHBay\control.sqlite3`, user-only DACL (`acl.rs`, with automatic one-time migration from legacy `Hostward` and `VpsControl` directories). Schema is explicitly versioned via `PRAGMA user_version` (`CURRENT_SCHEMA_VERSION = 1`) in `storage_schema.rs` and fails closed on newer unsupported versions.
+- **Storage:** SQLite (`rusqlite`, bundled) in `%LOCALAPPDATA%\SSHBay\control.sqlite3`, user-only DACL (`acl.rs`, with automatic one-time migration from legacy `Hostward` and `VpsControl` directories). Schema is explicitly versioned via `PRAGMA user_version` (`CURRENT_SCHEMA_VERSION = 2`) in `storage_schema.rs` and fails closed on newer unsupported versions.
 - **UI:** plain TypeScript + Vite + xterm.js in `src/ui/` (`sshbay-ui`). Views are functions; navigation is a fixed `ViewId` union and `SERVER_NAV` list in `chrome.ts`, routed by `view-router.ts`. A typed TS UI extension seam (`AR-02`) is scheduled for Milestone 4 alongside the private Pro build.
 - **Server side:** Python helper in `src/remote/actions/`, installed as `/usr/local/libexec/sshbay-action`, protocol version 1, verbs `capabilities`, `inspect`, `accept`, `status`.
 - **Tests and CI:** Rust tests + `cargo clippy --all-targets -- -D warnings`, Python `unittest`, Playwright + axe-core, plus `./scripts/Check-ReleaseGates.ps1 -Release`. CI fails any file in `src/desktop/src` or `src/ui/src` with 500 or more lines.
@@ -19,14 +19,14 @@ Authoritative source for architecture and licensing mechanics.
 | C. Runtime plugin DLLs | Single installer for both | Rust has no stable ABI, Windows code-signing and loading risk, large security surface, premature for v0.1 |
 
 Decision: Option B approved.
-- **Public MIT repo (`sshbay`):** holds only MIT-licensed core, extension boundary (`SshbayExtension`), docs, and automated tests.
-- **Private Pro repo (`C:\Projects\sshbay-pro`):** holds proprietary Pro crates/UI, `COMMERCIAL_STRATEGY.md`, licensing keys/revocation list, and commercial website source.
-- **Private personal ops (`C:\Projects\vps-ops-private`):** holds personal production server operational notes and maintenance scripts, physically separated from public git history.
+- **Public MIT repo (`SSHBay/sshbay`):** holds only MIT-licensed core, extension boundary (`SshbayExtension`), docs, and automated tests.
+- **Private Pro repo (`SSHBay/sshbay-pro`):** holds proprietary Pro crates/UI, `COMMERCIAL_STRATEGY.md`, licensing keys/revocation list, and commercial website source.
+- **Private personal operations archive (kept strictly outside the public repository):** holds personal server operational notes and maintenance scripts, physically separated from public git history.
 
 ## ADR-002: Upgrade path and data preservation (Core Versioning Implemented; Installer Continuity Approved)
 
 - Both editions share `%LOCALAPPDATA%\SSHBay` and `control.sqlite3` (with one-time migration from legacy `%LOCALAPPDATA%\Hostward` and `%LOCALAPPDATA%\VpsControl`).
-- Explicit schema versioning via `PRAGMA user_version` (`CURRENT_SCHEMA_VERSION = 1` in `storage_schema.rs`) is implemented and fails closed (`unsupportedSchemaVersion`) if a database was created by a newer build.
+- Explicit schema versioning via `PRAGMA user_version` (`CURRENT_SCHEMA_VERSION = 2` in `storage_schema.rs`) is implemented with idempotent upgrades and fails closed (`unsupportedSchemaVersion`) if a database was created by a newer build.
 - Pro adds only `pro_*` tables and never alters core tables. Result: Open Source → Pro keeps every server, tag, snippet, preset, history row and setting; Pro → Open Source still opens the same data and ignores `pro_*` tables (`additive_pro_tables_survive_open_source_round_trip` unit test verified).
 - Identifier locked to `com.sshbay.desktop` so Windows installers upgrade cleanly in place.
 
@@ -38,7 +38,7 @@ Decision: Option B approved.
 
 ## ADR-004: Commercial licensing and offline verification (Approved; Implementation Deferred to Milestone 4)
 
-Do not implement licensing code in the public MIT repo. When implementing Pro in `C:\Projects\sshbay-pro` (Milestone 4):
+Do not implement licensing code in the public MIT repo. When implementing Pro in the private Pro repository (`SSHBay/sshbay-pro`, Milestone 4):
 
 - **Pricing & license type:** **Perpetual Fallback License + 1 Year of Pro Updates & Support** (Personal + Business/Agency seats). Buyers keep the last Pro version released before their update window expires forever.
 - **Offline activation & refund model (Option B):** 100% offline **Ed25519 signed license key** (`SBPRO1.<payload>.<signature>`) issued immediately upon purchase (zero mandatory phone-home or telemetry), paired with:

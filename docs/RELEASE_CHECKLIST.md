@@ -6,8 +6,8 @@ Authoritative pre-public-release and per-release gate checklist. **Do not push a
 
 ## 1. Public Repository Hygiene & Private Asset Separation
 
-- [x] **Separate commercial strategy (`docs/private/`):** Moved `COMMERCIAL_STRATEGY.md` to private Pro repository `C:\Projects\sshbay-pro\docs\COMMERCIAL_STRATEGY.md` and kept `docs/private/` in `.gitignore`.
-- [x] **Separate personal operational logs & maintenance scripts:** Moved `tasks/`, internal operational plans/prompts, legacy API schema fixture, and `scripts/maintenance/*` to `C:\Projects\vps-ops-private\`.
+- [x] **Separate commercial strategy (`docs/private/`):** Moved commercial strategy docs to the separate private Pro repository (`SSHBay/sshbay-pro`) and kept `docs/private/` in `.gitignore`.
+- [x] **Separate personal operational logs & maintenance scripts:** Moved internal operational logs, legacy plans/fixtures, and personal maintenance scripts to a private operations archive outside this public repository.
 - [x] **Remove personal defaults from application source:** Replaced seeded default server profile with clean empty-state onboarding (`OS-02`).
 - [x] **Sanitize test fixtures:** Generic example fixtures used across Rust, Python, and Playwright tests.
 - [x] **Initialize clean local Git history:** Run `git init -b main` on the sanitized tree with zero private files, personal hostnames, or historical operational logs in commits.
@@ -23,7 +23,7 @@ Authoritative pre-public-release and per-release gate checklist. **Do not push a
 ## 3. Architecture, Data Safety & Upgrade Integrity
 
 - [x] **Edition boundary check:** No Open Source capability gated or degraded; security fixes shared across editions.
-- [x] **SQLite schema versioning & data migration:** `%LOCALAPPDATA%\SSHBay\control.sqlite3` automatically migrates once from legacy `Hostward` or `VpsControl` directories; `PRAGMA user_version = 1` + fail-closed guard + `pro_*` round-trip tests pass.
+- [x] **SQLite schema versioning & data migration:** `%LOCALAPPDATA%\SSHBay\control.sqlite3` automatically migrates once from legacy `Hostward` or `VpsControl` directories; `PRAGMA user_version = 2` + fail-closed guard + `pro_*` round-trip tests pass.
 - [x] **Clean helper naming & protocol v1:** `/usr/local/libexec/sshbay-action` + installer scripts (`scripts/Install-UbuntuProductionActions.*`) updated consistently ahead of `v0.1.0`.
 - [x] **External link security check:** `open_url_in_browser` stays `http://127.0.0.1:` loopback-only; `open_external_link` allows only allowlisted `"pro"` over `https://`.
 
@@ -50,3 +50,4 @@ Re-run cleanly on the release commit before packaging:
 - [ ] **Code signing (`COM-03`):** `v0.1.0` ships unsigned NSIS installer with published SHA-256 checksums; Authenticode code signing and timestamping deferred to Milestone 4.
 - [ ] **Clean-VM install smoke test:** Install on clean Windows, verify onboarding, and verify upgrade/reinstall preserves `%LOCALAPPDATA%\SSHBay\`.
 - [x] **Documentation & screenshots ready:** `README.md` screenshots/steps updated, `docs/QUICKSTART.md` and `CHANGELOG.md` created (`SHA-256` checksums & public website readiness remain before `v0.1.0` tagging).
+- [ ] **Post-Public GitHub Security Activation (Launch Reminder):** Immediately after flipping `SSHBay/sshbay` from Private to Public, enable **Private vulnerability reporting** under **Settings → Advanced Security** on `SSHBay/sshbay`, and re-apply the Org Advanced Security configuration (`Secret scanning`, `Push protection`, `CodeQL`, `Dependabot`).

@@ -55,14 +55,20 @@ $hygieneTargets = @(
     Get-ChildItem (Join-Path $repoRoot "tests/web") -Filter "*.mjs" -File
 )
 $hygieneHits = $hygieneTargets | Select-String -Pattern "vps-control|ensure_default_profile|PRIMARY_ID|hostward\.example|BEGIN [A-Z0-9 ]*PRIVATE KEY"
-if ($hygieneHits) {
-    $first = ($hygieneHits | Select-Object -First 3 | ForEach-Object { "$($_.Path):$($_.LineNumber)" }) -join ", "
-    Fail "Legacy or sensitive patterns found in source or tests: $first"
+$docTargets = @(
+    Get-Item (Join-Path $repoRoot "README.md"), (Join-Path $repoRoot "SECURITY.md"), (Join-Path $repoRoot "CONTRIBUTING.md"), (Join-Path $repoRoot "CHANGELOG.md")
+    Get-ChildItem (Join-Path $repoRoot "docs") -Filter "*.md" -File
+)
+$docHits = $docTargets | Select-String -Pattern "C:\\Projects\\|vps-ops-private"
+if ($hygieneHits -or $docHits) {
+    $allHits = @($hygieneHits) + @($docHits)
+    $first = ($allHits | Select-Object -First 3 | ForEach-Object { "$($_.Path):$($_.LineNumber)" }) -join ", "
+    Fail "Legacy, local-path, or sensitive patterns found in source, tests, or docs: $first"
 } else {
-    Pass "Source and test hygiene check passed (no legacy aliases, private keys, or default seeds)."
+    Pass "Source, test, and docs hygiene check passed (no legacy aliases, local paths, private keys, or default seeds)."
 }
 
-# 4. Private docs .gitignore & separated-tree gate
+# 4. Private docs & local agent config .gitignore gate
 $gitignore = Get-Content (Join-Path $repoRoot ".gitignore") -Raw
 $privateLeftovers = @(
     "docs/private",
@@ -76,10 +82,10 @@ $privateLeftovers = @(
     "config/app-api.schema.json"
 ) | Where-Object { Test-Path (Join-Path $repoRoot $_) }
 
-if ($gitignore -match "(?m)^docs/private/\s*$") {
-    Pass ".gitignore excludes docs/private/."
+if ($gitignore -match "(?m)^docs/private/\s*$" -and $gitignore -match "(?m)^CLAUDE\.md\s*$" -and $gitignore -match "(?m)^AGENTS\.md\s*$") {
+    Pass ".gitignore excludes docs/private/, CLAUDE.md, and AGENTS.md."
 } else {
-    Fail ".gitignore is missing docs/private/ exclusion."
+    Fail ".gitignore must exclude docs/private/, CLAUDE.md, and AGENTS.md."
 }
 
 if ($privateLeftovers) {

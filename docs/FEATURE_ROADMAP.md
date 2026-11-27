@@ -25,7 +25,7 @@ Authoritative source for prioritized work items, editions, dependencies, and cur
 
 ## 2. Pro-Exclusive Features
 
-*(Commercial & architectural foundations approved in ADR-001 & ADR-004; Pro modules will live in the private `C:\Projects\sshbay-pro` repository starting Milestone 4.)*
+*(Commercial & architectural foundations approved in ADR-001 & ADR-004; Pro modules will live in the private Pro repository `SSHBay/sshbay-pro` starting Milestone 4.)*
 
 | ID | Item | Priority | Edition | Expected User Benefit | Effort | Dependencies | Status |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -85,7 +85,7 @@ Authoritative source for prioritized work items, editions, dependencies, and cur
 | QA-01 | Playwright + `axe-core` coverage for `SSHBay Pro` view, Settings edition card, and central URL verification | P0 | Open Source | Guarantees WCAG 2.2 AA compliance (0 violations) and verifies no unimplemented features are marked available | S | OS-01 | Implemented |
 | QA-02 | Release-gate test preventing builds with `.example` placeholder URL in production release configuration | P0 | Shared | Enforces placeholder replacement automatically before public tagging (`Check-ReleaseGates.ps1 -Release`) | S | SH-01 | Implemented |
 | QA-03 | Sanitized Playwright, Python & Rust test fixtures (no personal usernames/aliases) across CI matrix | P0 | Shared | Keeps public CI reproducible and free of personal environment assumptions | S | SEC-02 | Implemented |
-| QA-04 | Automated dual-edition CI build & SQLite migration round-trip test harness (in `C:\Projects\sshbay-pro`) | P1 | Pro | Verifies both OS and Pro installers build cleanly and preserve user data across upgrades | M | AR-01, AR-03 | Proposed (M4) |
+| QA-04 | Automated dual-edition CI build & SQLite migration round-trip test harness (in `SSHBay/sshbay-pro`) | P1 | Pro | Verifies both OS and Pro installers build cleanly and preserve user data across upgrades | M | AR-01, AR-03 | Proposed (M4) |
 
 ## 8. Commercial Licensing and Distribution
 
@@ -129,5 +129,5 @@ Authoritative source for prioritized work items, editions, dependencies, and cur
 | **Milestone 1** | Foundation & OSS Pro Presentation: `SH-02`, `SH-01`, `SEC-01`, `OS-01`, `OS-02`, `UX-01`, `UX-02`, `QA-01`, `QA-03` | All Cargo, Python, Vite, Playwright + axe-core, and `<500` line checks pass | **Completed** |
 | **Milestone 2** | Brand, Architecture & Commercial Lock-In: Final rename to **SSHBay** (`WEB-01` `sshbay.com`), `SEC-04`/`ADR-005` helper rename (`sshbay-action`), `ADR-001` & `ADR-004` (`COM-01`) sign-off, `SH-03` + `AR-03` SQLite versioning, `SEC-03` offline license audit, `QA-02` release-gate guard, 3-repo physical file separation (`SEC-02`), and clean local `git init` (`REL-01`) | Full suite + Clippy `-D warnings` + `Check-ReleaseGates.ps1 -Release` pass; clean local `main` commit created | **Completed** |
 | **Milestone 3 (Next)** | Public SSHBay Open Source `v0.1.0` Launch Prep: `UX-03` first-run walkthrough, `WEB-03` screenshots/README polish, minimal live `https://sshbay.com/pro` landing page (`WEB-02` baseline), and `REL-02` public push & `v0.1.0` release (unsigned NSIS installer + SHA-256 checksums; `COM-03` signing deferred to M4) | Live `https://sshbay.com/pro` resolves cleanly; verified NSIS installer + SHA-256 checksums published on `github.com/sshbay` | **Next** |
-| **Milestone 4** | Pro Core & Commercial MVP Wave (in `C:\Projects\sshbay-pro`): `AR-02` UI plugin registry, `COM-02` offline `SBPRO1` Ed25519 + SHA-256 revocation verification, `PRO-01` Fleet Bulk Ops, `PRO-02` Proactive Monitoring & Alerts, `PRO-04` Long-Term Retention & Client Reports, `QA-04` | Verified private Pro build upgrading seamlessly over OSS `%LOCALAPPDATA%\SSHBay\control.sqlite3` | Planned |
+| **Milestone 4** | Pro Core & Commercial MVP Wave (in `SSHBay/sshbay-pro`): `AR-02` UI plugin registry, `COM-02` offline `SBPRO1` Ed25519 + SHA-256 revocation verification, `PRO-01` Fleet Bulk Ops, `PRO-02` Proactive Monitoring & Alerts, `PRO-04` Long-Term Retention & Client Reports, `QA-04` | Verified private Pro build upgrading seamlessly over OSS `%LOCALAPPDATA%\SSHBay\control.sqlite3` | Planned |
 | **Milestone 5** | Pro Security, Automation & Full Website: `PRO-03` Security Posture & CVE Audits, `PRO-05` Scheduled Maintenance Windows, `PRO-06` Fleet Diagnostics & Diffing, full `WEB-02` website + `COM-04` MoR checkout launch | Pro commercial release ready for public sale | Planned |
