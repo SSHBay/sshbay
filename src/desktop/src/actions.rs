@@ -9,7 +9,7 @@ use crate::action_types::{compute_manifest_hash, parse_capabilities, str_vec, va
 use crate::collectors::probe_host;
 use crate::error::{AppError, AppResult};
 use crate::observations::ObservationManager;
-use crate::ssh::{acquire_pinned_known_hosts, resolve_alias, run_ssh, SshAliasBinding};
+use crate::ssh::{acquire_pinned_known_hosts, resolve_binding, run_ssh, SshAliasBinding};
 use crate::storage::{Store, VerifiedTarget};
 use base64::Engine;
 use chrono::{DateTime, Utc};
@@ -429,7 +429,7 @@ impl ActionManager {
         target: &VerifiedTarget,
         request: &Value,
     ) -> AppResult<Value> {
-        let fresh_binding = resolve_alias(&binding.alias).await?;
+        let fresh_binding = resolve_binding(binding).await?;
         if fresh_binding.account != target.account || fresh_binding.endpoint() != target.endpoint {
             return Err(AppError::conflict("configurationDrift", "OpenSSH alias configuration changed."));
         }

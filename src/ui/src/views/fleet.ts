@@ -1,15 +1,25 @@
 import { el, formatAge, icon, statusPill } from "../dom";
-import type { AlertThresholds, LiveServerSnapshot, ServerProfile } from "../types";
+import { discoveredSubtitle, humanizeAlias, type AddServerTab } from "../server-import";
+import type {
+  AlertThresholds,
+  DiscoveredSshHost,
+  LiveServerSnapshot,
+  ServerImportDraft,
+  ServerProfile,
+} from "../types";
 
 export interface FleetCallbacks {
   onSelect: (serverId: string) => void;
-  onAdd: () => void;
+  onAdd: (tab?: AddServerTab) => void;
+  onQuickImport: (draft: ServerImportDraft) => Promise<void>;
+  onImportAllDiscovered: (hosts: DiscoveredSshHost[]) => Promise<void>;
   onConnect: (profile: ServerProfile) => void;
   onDisconnect: (profile: ServerProfile) => void;
 }
 
 export function renderFleetView(
   entries: LiveServerSnapshot[],
+  discoveredHosts: DiscoveredSshHost[],
   search: string,
   tagFilter: string,
   tags: Record<string, string>,
@@ -42,37 +52,29 @@ export function renderFleetView(
     const visible = entries.filter((e) => {
       const t = tags[e.profile.id] ?? "";
       if (curTag && t !== curTag) return false;
+      const targetStr = e.profile.direct ? `${e.profile.direct.user}@${e.profile.direct.host}` : "";
       return (
         e.profile.displayName.toLowerCase().includes(needle) ||
         e.profile.alias.toLowerCase().includes(needle) ||
+        targetStr.toLowerCase().includes(needle) ||
         t.toLowerCase().includes(needle)
       );
     });
 
     if (visible.length === 0) {
       const hasFilter = Boolean(curSearch.trim() || curTag);
-      tableHost.replaceChildren(
-        el(
-          "div",
-          { className: "empty-state" },
-          el("strong", null, hasFilter ? "No matching servers" : "No servers registered yet"),
+      if (hasFilter) {
+        tableHost.replaceChildren(
           el(
-            "p",
-            null,
-            hasFilter
-              ? "Try a different search or environment filter."
-              : "Click Add server to connect any Ubuntu VPS configured in ~/.ssh/config.",
+            "div",
+            { className: "empty-state" },
+            el("strong", null, "No matching servers"),
+            el("p", null, "Try a different search or environment filter."),
           ),
-          !hasFilter
-            ? el(
-                "button",
-                { type: "button", className: "btn primary", onClick: cb.onAdd },
-                icon("plus", 15),
-                "Add your first server",
-              )
-            : null,
-        ),
-      );
+        );
+        return;
+      }
+      tableHost.replaceChildren(renderEmptyOnboarding(discoveredHosts, cb));
       return;
     }
 
@@ -89,6 +91,9 @@ export function renderFleetView(
           : connection.state === "unavailable"
             ? statusPill("warn", "Unavailable")
             : statusPill("muted", "Disconnected");
+      const endpointSub = profile.direct
+        ? `${profile.direct.user}@${profile.direct.host}:${profile.direct.port}`
+        : profile.alias;
 
       tableBody.appendChild(
         el(
@@ -110,9 +115,10 @@ export function renderFleetView(
                 icon("server", 15),
                 el("strong", null, profile.displayName),
               ),
+              profile.direct ? statusPill("muted", "Direct") : null,
               tag ? statusPill(tag === "Production" ? "warn" : "accent", tag) : null,
             ),
-            el("div", { className: "muted" }, el("code", null, profile.alias)),
+            el("div", { className: "muted" }, el("code", null, endpointSub)),
           ),
           el("td", null, pill),
           el("td", null, metricCell(metrics?.cpuPercent, thresholds.cpuPercent)),
@@ -224,7 +230,7 @@ export function renderFleetView(
         tagSelect,
         el(
           "button",
-          { type: "button", className: "btn primary", onClick: cb.onAdd },
+          { type: "button", className: "btn primary", onClick: () => cb.onAdd("discover") },
           icon("plus", 15),
           "Add server",
         ),
@@ -234,6 +240,100 @@ export function renderFleetView(
   );
 
   return el("div", { className: "main-inner" }, kpis, card);
+}
+
+function renderEmptyOnboarding(discovered: DiscoveredSshHost[], cb: FleetCallbacks): HTMLElement {
+  const unregistered = discovered.filter((d) => !d.alreadyRegistered);
+
+  const discoveryBlock = unregistered.length > 0
+    ? el(
+        "div",
+        { style: "display:flex;flex-direction:column;gap:10px;width:100%;max-width:760px;text-align:left;" },
+        el(
+          "div",
+          { className: "card-head" },
+          el("strong", null, `Found ${unregistered.length} server(s) in your OpenSSH config`),
+          el(
+            "button",
+            {
+              type: "button",
+              className: "btn sm",
+              onClick: () => { void cb.onImportAllDiscovered(unregistered); },
+            },
+            `Import all (${unregistered.length})`,
+          ),
+        ),
+        el(
+          "div",
+          { className: "discovery-list" },
+          ...unregistered.slice(0, 6).map((h) =>
+            el(
+              "div",
+              { className: "discovery-row" },
+              el("div", null,
+                el("div", null, el("strong", null, h.alias)),
+                el("div", { className: "muted" }, discoveredSubtitle(h)),
+              ),
+              el(
+                "div",
+                { className: "row-actions" },
+                h.hostKeyStatus === "pinned"
+                  ? statusPill("ok", "Pinned key")
+                  : h.hostKeyStatus === "hashed"
+                    ? statusPill("accent", "Hashed key")
+                    : statusPill("warn", "Key not pinned"),
+                el(
+                  "button",
+                  {
+                    type: "button",
+                    className: "btn primary sm",
+                    onClick: () => { void cb.onQuickImport({ displayName: humanizeAlias(h.alias), alias: h.alias }); },
+                  },
+                  "Add",
+                ),
+              ),
+            ),
+          ),
+        ),
+      )
+    : null;
+
+  const methods: [AddServerTab, string, string][] = [
+    ["discover", "From ~/.ssh/config", "Auto-detect Host entries across ~/.ssh/config and Include files"],
+    ["direct", "Quick connect", "Enter host, user, port, or paste an existing ssh command"],
+    ["alias", "OpenSSH alias", "Register a configured Host alias directly"],
+    ["import", "Import CSV / JSON", "Bulk-import local server lists (no passwords or secrets)"],
+  ];
+
+  return el(
+    "div",
+    { className: "empty-state" },
+    el("strong", null, "No servers registered yet"),
+    el("p", null, "Import an existing OpenSSH entry, connect directly with Host/User/Port, or load a CSV/JSON fleet list."),
+    discoveryBlock,
+    el(
+      "div",
+      { className: "onboarding-grid", style: "width:100%;max-width:760px;margin-top:8px;" },
+      ...methods.map(([tab, title, desc]) =>
+        el(
+          "button",
+          { type: "button", className: "method-tile", onClick: () => cb.onAdd(tab) },
+          el("strong", null, title),
+          el("span", { className: "muted" }, desc),
+        ),
+      ),
+    ),
+    el(
+      "div",
+      { className: "row-actions", style: "margin-top:8px;" },
+      el(
+        "button",
+        { type: "button", className: "btn primary", onClick: () => cb.onAdd(unregistered.length > 0 ? "discover" : "direct") },
+        icon("plus", 15),
+        "Add your first server",
+      ),
+    ),
+  );
 }
 
 function metricCell(value: number | null | undefined, threshold: number): HTMLElement | string {
@@ -250,119 +350,4 @@ function kpiCard(label: string, value: string, sub: string): HTMLElement {
     el("div", { className: "kpi-value" }, value),
     el("div", { className: "muted" }, sub),
   );
-}
-
-export function openProfileModal(
-  existing: ServerProfile | null,
-  sshAliases: string[],
-  onSave: (displayName: string, alias: string) => Promise<void>,
-): void {
-  const nameInput = el("input", {
-    className: "input",
-    name: "name",
-    required: true,
-    maxLength: 80,
-    placeholder: "e.g. Production EU",
-    value: existing?.displayName ?? "",
-  });
-  const aliasInput = el("input", {
-    className: "input",
-    name: "alias",
-    required: true,
-    maxLength: 63,
-    placeholder: "e.g. vps-prod",
-    value: existing?.alias ?? "",
-  });
-  const errBox = el("div", { className: "banner err", role: "alert", hidden: true });
-  const saveBtn = el("button", { type: "submit", className: "btn primary" }, existing ? "Save changes" : "Add server");
-
-  let aliasPicker: HTMLElement | null = null;
-  if (!existing && sshAliases.length > 0) {
-    const sel = el(
-      "select",
-      {
-        className: "select",
-        onChange: (ev: Event) => {
-          const picked = (ev.currentTarget as HTMLSelectElement).value;
-          if (picked) {
-            aliasInput.value = picked;
-            if (!nameInput.value.trim()) nameInput.value = picked;
-          }
-        },
-      },
-      el("option", { value: "" }, "Pick from ~/.ssh/config..."),
-      ...sshAliases.map((a) => el("option", { value: a }, a)),
-    );
-    aliasPicker = el("label", { className: "field" }, "Detected ~/.ssh/config aliases", sel);
-  }
-
-  const onboarding = !existing
-    ? el(
-        "div",
-        { className: "banner" },
-        el(
-          "div",
-          null,
-          el("strong", null, "Before connecting a new Ubuntu server:"),
-          el(
-            "ol",
-            { style: "margin: 6px 0 0 18px; padding: 0; font-size: 12.5px; color: var(--ink-secondary);" },
-            el("li", null, "Add the host alias to ", el("code", null, "~/.ssh/config"), " (Host, HostName, User, Port, IdentityFile)."),
-            el("li", null, "Pin its host key in ", el("code", null, "~/.ssh/known_hosts"), " by connecting once with ", el("code", null, "ssh <alias>"), "."),
-            el("li", null, "Save here and click Connect for live monitoring and optional SSH terminal; configure guided actions under Access & checks."),
-          ),
-        ),
-      )
-    : null;
-
-  const dialog = el(
-    "dialog",
-    { className: "modal", "aria-label": existing ? "Edit server profile" : "Add server" },
-    el(
-      "form",
-      {
-        onSubmit: async (ev: Event) => {
-          ev.preventDefault();
-          errBox.hidden = true;
-          saveBtn.disabled = true;
-          try {
-            await onSave(nameInput.value.trim(), aliasInput.value.trim());
-            dialog.close();
-            dialog.remove();
-          } catch (err) {
-            errBox.textContent = err instanceof Error ? err.message : String(err);
-            errBox.hidden = false;
-          } finally {
-            saveBtn.disabled = false;
-          }
-        },
-      },
-      el(
-        "div",
-        { className: "modal-head" },
-        el("h3", null, existing ? "Edit server profile" : "Add server"),
-        el("button", { type: "button", className: "icon-btn", "aria-label": "Close", onClick: () => { dialog.close(); dialog.remove(); } }, icon("close", 16)),
-      ),
-      el(
-        "div",
-        { className: "modal-body" },
-        aliasPicker,
-        el("label", { className: "field" }, "Server name", nameInput),
-        el("label", { className: "field" }, "OpenSSH alias", aliasInput),
-        onboarding,
-        errBox,
-      ),
-      el(
-        "div",
-        { className: "modal-foot" },
-        el("button", { type: "button", className: "btn", onClick: () => { dialog.close(); dialog.remove(); } }, "Cancel"),
-        saveBtn,
-      ),
-    ),
-  );
-
-  dialog.addEventListener("cancel", () => dialog.remove());
-  document.body.appendChild(dialog);
-  dialog.showModal();
-  nameInput.focus();
 }

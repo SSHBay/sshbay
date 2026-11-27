@@ -2,7 +2,7 @@
 //! Ranges are downsampled to 1 h = 1 min, 24 h = 15 min and 7 d = 2 h buckets.
 
 use crate::error::{AppError, AppResult};
-use crate::storage::Store;
+use crate::storage::{MetricMinute, RetentionStatus, Store};
 use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use serde::Serialize;
 use std::collections::BTreeMap;
@@ -145,6 +145,40 @@ fn query_metric_history_at(
         disk: series(|p| p.disk),
         points,
     })
+}
+
+pub(crate) fn map_minute(r: &rusqlite::Row<'_>) -> rusqlite::Result<MetricMinute> {
+    Ok(MetricMinute {
+        boot_id: r.get(0)?,
+        at: r.get(1)?,
+        samples: r.get(2)?,
+        cpu: r.get(3)?,
+        cpu_samples: r.get(4)?,
+        memory: r.get(5)?,
+        memory_samples: r.get(6)?,
+        disk: r.get(7)?,
+        disk_samples: r.get(8)?,
+        uptime: r.get(9)?,
+        uptime_samples: r.get(10)?,
+    })
+}
+
+pub(crate) fn build_retention(metric_days: i64, buckets: i64, last: Option<String>) -> RetentionStatus {
+    RetentionStatus {
+        raw_metric_hours: 24,
+        minute_aggregate_days: metric_days.clamp(7, 3650),
+        operation_days: 90,
+        cleanup_interval_minutes: 5,
+        state: if last.is_some() { "ready".into() } else { "pending".into() },
+        last_cleanup_at: last,
+        raw_samples: 0,
+        minute_buckets: buckets,
+        dropped_samples: 0,
+        session_dropped_samples: 0,
+        wal_reclaimed: true,
+        permanent_replay_markers: true,
+        remote_cleanup: "onActionAdmission".into(),
+    }
 }
 
 #[cfg(test)]

@@ -88,6 +88,21 @@ function mockState(options = {}) {
     { id: "builtin-journal-err", title: "Recent system errors", category: "Logs", command: "journalctl -p err -n 40 --no-pager", builtin: true },
   ];
   const calls = [];
+  let seq = 1;
+  const makeProfileSnapshot = (displayName, alias, direct = null) => ({
+    profile: {
+      id: `10000000-0000-4000-8000-${String(++seq).padStart(12, "0")}`,
+      displayName,
+      alias,
+      generation: 1,
+      policyRevision: 1,
+      access: { view: true, guidedActions: false, interactiveShell: false },
+      target: null,
+      ...(direct ? { direct } : {}),
+    },
+    connection: { state: "disconnected", revision: null, hostKey: null, account: null, endpoint: null, diagnostic: null, diagnosticDetail: null },
+    metrics: null, workloads: null, updates: null, cpuHistory: [], memoryHistory: [], diskHistory: [], errors: {},
+  });
 
   return {
     calls,
@@ -96,6 +111,29 @@ function mockState(options = {}) {
       if (cmd === "list_fleet") return servers;
       if (cmd === "list_terminals") return [];
       if (cmd === "list_ssh_aliases") return ["prod-web-01", "staging-eu"];
+      if (cmd === "discover_ssh_hosts") {
+        const reg = new Set(servers.map((s) => s.profile.alias.toLowerCase()));
+        return [
+          { alias: "prod-web-01", hostName: "203.0.113.10", user: "ops", port: 2222, identityFile: "~/.ssh/id_ed25519", sourceFile: "config", hostKeyStatus: "pinned", alreadyRegistered: reg.has("prod-web-01") },
+          { alias: "staging-eu", hostName: "203.0.113.20", user: "deploy", port: 22, identityFile: null, sourceFile: "conf.d/staging.conf", hostKeyStatus: "missing", alreadyRegistered: reg.has("staging-eu") },
+        ];
+      }
+      if (cmd === "add_server") {
+        const snap = makeProfileSnapshot(args.displayName, args.alias, args.direct ?? null);
+        servers = [...servers, snap];
+        if (args.tag) tags[snap.profile.id] = args.tag;
+        return snap.profile;
+      }
+      if (cmd === "import_servers") {
+        const imported = [];
+        for (const item of args.items ?? []) {
+          const snap = makeProfileSnapshot(item.displayName, item.alias, item.direct ?? null);
+          servers = [...servers, snap];
+          if (item.tag) tags[snap.profile.id] = item.tag;
+          imported.push(snap.profile);
+        }
+        return { imported, skipped: [] };
+      }
       if (cmd === "get_server_detail") {
         const snap = servers.find((s) => s.profile.id === args.serverId);
         return { snapshot: snap, capabilities: { allowedServices: ["docker.service"], aptRefresh: true, packageUpdate: true, maxPackagesPerOperation: 20, policyHash: "f".repeat(64) }, operations: [] };
@@ -335,12 +373,24 @@ test("plain TypeScript desktop UI covers fleet, Wave 1 features (tunnels, files,
   const axePro = await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa"]).analyze();
   expect(axePro.violations).toEqual([]);
 
-  // Back to fleet -> Add server dialog onboarding -> Open server.
+  // Back to fleet -> Add server dialog: ~/.ssh/config discovery, Quick connect ssh parser, Import CSV/JSON, and axe check.
   await page.getByRole("button", { name: /All servers/ }).click();
   await page.getByRole("button", { name: "Add server" }).first().click();
   const addDialog = page.getByRole("dialog", { name: "Add server" });
-  await expect(addDialog).toContainText("~/.ssh/config");
   await expect(addDialog).toContainText("staging-eu");
+  await expect(addDialog).toContainText("deploy@203.0.113.20");
+  await addDialog.getByRole("button", { name: "Quick connect" }).click();
+  await addDialog.getByLabel("Paste ssh command").fill("ssh -p 2222 -i ~/.ssh/id_ed25519 ops@203.0.113.55");
+  await addDialog.getByRole("button", { name: "Parse" }).click();
+  await expect(addDialog.getByLabel("Host or IP")).toHaveValue("203.0.113.55");
+  await expect(addDialog.getByLabel("SSH user")).toHaveValue("ops");
+  await expect(addDialog.getByLabel("Port")).toHaveValue("2222");
+  await addDialog.getByRole("button", { name: "Import CSV / JSON" }).click();
+  await addDialog.getByLabel(/Or paste CSV \/ JSON server list/).fill("name,host,user,port,password,tag\nEdge Node,203.0.113.60,ops,22,secret123,Staging");
+  await expect(addDialog).toContainText("Password/secret columns were stripped");
+  await expect(addDialog.getByRole("button", { name: "Import 1 servers" })).toBeEnabled();
+  const axeAddDialog = await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa"]).analyze();
+  expect(axeAddDialog.violations).toEqual([]);
   await addDialog.getByRole("button", { name: "Cancel" }).click();
 
   await page.getByRole("button", { name: "Open", exact: true }).click();
@@ -455,6 +505,14 @@ test("empty fleet shows clean onboarding without seeded server and passes axe", 
       const cmd = body.cmd;
       if (cmd === "list_fleet" || cmd === "list_terminals") return route.fulfill({ json: [] });
       if (cmd === "list_ssh_aliases") return route.fulfill({ json: ["prod-web-01", "staging-eu"] });
+      if (cmd === "discover_ssh_hosts") {
+        return route.fulfill({
+          json: [
+            { alias: "prod-web-01", hostName: "203.0.113.10", user: "ops", port: 2222, identityFile: "~/.ssh/id_ed25519", sourceFile: "config", hostKeyStatus: "pinned", alreadyRegistered: false },
+            { alias: "staging-eu", hostName: "203.0.113.20", user: "deploy", port: 22, identityFile: null, sourceFile: "conf.d/staging.conf", hostKeyStatus: "missing", alreadyRegistered: false },
+          ],
+        });
+      }
       if (cmd === "list_snippets") return route.fulfill({ json: [] });
       if (cmd === "list_server_tags") return route.fulfill({ json: {} });
       if (cmd === "get_alert_thresholds") return route.fulfill({ json: { cpuPercent: 90, memoryPercent: 90, diskPercent: 85 } });
@@ -473,6 +531,7 @@ test("empty fleet shows clean onboarding without seeded server and passes axe", 
 
   await page.goto(`http://127.0.0.1:47323/#token=${token}`);
   await expect(page.getByText("No servers registered yet")).toBeVisible();
+  await expect(page.getByText("Found 2 server(s) in your OpenSSH config")).toBeVisible();
   const firstBtn = page.getByRole("button", { name: "Add your first server" });
   await expect(firstBtn).toBeVisible();
 

@@ -277,11 +277,26 @@ dialog.modal {
   background: var(--surface); color: var(--ink); border: 1px solid var(--border-strong); border-radius: 12px;
   padding: 0; width: min(520px, calc(100vw - 24px)); box-shadow: var(--shadow);
 }
+dialog.modal.modal-wide { width: min(680px, calc(100vw - 24px)); }
 dialog.modal::backdrop { background: rgba(4, 7, 12, 0.65); backdrop-filter: blur(3px); }
 .modal-head { display: flex; align-items: center; justify-content: space-between; padding: 14px 18px; border-bottom: 1px solid var(--border); }
 .modal-body { padding: 16px 18px; display: flex; flex-direction: column; gap: 12px; }
 .modal-foot { display: flex; justify-content: flex-end; gap: 8px; padding: 12px 18px; border-top: 1px solid var(--border); background: var(--surface-subtle); }
 .field { display: flex; flex-direction: column; gap: 5px; font-size: 12.5px; font-weight: 600; color: var(--ink-secondary); }
+.textarea { min-height: 92px; resize: vertical; font-family: var(--mono); font-size: 12px; line-height: 1.45; }
+.form-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 12px; }
+.discovery-list { display: flex; flex-direction: column; gap: 8px; max-height: 260px; overflow-y: auto; }
+.discovery-row {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  padding: 9px 11px; border-radius: 8px; border: 1px solid var(--border); background: var(--surface-subtle);
+}
+.onboarding-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(175px, 1fr)); gap: 10px; }
+.method-tile {
+  display: flex; flex-direction: column; align-items: flex-start; gap: 4px; width: 100%;
+  padding: 12px 13px; border-radius: 9px; border: 1px solid var(--border); background: var(--surface-subtle); text-align: left;
+  transition: background 0.12s, border-color 0.12s;
+}
+.method-tile:hover { background: var(--surface-hover); border-color: var(--border-strong); }
 
 .empty-state { text-align: center; padding: 36px 20px; color: var(--muted); display: flex; flex-direction: column; align-items: center; gap: 8px; }
 .empty-state strong { color: var(--ink); font-size: 14.5px; }
@@ -311,4 +326,5 @@ dialog.modal::backdrop { background: rgba(4, 7, 12, 0.65); backdrop-filter: blur
   .sidebar { border-right: 0; border-bottom: 1px solid var(--border); }
   .workspace { height: auto; overflow: visible; }
   .workload-row > summary { grid-template-columns: 1fr auto; }
+  .form-grid { grid-template-columns: 1fr; }
 }

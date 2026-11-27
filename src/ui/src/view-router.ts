@@ -2,10 +2,12 @@ import { api, DEFAULT_THRESHOLDS, errMsg } from "./app-actions";
 import type { ThemePref, ViewId } from "./chrome";
 import { el } from "./dom";
 import { FALLBACK_EDITION_INFO } from "./pro-catalog";
+import type { AddServerTab } from "./server-import";
 import type {
   AlertThresholds,
   AuditExportResult,
   ChangePlan,
+  DiscoveredSshHost,
   EditionInfo,
   ExtensionDescriptor,
   HostDiagnostics,
@@ -22,6 +24,7 @@ import type {
   ServerAccess,
   ServerChecksDoc,
   ServerDetailPayload,
+  ServerImportDraft,
   ServerProfile,
   TunnelInfo,
   TunnelPreset,
@@ -29,8 +32,9 @@ import type {
   WorkloadItem,
 } from "./types";
 import { renderAccessView } from "./views/access-settings";
+import { openEditProfileDialog } from "./views/edit-server-modal";
 import { renderFilesView } from "./views/files";
-import { openProfileModal, renderFleetView } from "./views/fleet";
+import { renderFleetView } from "./views/fleet";
 import { renderNetworkView } from "./views/network";
 import { renderOverviewView } from "./views/overview";
 import { renderActivityView, renderReviewView } from "./views/review-activity";
@@ -43,6 +47,7 @@ export interface RouterContext {
   view: ViewId;
   serverId: string | null;
   fleet: LiveServerSnapshot[];
+  discoveredHosts: DiscoveredSshHost[];
   detail: ServerDetailPayload | null;
   plans: Map<string, ChangePlan>;
   helperStatus: ProductionHelperStatus | null;
@@ -86,7 +91,9 @@ export interface RouterActions {
   flash: (tone: "ok" | "err" | "warn", text: string) => void;
   setTheme: (theme: ThemePref) => void;
   openProUrl: () => Promise<void>;
-  openAddModal: () => void;
+  openAddModal: (tab?: AddServerTab) => void;
+  quickImportHost: (draft: ServerImportDraft) => Promise<void>;
+  importAllDiscovered: (hosts: DiscoveredSshHost[]) => Promise<void>;
   connect: (p: ServerProfile) => void;
   disconnect: (p: ServerProfile) => void;
   loadFleet: () => Promise<void>;
@@ -107,7 +114,7 @@ export interface RouterActions {
 
 export function createInitialContext(theme: ThemePref): RouterContext {
   return {
-    view: "fleet", serverId: null, fleet: [], detail: null, plans: new Map<string, ChangePlan>(),
+    view: "fleet", serverId: null, fleet: [], discoveredHosts: [], detail: null, plans: new Map<string, ChangePlan>(),
     helperStatus: null, helperLoading: false, helperBusy: false, helperSelected: [], helperResult: null,
     accessDraft: null, checks: null, tunnels: [], hostDiag: null, diagLoading: false,
     tunnelPresets: [], metricRange: "1h", metricHistory: null, metricHistoryLoading: false,
@@ -185,6 +192,7 @@ export function renderActiveView(ctx: RouterContext, act: RouterActions): HTMLEl
   if (ctx.view === "fleet") {
     return renderFleetView(
       ctx.fleet,
+      ctx.discoveredHosts,
       ctx.fleetSearch,
       ctx.fleetTagFilter,
       ctx.serverTags,
@@ -194,6 +202,8 @@ export function renderActiveView(ctx: RouterContext, act: RouterActions): HTMLEl
       {
         onSelect: (id) => act.navigate("overview", id),
         onAdd: act.openAddModal,
+        onQuickImport: act.quickImportHost,
+        onImportAllDiscovered: act.importAllDiscovered,
         onConnect: act.connect,
         onDisconnect: act.disconnect,
       },
@@ -385,8 +395,8 @@ export function renderActiveView(ctx: RouterContext, act: RouterActions): HTMLEl
       checks: ctx.checks,
     },
     {
-      onEditProfile: (prof) => openProfileModal(prof, [], async (name, alias) => {
-        await api.editServer(prof, name, alias);
+      onEditProfile: (prof) => openEditProfileDialog(prof, ctx.discoveredHosts.map((d) => d.alias), async (name, alias, direct) => {
+        await api.editServer(prof, name, alias, direct);
         act.flash("ok", `Updated profile for ${name}.`);
         await act.loadFleet();
         if (ctx.serverId) await act.loadDetail(ctx.serverId);

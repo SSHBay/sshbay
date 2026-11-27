@@ -7,9 +7,12 @@ import type {
   ChangeOperation,
   ChangePlan,
   CommandSnippet,
+  DirectSshConfig,
+  DiscoveredSshHost,
   EditionInfo,
   ExtensionDescriptor,
   HostDiagnostics,
+  ImportServersResult,
   LiveServerSnapshot,
   MetricHistoryResponse,
   MetricRange,
@@ -24,6 +27,7 @@ import type {
   ServerAccess,
   ServerChecksDoc,
   ServerDetailPayload,
+  ServerImportDraft,
   ServerProfile,
   TerminalSessionInfo,
   TunnelInfo,
@@ -52,9 +56,17 @@ export async function copyTextSafe(text: string): Promise<boolean> {
 export const api = {
   listFleet: () => call<LiveServerSnapshot[]>("list_fleet"),
   listSshAliases: () => call<string[]>("list_ssh_aliases"),
-  addServer: (displayName: string, alias: string) => call<ServerProfile>("add_server", { displayName, alias }),
-  editServer: (p: ServerProfile, displayName: string, alias: string) =>
-    call("edit_server", { serverId: p.id, generation: p.generation, displayName, alias }),
+  discoverSshHosts: () => call<DiscoveredSshHost[]>("discover_ssh_hosts"),
+  addServer: (displayName: string, alias: string, direct?: DirectSshConfig | null, tag?: string) =>
+    call<ServerProfile>("add_server", {
+      displayName,
+      alias,
+      ...(direct ? { direct } : {}),
+      ...(tag ? { tag } : {}),
+    }),
+  importServers: (items: ServerImportDraft[]) => call<ImportServersResult>("import_servers", { items }),
+  editServer: (p: ServerProfile, displayName: string, alias: string, direct?: DirectSshConfig | null) =>
+    call("edit_server", { serverId: p.id, generation: p.generation, displayName, alias, ...(direct ? { direct } : {}) }),
   deleteServer: (p: ServerProfile) => call("delete_server", { serverId: p.id, generation: p.generation }),
   setAccess: (p: ServerProfile, access: ServerAccess) =>
     call("set_access", { serverId: p.id, generation: p.generation, policyRevision: p.policyRevision, access }),

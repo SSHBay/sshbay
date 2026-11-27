@@ -11,6 +11,13 @@ export interface VerifiedTarget {
   endpoint: string;
 }
 
+export interface DirectSshConfig {
+  host: string;
+  user: string;
+  port: number;
+  identityFile?: string | null;
+}
+
 export interface ServerProfile {
   id: string;
   displayName: string;
@@ -19,6 +26,30 @@ export interface ServerProfile {
   policyRevision: number;
   access: ServerAccess;
   target: VerifiedTarget | null;
+  direct?: DirectSshConfig | null;
+}
+
+export interface DiscoveredSshHost {
+  alias: string;
+  hostName: string | null;
+  user: string | null;
+  port: number | null;
+  identityFile: string | null;
+  sourceFile: string;
+  hostKeyStatus: "pinned" | "missing" | "hashed";
+  alreadyRegistered: boolean;
+}
+
+export interface ServerImportDraft {
+  displayName: string;
+  alias: string;
+  direct?: DirectSshConfig | null;
+  tag?: string;
+}
+
+export interface ImportServersResult {
+  imported: ServerProfile[];
+  skipped: { alias: string; reason: string }[];
 }
 
 export interface ConnectionState {

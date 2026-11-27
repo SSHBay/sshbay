@@ -1,13 +1,15 @@
 //! Durable SQLite storage operations (servers, operations, metric rollups, checks, retention).
 
+pub use crate::ssh_discovery::DirectSshConfig;
 pub use crate::storage_schema::{
     MetricMinute, RetentionStatus, ServerAccess, ServerProfile, VerifiedTarget,
 };
 use crate::acl::check_regular_file;
 use crate::error::{AppError, AppResult};
+use crate::metrics_history::{build_retention, map_minute};
 use crate::storage_schema::{
     import_legacy_profiles_if_empty, init_schema, map_server_row,
-    validate_profile_input, MAX_SERVERS,
+    validate_direct_opt, validate_profile_input, MAX_SERVERS,
 };
 use chrono::Utc;
 use rusqlite::{params, Connection, OptionalExtension};
@@ -47,7 +49,8 @@ impl Store {
         let mut stmt = conn.prepare(
             "SELECT id, display_name, alias, generation, policy_revision,
                     access_view, access_guided, access_shell,
-                    target_host_key, target_machine_id, target_account, target_endpoint
+                    target_host_key, target_machine_id, target_account, target_endpoint,
+                    direct_host, direct_user, direct_port, direct_identity_file
              FROM servers ORDER BY created_at ASC, id ASC",
         )?;
         let rows = stmt.query_map([], map_server_row)?;
@@ -63,7 +66,8 @@ impl Store {
         conn.query_row(
             "SELECT id, display_name, alias, generation, policy_revision,
                     access_view, access_guided, access_shell,
-                    target_host_key, target_machine_id, target_account, target_endpoint
+                    target_host_key, target_machine_id, target_account, target_endpoint,
+                    direct_host, direct_user, direct_port, direct_identity_file
              FROM servers WHERE id = ?1",
             params![id],
             map_server_row,
@@ -73,7 +77,17 @@ impl Store {
     }
 
     pub fn add_server(&self, display_name: &str, alias: &str) -> AppResult<ServerProfile> {
+        self.add_server_with_direct(display_name, alias, None)
+    }
+
+    pub fn add_server_with_direct(
+        &self,
+        display_name: &str,
+        alias: &str,
+        direct: Option<DirectSshConfig>,
+    ) -> AppResult<ServerProfile> {
         let (name, alias) = validate_profile_input(display_name, alias)?;
+        let direct = validate_direct_opt(direct)?;
         let conn = self.conn()?;
         let count: i64 = conn.query_row("SELECT COUNT(*) FROM servers", [], |r| r.get(0))?;
         if count as usize >= MAX_SERVERS {
@@ -89,45 +103,55 @@ impl Store {
         let now = Utc::now().to_rfc3339();
         conn.execute(
             "INSERT INTO servers (id, display_name, alias, generation, policy_revision,
-              access_view, access_guided, access_shell, created_at, updated_at)
-             VALUES (?1, ?2, ?3, 1, 1, 1, 0, 0, ?4, ?4)",
-            params![&id, &name, &alias, &now],
+              access_view, access_guided, access_shell,
+              direct_host, direct_user, direct_port, direct_identity_file, created_at, updated_at)
+             VALUES (?1, ?2, ?3, 1, 1, 1, 0, 0, ?4, ?5, ?6, ?7, ?8, ?8)",
+            params![&id, &name, &alias, direct.as_ref().map(|d| d.host.as_str()), direct.as_ref().map(|d| d.user.as_str()), direct.as_ref().map(|d| i64::from(d.port)), direct.as_ref().and_then(|d| d.identity_file.as_deref()), &now],
         )?;
         conn.execute("INSERT OR REPLACE INTO app_meta (key, value) VALUES ('seeded_default', '1')", [])?;
         self.get_server(&id)
     }
 
     pub fn edit_server(&self, id: &str, generation: i64, display_name: &str, alias: &str) -> AppResult<(ServerProfile, bool)> {
+        let current = self.get_server(id)?;
+        self.edit_server_with_direct(id, generation, display_name, alias, current.direct)
+    }
+
+    pub fn edit_server_with_direct(
+        &self,
+        id: &str,
+        generation: i64,
+        display_name: &str,
+        alias: &str,
+        direct: Option<DirectSshConfig>,
+    ) -> AppResult<(ServerProfile, bool)> {
         let (name, alias) = validate_profile_input(display_name, alias)?;
+        let direct = validate_direct_opt(direct)?;
         let current = self.get_server(id)?;
         if current.generation != generation {
             return Err(AppError::conflict("staleGeneration", "The server profile has changed. Reload the server list."));
         }
         let conn = self.conn()?;
         let dup: Option<String> = conn
-            .query_row(
-                "SELECT id FROM servers WHERE lower(alias) = lower(?1) AND id != ?2",
-                params![&alias, id],
-                |r| r.get(0),
-            )
+            .query_row("SELECT id FROM servers WHERE lower(alias) = lower(?1) AND id != ?2", params![&alias, id], |r| r.get(0))
             .optional()?;
         if dup.is_some() {
             return Err(AppError::conflict("duplicateAlias", "This OpenSSH alias is already registered."));
         }
-        let alias_changed = current.alias != alias;
+        let target_changed = current.alias != alias || current.direct != direct;
         let now = Utc::now().to_rfc3339();
-        if alias_changed {
+        if target_changed {
             conn.execute(
                 "UPDATE servers SET display_name=?1, alias=?2, generation=generation+1, policy_revision=policy_revision+1,
                  access_guided=0, access_shell=0,
                  target_host_key=NULL, target_machine_id=NULL, target_account=NULL, target_endpoint=NULL,
-                 updated_at=?3 WHERE id=?4",
-                params![&name, &alias, &now, id],
+                 direct_host=?3, direct_user=?4, direct_port=?5, direct_identity_file=?6, updated_at=?7 WHERE id=?8",
+                params![&name, &alias, direct.as_ref().map(|d| d.host.as_str()), direct.as_ref().map(|d| d.user.as_str()), direct.as_ref().map(|d| i64::from(d.port)), direct.as_ref().and_then(|d| d.identity_file.as_deref()), &now, id],
             )?;
         } else {
             conn.execute("UPDATE servers SET display_name=?1, updated_at=?2 WHERE id=?3", params![&name, &now, id])?;
         }
-        Ok((self.get_server(id)?, alias_changed))
+        Ok((self.get_server(id)?, target_changed))
     }
 
     pub fn set_access(&self, id: &str, generation: i64, policy_revision: i64, access: ServerAccess) -> AppResult<ServerProfile> {
@@ -370,40 +394,6 @@ impl Store {
     pub fn schema_version(&self) -> AppResult<i32> {
         let conn = self.conn()?;
         crate::storage_schema::schema_version(&conn)
-    }
-}
-
-fn map_minute(r: &rusqlite::Row<'_>) -> rusqlite::Result<MetricMinute> {
-    Ok(MetricMinute {
-        boot_id: r.get(0)?,
-        at: r.get(1)?,
-        samples: r.get(2)?,
-        cpu: r.get(3)?,
-        cpu_samples: r.get(4)?,
-        memory: r.get(5)?,
-        memory_samples: r.get(6)?,
-        disk: r.get(7)?,
-        disk_samples: r.get(8)?,
-        uptime: r.get(9)?,
-        uptime_samples: r.get(10)?,
-    })
-}
-
-fn build_retention(metric_days: i64, buckets: i64, last: Option<String>) -> RetentionStatus {
-    RetentionStatus {
-        raw_metric_hours: 24,
-        minute_aggregate_days: metric_days.clamp(7, 3650),
-        operation_days: 90,
-        cleanup_interval_minutes: 5,
-        state: if last.is_some() { "ready".into() } else { "pending".into() },
-        last_cleanup_at: last,
-        raw_samples: 0,
-        minute_buckets: buckets,
-        dropped_samples: 0,
-        session_dropped_samples: 0,
-        wal_reclaimed: true,
-        permanent_replay_markers: true,
-        remote_cleanup: "onActionAdmission".into(),
     }
 }
 

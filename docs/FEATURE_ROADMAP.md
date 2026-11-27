@@ -66,7 +66,7 @@ Authoritative source for prioritized work items, editions, dependencies, and cur
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | UX-01 | Calm "SSHBay Pro" showcase view matching existing dark-first / light CSS tokens and WCAG 2.2 AA standards | P0 | Open Source | Delivers an informative, respectful product comparison with keyboard navigation and zero visual clutter | S | SH-01, SEC-01 | Implemented |
 | UX-02 | Settings "Edition & licensing" card replacing the static `MIT Open Source` status pill in `settings.ts` | P0 | Shared | Provides a clean, predictable place to inspect current edition, open the Pro overview, and (later) manage licenses | S | SH-01 | Implemented |
-| UX-03 | Fleet empty-state first-run walkthrough for importing `~/.ssh/config` hosts and pinning host keys | P1 | Open Source | Reduces friction for first-time GitHub downloaders setting up OpenSSH on Windows | S | OS-02 | Proposed (M3) |
+| UX-03 | Fleet empty-state first-run walkthrough for importing `~/.ssh/config` hosts (`Include` + `known_hosts` status), Direct OpenSSH quick connect/`ssh` parser, and local CSV/JSON import | P1 | Open Source | Reduces friction for first-time GitHub downloaders and multi-server setups on Windows | S | OS-02 | Implemented |
 | UX-04 | Subtle contextual Pro annotations on relevant screens (Fleet, Settings alerts, Charts, Activity) | P2 | Open Source | Educates users about Pro workflows only once those Pro features actually exist and are verified | S | PRO-01..04 | Deferred |
 
 ## 6. Architecture and Infrastructure
@@ -102,7 +102,7 @@ Authoritative source for prioritized work items, editions, dependencies, and cur
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | WEB-01 | Register official domain (`sshbay.com`) and replace placeholder URL in `src/desktop/src/edition.rs` (`https://sshbay.com/pro`) | P0 | Shared | Ensures all in-app links, docs, and installer metadata point to the official brand domain | S | COM-01 | Implemented |
 | WEB-02 | Launch official SSHBay website (`https://sshbay.com` / `/pro`: screenshots, comparison, pricing, docs, changelog, support) | P1 | Shared | Ensures the in-app "Learn more about SSHBay Pro" target resolves live before public promotion | L | WEB-01, COM-01 | Proposed (M3–M5) |
-| WEB-03 | README refresh with verified screenshots, architecture overview, security model summary, and Pro link | P1 | Open Source | Improves GitHub conversion and community trust upon public launch | S | OS-02, WEB-01 | Proposed (M3) |
+| WEB-03 | README refresh with badges, automated Playwright screenshots, `docs/QUICKSTART.md`, `CHANGELOG.md`, and Pro link | P1 | Open Source | Improves GitHub conversion and community trust upon public launch | S | OS-02, WEB-01 | Implemented |
 
 ## 10. Public Release Preparation
 

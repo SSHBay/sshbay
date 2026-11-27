@@ -49,4 +49,4 @@ Re-run cleanly on the release commit before packaging:
 - [ ] **Build NSIS installer:** `cd src/desktop; cargo tauri build --bundles nsis` succeeds cleanly.
 - [ ] **Code signing (`COM-03`):** `v0.1.0` ships unsigned NSIS installer with published SHA-256 checksums; Authenticode code signing and timestamping deferred to Milestone 4.
 - [ ] **Clean-VM install smoke test:** Install on clean Windows, verify onboarding, and verify upgrade/reinstall preserves `%LOCALAPPDATA%\SSHBay\`.
-- [ ] **Documentation & release artifacts ready:** `README.md` screenshots/steps updated, `CHANGELOG.md` + SHA-256 checksums prepared, GitHub org `github.com/sshbay` and website live.
+- [x] **Documentation & screenshots ready:** `README.md` screenshots/steps updated, `docs/QUICKSTART.md` and `CHANGELOG.md` created (`SHA-256` checksums & public website readiness remain before `v0.1.0` tagging).

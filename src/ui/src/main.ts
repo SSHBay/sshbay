@@ -144,7 +144,14 @@ class App {
 
   private async loadFleet(fromBackground = false): Promise<void> {
     try {
-      this.ctx.fleet = await api.listFleet();
+      const [fleet, discovered, tags] = await Promise.all([
+        api.listFleet(),
+        api.discoverSshHosts().catch(() => this.ctx.discoveredHosts),
+        api.listTags().catch(() => this.ctx.serverTags),
+      ]);
+      this.ctx.fleet = fleet;
+      this.ctx.discoveredHosts = discovered;
+      this.ctx.serverTags = tags;
       if (this.ctx.serverId && !this.ctx.fleet.some((s) => s.profile.id === this.ctx.serverId)) {
         this.ctx.serverId = null;
         this.ctx.detail = null;
@@ -418,7 +425,9 @@ class App {
         flash: (tone, text) => this.flash(tone, text),
         setTheme: (t) => this.setTheme(t),
         openProUrl: () => this.openProUrl(),
-        openAddModal: () => { void appOps.openAddServerModal(ops); },
+        openAddModal: (tab) => { void appOps.openAddServerModal(ops, tab); },
+        quickImportHost: (draft) => appOps.quickImportHostOp(ops, draft),
+        importAllDiscovered: (hosts) => appOps.importAllDiscoveredOp(ops, hosts),
         connect: (p) => { void appOps.connectServerOp(ops, p); },
         disconnect: (p) => { void appOps.disconnectServerOp(ops, p); },
         loadFleet: () => this.loadFleet(),

@@ -1,8 +1,17 @@
 import { api, errMsg } from "./app-actions";
 import type { ViewId } from "./chrome";
-import type { ChangePlan, LiveServerSnapshot, ServerProfile, WorkloadItem } from "./types";
+import { humanizeAlias, type AddServerTab } from "./server-import";
+import type {
+  ChangePlan,
+  DiscoveredSshHost,
+  ImportServersResult,
+  LiveServerSnapshot,
+  ServerImportDraft,
+  ServerProfile,
+  WorkloadItem,
+} from "./types";
 import type { RouterContext } from "./view-router";
-import { openProfileModal } from "./views/fleet";
+import { openAddServerDialog } from "./views/add-server-modal";
 
 export interface OpsHost {
   ctx: RouterContext;
@@ -20,15 +29,60 @@ export interface OpsHost {
   openRemoteDir: (id: string, path: string) => Promise<void>;
 }
 
-export async function openAddServerModal(host: OpsHost): Promise<void> {
-  let aliases: string[] = [];
-  try { aliases = await api.listSshAliases(); } catch { /* ignore */ }
-  openProfileModal(null, aliases, async (displayName, alias) => {
-    const saved = await api.addServer(displayName, alias);
-    host.flash("ok", `Added ${saved.displayName} (${saved.alias}).`);
+export async function openAddServerModal(host: OpsHost, initialTab: AddServerTab = "discover"): Promise<void> {
+  const [discovered, aliases] = await Promise.all([
+    api.discoverSshHosts().catch(() => host.ctx.discoveredHosts),
+    api.listSshAliases().catch(() => [] as string[]),
+  ]);
+  host.ctx.discoveredHosts = discovered;
+  openAddServerDialog(discovered, aliases, initialTab, {
+    onAddOne: async (draft) => {
+      const saved = await api.addServer(draft.displayName, draft.alias, draft.direct, draft.tag);
+      host.flash("ok", `Added ${saved.displayName} (${saved.direct ? `${saved.direct.user}@${saved.direct.host}:${saved.direct.port}` : saved.alias}).`);
+      await host.loadFleet();
+      host.navigate("overview", saved.id);
+    },
+    onImportBatch: (items) => importBatchOp(host, items),
+    onRefreshDiscovery: async () => {
+      const next = await api.discoverSshHosts();
+      host.ctx.discoveredHosts = next;
+      return next;
+    },
+  });
+}
+
+export async function quickImportHostOp(host: OpsHost, draft: ServerImportDraft): Promise<void> {
+  try {
+    const saved = await api.addServer(draft.displayName, draft.alias, draft.direct, draft.tag);
+    host.flash("ok", `Imported ${saved.displayName} (${saved.alias}).`);
     await host.loadFleet();
     host.navigate("overview", saved.id);
-  });
+  } catch (err) {
+    host.flash("err", errMsg(err));
+  }
+}
+
+export async function importAllDiscoveredOp(host: OpsHost, hosts: DiscoveredSshHost[]): Promise<void> {
+  const items = hosts
+    .filter((h) => !h.alreadyRegistered)
+    .map((h) => ({ displayName: humanizeAlias(h.alias), alias: h.alias }));
+  if (items.length === 0) return;
+  try {
+    await importBatchOp(host, items);
+  } catch (err) {
+    host.flash("err", errMsg(err));
+  }
+}
+
+async function importBatchOp(host: OpsHost, items: ServerImportDraft[]): Promise<ImportServersResult> {
+  const res = await api.importServers(items);
+  await host.loadFleet();
+  if (res.imported.length > 0 && host.ctx.fleet.length === res.imported.length) {
+    host.ctx.serverId = res.imported[0]!.id;
+  }
+  const skippedNote = res.skipped.length > 0 ? ` (${res.skipped.length} skipped)` : "";
+  host.flash(res.imported.length > 0 ? "ok" : "warn", `Imported ${res.imported.length} server(s)${skippedNote}.`);
+  return res;
 }
 
 export async function connectServerOp(host: OpsHost, p: ServerProfile): Promise<void> {

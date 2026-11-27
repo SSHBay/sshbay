@@ -1,15 +1,16 @@
 //! SQLite schema definitions, data models, input validation, and legacy profile migration.
 
 use crate::error::{AppError, AppResult};
+use crate::ssh_discovery::{validate_direct_config, DirectSshConfig};
 use chrono::Utc;
 use regex::Regex;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
 
 pub const MAX_SERVERS: usize = 128;
-pub const CURRENT_SCHEMA_VERSION: i32 = 1;
+pub const CURRENT_SCHEMA_VERSION: i32 = 2;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -48,6 +49,8 @@ pub struct ServerProfile {
     pub policy_revision: i64,
     pub access: ServerAccess,
     pub target: Option<VerifiedTarget>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub direct: Option<DirectSshConfig>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -112,6 +115,10 @@ pub fn init_schema(conn: &Connection) -> AppResult<()> {
             target_machine_id TEXT,
             target_account TEXT,
             target_endpoint TEXT,
+            direct_host TEXT,
+            direct_user TEXT,
+            direct_port INTEGER,
+            direct_identity_file TEXT,
             created_at TEXT NOT NULL,
             updated_at TEXT NOT NULL
         );
@@ -171,12 +178,32 @@ pub fn init_schema(conn: &Connection) -> AppResult<()> {
             value TEXT NOT NULL
         );",
     )?;
+    ensure_direct_columns(conn)?;
     if version < CURRENT_SCHEMA_VERSION {
         conn.pragma_update(None, "user_version", CURRENT_SCHEMA_VERSION)?;
         conn.execute(
             "INSERT OR REPLACE INTO app_meta (key, value) VALUES ('schema_migrated_at', ?1)",
             params![Utc::now().to_rfc3339()],
         )?;
+    }
+    Ok(())
+}
+
+fn ensure_direct_columns(conn: &Connection) -> AppResult<()> {
+    let mut stmt = conn.prepare("PRAGMA table_info(servers)")?;
+    let cols: HashSet<String> = stmt
+        .query_map([], |r| r.get::<_, String>(1))?
+        .filter_map(Result::ok)
+        .collect();
+    for (col, ddl) in [
+        ("direct_host", "ALTER TABLE servers ADD COLUMN direct_host TEXT"),
+        ("direct_user", "ALTER TABLE servers ADD COLUMN direct_user TEXT"),
+        ("direct_port", "ALTER TABLE servers ADD COLUMN direct_port INTEGER"),
+        ("direct_identity_file", "ALTER TABLE servers ADD COLUMN direct_identity_file TEXT"),
+    ] {
+        if !cols.contains(col) {
+            conn.execute_batch(ddl)?;
+        }
     }
     Ok(())
 }
@@ -269,6 +296,19 @@ pub fn map_server_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<ServerProfile> 
         }),
         _ => None,
     };
+    let direct = match (
+        r.get::<_, Option<String>>(12)?,
+        r.get::<_, Option<String>>(13)?,
+        r.get::<_, Option<i64>>(14)?,
+    ) {
+        (Some(host), Some(user), Some(port)) => u16::try_from(port).ok().filter(|p| *p > 0).map(|port| DirectSshConfig {
+            host,
+            user,
+            port,
+            identity_file: r.get::<_, Option<String>>(15).ok().flatten(),
+        }),
+        _ => None,
+    };
     Ok(ServerProfile {
         id: r.get(0)?,
         display_name: r.get(1)?,
@@ -281,7 +321,12 @@ pub fn map_server_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<ServerProfile> 
             interactive_shell: r.get::<_, i32>(7)? != 0,
         },
         target,
+        direct,
     })
+}
+
+pub fn validate_direct_opt(direct: Option<DirectSshConfig>) -> AppResult<Option<DirectSshConfig>> {
+    direct.map(|d| validate_direct_config(&d)).transpose()
 }
 
 pub fn validate_profile_input(display_name: &str, alias: &str) -> AppResult<(String, String)> {
@@ -390,5 +435,36 @@ mod tests {
         let ch: String = conn.query_row("SELECT kind FROM pro_alert_channels WHERE id = 'ch-1'", [], |r| r.get(0)).unwrap();
         let score: i64 = conn.query_row("SELECT score FROM pro_posture_audits WHERE id = 'aud-1'", [], |r| r.get(0)).unwrap();
         assert_eq!((ch.as_str(), score), ("webhook", 96));
+    }
+
+    #[test]
+    fn direct_ssh_profile_roundtrip_and_v1_upgrade_work() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("v1-upgrade.sqlite3");
+        {
+            let conn = Connection::open(&db).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE servers (
+                    id TEXT PRIMARY KEY, display_name TEXT NOT NULL, alias TEXT NOT NULL COLLATE NOCASE UNIQUE,
+                    generation INTEGER NOT NULL DEFAULT 1, policy_revision INTEGER NOT NULL DEFAULT 1,
+                    access_view INTEGER NOT NULL DEFAULT 1, access_guided INTEGER NOT NULL DEFAULT 0,
+                    access_shell INTEGER NOT NULL DEFAULT 0, target_host_key TEXT, target_machine_id TEXT,
+                    target_account TEXT, target_endpoint TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+                );
+                INSERT INTO servers (id, display_name, alias, created_at, updated_at)
+                VALUES ('s1', 'Legacy Alias', 'prod-web-01', '2026-11-26T00:00:00Z', '2026-11-26T00:00:00Z');
+                PRAGMA user_version = 1;",
+            ).unwrap();
+        }
+        let store = Store::open(&db).unwrap();
+        assert_eq!(store.schema_version().unwrap(), 2);
+        let direct = store.add_server_with_direct(
+            "Quick Node",
+            "quick-203-0-113-10",
+            Some(DirectSshConfig { host: "203.0.113.10".into(), user: "ops".into(), port: 2222, identity_file: Some("~/.ssh/id_ed25519".into()) }),
+        ).unwrap();
+        let loaded = store.get_server(&direct.id).unwrap();
+        assert_eq!(loaded.direct.as_ref().unwrap().port, 2222);
+        assert_eq!(store.list_servers().unwrap().len(), 2);
     }
 }

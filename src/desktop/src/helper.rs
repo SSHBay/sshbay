@@ -6,7 +6,7 @@ use crate::actions::{is_valid_unit, ActionManager, MAX_SERVICES};
 use crate::collectors::probe_host;
 use crate::error::{AppError, AppResult};
 use crate::observations::ObservationManager;
-use crate::ssh::{acquire_pinned_known_hosts, resolve_alias, run_ssh};
+use crate::ssh::{acquire_pinned_known_hosts, resolve_binding, run_ssh};
 use crate::storage::Store;
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
@@ -226,7 +226,7 @@ pub async fn try_install_helper(
     })?;
     let fallback_cmd = build_powershell_command(&project_root, &profile.alias, &services);
 
-    let fresh_binding = resolve_alias(&binding.alias).await?;
+    let fresh_binding = resolve_binding(&binding).await?;
     if fresh_binding.account != target.account || fresh_binding.endpoint() != target.endpoint {
         return Err(AppError::conflict("configurationDrift", "OpenSSH alias configuration changed."));
     }

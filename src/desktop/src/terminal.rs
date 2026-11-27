@@ -3,7 +3,7 @@
 
 use crate::error::{AppError, AppResult};
 use crate::observations::ObservationManager;
-use crate::ssh::{acquire_pinned_known_hosts, resolve_alias, ssh_executable, PinnedKnownHostsLease, REQUIRED_OPTIONS};
+use crate::ssh::{acquire_pinned_known_hosts, resolve_binding, ssh_executable, PinnedKnownHostsLease, REQUIRED_OPTIONS};
 use crate::storage::Store;
 use base64::Engine;
 use portable_pty::{native_pty_system, Child, CommandBuilder, MasterPty, PtySize};
@@ -88,7 +88,7 @@ impl TerminalManager {
             return Err(AppError::conflict("terminalQuota", "Maximum concurrent terminal sessions reached."));
         }
         let (binding, target, _) = self.observations.verified_binding(server_id)?;
-        let fresh = resolve_alias(&binding.alias).await?;
+        let fresh = resolve_binding(&binding).await?;
         if fresh.account != target.account || fresh.endpoint() != target.endpoint {
             return Err(AppError::conflict("configurationDrift", "OpenSSH alias configuration changed."));
         }
@@ -125,8 +125,11 @@ impl TerminalManager {
             cmd.arg(opt);
         }
         cmd.arg("-tt");
-        cmd.arg("--");
-        cmd.arg(&fresh.alias);
+        let mut target_args = Vec::new();
+        fresh.push_target_args(&mut target_args);
+        for arg in target_args {
+            cmd.arg(arg);
+        }
         cmd.env_remove("SSH_ASKPASS");
         cmd.env_remove("SSH_SK_PROVIDER");
         cmd.env("SSH_ASKPASS_REQUIRE", "never");

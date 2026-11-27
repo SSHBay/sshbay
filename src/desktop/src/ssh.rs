@@ -2,6 +2,9 @@
 
 use crate::acl::{ensure_private_dir, write_atomic};
 use crate::error::{AppError, AppResult};
+pub use crate::ssh_discovery::list_ssh_config_aliases;
+use crate::ssh_discovery::{expand_ssh_path, split_ssh_tokens, validate_direct_config, DirectSshConfig};
+use crate::storage::ServerProfile;
 use base64::Engine;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
@@ -50,6 +53,8 @@ pub struct SshAliasBinding {
     pub account: String,
     pub port: u16,
     pub known_hosts: Vec<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub direct: Option<DirectSshConfig>,
 }
 
 impl SshAliasBinding {
@@ -58,6 +63,18 @@ impl SshAliasBinding {
             format!("[{}]:{}", self.host, self.port)
         } else {
             format!("{}:{}", self.host, self.port)
+        }
+    }
+
+    pub fn push_target_args(&self, args: &mut Vec<String>) {
+        if let Some(ref d) = self.direct {
+            args.extend(["-F".into(), "none".into(), "-p".into(), d.port.to_string(), "-l".into(), d.user.clone()]);
+            if let Some(ref key) = d.identity_file {
+                args.extend(["-o".into(), "IdentitiesOnly=yes".into(), "-i".into(), expand_ssh_path(key).to_string_lossy().into_owned()]);
+            }
+            args.extend(["--".into(), d.host.clone()]);
+        } else {
+            args.extend(["--".into(), self.alias.clone()]);
         }
     }
 }
@@ -122,50 +139,38 @@ pub fn is_valid_host(host: &str) -> bool {
         .is_match(host)
 }
 
-/// Lists literal Host aliases from `~/.ssh/config` (read-only convenience for Add Server).
-pub fn list_ssh_config_aliases() -> Vec<String> {
-    let Some(home) = dirs::home_dir() else { return vec![] };
-    let Ok(content) = std::fs::read_to_string(home.join(".ssh").join("config")) else {
-        return vec![];
-    };
-    let mut out = Vec::new();
-    for line in content.lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() || trimmed.starts_with('#') {
-            continue;
-        }
-        let mut parts = trimmed.split_whitespace();
-        if let Some(key) = parts.next() {
-            if key.eq_ignore_ascii_case("host") {
-                for token in parts {
-                    if !token.contains('*')
-                        && !token.contains('?')
-                        && !token.starts_with('!')
-                        && is_valid_alias(token)
-                        && !out.iter().any(|x: &String| x.eq_ignore_ascii_case(token))
-                    {
-                        out.push(token.to_string());
-                    }
-                }
-            }
-        }
-    }
-    out.sort();
-    out
+pub async fn resolve_alias(alias: &str) -> AppResult<SshAliasBinding> {
+    resolve_target(alias, None).await
 }
 
-pub async fn resolve_alias(alias: &str) -> AppResult<SshAliasBinding> {
+pub async fn resolve_profile(profile: &ServerProfile) -> AppResult<SshAliasBinding> {
+    resolve_target(&profile.alias, profile.direct.as_ref()).await
+}
+
+pub async fn resolve_binding(binding: &SshAliasBinding) -> AppResult<SshAliasBinding> {
+    resolve_target(&binding.alias, binding.direct.as_ref()).await
+}
+
+async fn resolve_target(alias: &str, direct: Option<&DirectSshConfig>) -> AppResult<SshAliasBinding> {
     if !is_valid_alias(alias) {
         return Err(AppError::bad_request("invalidAlias", "Enter a single literal OpenSSH alias."));
     }
+    let validated_direct = direct.map(validate_direct_config).transpose()?;
     let ssh = ssh_executable()?;
     let mut args: Vec<String> = vec!["-G".into()];
     for opt in REQUIRED_OPTIONS {
         args.push("-o".into());
         args.push((*opt).into());
     }
-    args.push("--".into());
-    args.push(alias.into());
+    let probe_binding = SshAliasBinding {
+        alias: alias.into(),
+        host: String::new(),
+        account: String::new(),
+        port: 22,
+        known_hosts: vec![],
+        direct: validated_direct.clone(),
+    };
+    probe_binding.push_target_args(&mut args);
 
     let out = spawn_ssh(&ssh, &args, None, Duration::from_secs(10), 128 * 1024).await?;
     if out.exit_code != 0 {
@@ -190,7 +195,7 @@ pub async fn resolve_alias(alias: &str) -> AppResult<SshAliasBinding> {
             "user" => account = Some(val.to_string()),
             "port" => port = val.parse::<u16>().ok().filter(|p| *p > 0),
             "userknownhostsfile" | "globalknownhostsfile" => {
-                for tok in split_quoted_tokens(val) {
+                for tok in split_ssh_tokens(val) {
                     if tok.eq_ignore_ascii_case("none") || known_hosts.len() >= 16 {
                         continue;
                     }
@@ -226,6 +231,7 @@ pub async fn resolve_alias(alias: &str) -> AppResult<SshAliasBinding> {
         account,
         port,
         known_hosts,
+        direct: validated_direct,
     })
 }
 
@@ -347,8 +353,7 @@ pub async fn run_ssh(
     args.push("-v".into());
     args.push("-o".into());
     args.push("LogLevel=DEBUG1".into());
-    args.push("--".into());
-    args.push(binding.alias.clone());
+    binding.push_target_args(&mut args);
     args.push(remote_command.into());
 
     spawn_ssh(&ssh, &args, stdin_bytes, timeout, max_bytes).await
@@ -443,27 +448,6 @@ async fn read_bounded<R: AsyncRead + Unpin>(mut reader: R, limit: usize) -> AppR
         .map_err(|_| AppError::unavailable("nativeInvalidEncoding", "OpenSSH output contained invalid UTF-8."))
 }
 
-fn split_quoted_tokens(input: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut cur = String::new();
-    let mut in_quotes = false;
-    for ch in input.chars() {
-        match ch {
-            '"' => in_quotes = !in_quotes,
-            ' ' | '\t' if !in_quotes => {
-                if !cur.is_empty() {
-                    out.push(std::mem::take(&mut cur));
-                }
-            }
-            _ => cur.push(ch),
-        }
-    }
-    if !cur.is_empty() {
-        out.push(cur);
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -481,5 +465,12 @@ mod tests {
             Some("SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA")
         );
         assert!(verified_fingerprint_from_stderr("debug1: Server host key: ssh-ed25519 SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\n").is_none());
+        let direct_binding = SshAliasBinding {
+            alias: "quick-node".into(), host: "203.0.113.10".into(), account: "ops".into(), port: 2222, known_hosts: vec![],
+            direct: Some(DirectSshConfig { host: "203.0.113.10".into(), user: "ops".into(), port: 2222, identity_file: Some("/keys/id_ed25519".into()) }),
+        };
+        let mut args = Vec::new();
+        direct_binding.push_target_args(&mut args);
+        assert_eq!(args, ["-F", "none", "-p", "2222", "-l", "ops", "-o", "IdentitiesOnly=yes", "-i", "/keys/id_ed25519", "--", "203.0.113.10"]);
     }
 }

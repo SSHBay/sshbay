@@ -3,7 +3,7 @@
 
 use crate::error::{AppError, AppResult};
 use crate::observations::ObservationManager;
-use crate::ssh::{acquire_pinned_known_hosts, is_valid_host, resolve_alias, ssh_executable, REQUIRED_OPTIONS};
+use crate::ssh::{acquire_pinned_known_hosts, is_valid_host, resolve_binding, ssh_executable, REQUIRED_OPTIONS};
 use crate::storage::Store;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -103,7 +103,7 @@ impl TunnelManager {
         }
 
         let (binding, target, _) = self.observations.verified_binding(server_id)?;
-        let fresh = resolve_alias(&binding.alias).await?;
+        let fresh = resolve_binding(&binding).await?;
         if fresh.account != target.account || fresh.endpoint() != target.endpoint {
             return Err(AppError::conflict("configurationDrift", "OpenSSH alias configuration changed."));
         }
@@ -125,7 +125,9 @@ impl TunnelManager {
         cmd.arg("-o").arg("ServerAliveCountMax=2");
         cmd.arg("-N");
         cmd.arg("-L").arg(format!("127.0.0.1:{local_port}:{remote_host}:{remote_port}"));
-        cmd.arg("--").arg(&fresh.alias);
+        let mut target_args = Vec::new();
+        fresh.push_target_args(&mut target_args);
+        cmd.args(target_args);
         cmd.stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::piped())

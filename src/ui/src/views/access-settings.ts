@@ -89,7 +89,10 @@ export function renderAccessView(data: AccessViewData, cb: AccessCallbacks): HTM
     el(
       "dl",
       { className: "kv-list" },
-      kv("OpenSSH alias", profile.alias),
+      kv(profile.direct ? "Profile handle" : "OpenSSH alias", profile.alias),
+      profile.direct
+        ? kv("Direct OpenSSH", `${profile.direct.user}@${profile.direct.host}:${profile.direct.port}${profile.direct.identityFile ? ` · ${profile.direct.identityFile}` : ""}`)
+        : null,
       kv("Target", [connection.account ?? profile.target?.account, connection.endpoint ?? profile.target?.endpoint].filter(Boolean).join("@") || "Not yet verified"),
       kv("Host key", connection.hostKey ?? profile.target?.hostKey ?? "Pending first verified connection"),
       kv("Generation / policy", `gen ${profile.generation} · rev ${profile.policyRevision}`),

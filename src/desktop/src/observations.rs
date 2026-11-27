@@ -7,7 +7,7 @@ use crate::collectors::{
 };
 use crate::error::{AppError, AppResult};
 use crate::extensions::MetricAlertEvent;
-use crate::ssh::{acquire_pinned_known_hosts, resolve_alias, SshAliasBinding};
+use crate::ssh::{acquire_pinned_known_hosts, resolve_profile, SshAliasBinding};
 use crate::storage::{ServerProfile, Store, VerifiedTarget};
 use chrono::{Timelike, Utc};
 use serde::{Deserialize, Serialize};
@@ -171,7 +171,7 @@ impl ObservationManager {
         }
         self.emit_change(server_id);
 
-        let binding = match resolve_alias(&profile.alias).await {
+        let binding = match resolve_profile(&profile).await {
             Ok(b) => b,
             Err(err) => {
                 self.record_failure_if_current(server_id, &attempt_id, &err);

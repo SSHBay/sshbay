@@ -2,7 +2,7 @@
 
 use crate::error::{AppError, AppResult};
 use crate::helper;
-use crate::ssh::list_ssh_config_aliases;
+use crate::ssh_discovery::{discover_ssh_config_hosts, list_ssh_config_aliases, DirectSshConfig};
 use crate::state::AppState;
 use crate::storage::ServerAccess;
 use crate::web_server::DispatchFn;
@@ -24,6 +24,15 @@ pub async fn dispatch_command(state: Arc<AppState>, cmd: &str, args: Value) -> A
     }
     match cmd {
         "list_ssh_aliases" => Ok(json!(list_ssh_config_aliases())),
+        "discover_ssh_hosts" => {
+            let registered: HashSet<String> = state
+                .store
+                .list_servers()?
+                .into_iter()
+                .map(|p| p.alias.to_ascii_lowercase())
+                .collect();
+            Ok(json!(discover_ssh_config_hosts(&registered)))
+        }
         "list_fleet" => {
             let profiles = state.store.list_servers()?;
             let entries: Vec<_> = profiles
@@ -85,11 +94,52 @@ pub async fn dispatch_command(state: Arc<AppState>, cmd: &str, args: Value) -> A
             struct Input {
                 display_name: String,
                 alias: String,
+                direct: Option<DirectSshConfig>,
+                tag: Option<String>,
             }
             let input: Input = parse_args(args)?;
-            let profile = state.store.add_server(&input.display_name, &input.alias)?;
+            let profile = state.store.add_server_with_direct(&input.display_name, &input.alias, input.direct)?;
+            if let Some(tag) = input.tag.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
+                let _ = state.prefs.set_tag(&profile.id, tag);
+            }
             state.emit("fleet-changed", json!({ "serverId": profile.id }));
             Ok(serde_json::to_value(profile).unwrap_or(Value::Null))
+        }
+        "import_servers" => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct ImportItem {
+                display_name: String,
+                alias: String,
+                direct: Option<DirectSshConfig>,
+                tag: Option<String>,
+            }
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct Input {
+                items: Vec<ImportItem>,
+            }
+            let input: Input = parse_args(args)?;
+            if input.items.is_empty() || input.items.len() > 128 {
+                return Err(AppError::bad_request("invalidImportBatch", "Provide between 1 and 128 servers to import."));
+            }
+            let mut imported = Vec::new();
+            let mut skipped = Vec::new();
+            for item in input.items {
+                match state.store.add_server_with_direct(&item.display_name, &item.alias, item.direct) {
+                    Ok(prof) => {
+                        if let Some(tag) = item.tag.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
+                            let _ = state.prefs.set_tag(&prof.id, tag);
+                        }
+                        imported.push(prof);
+                    }
+                    Err(e) => skipped.push(json!({ "alias": item.alias, "reason": e.message })),
+                }
+            }
+            if !imported.is_empty() {
+                state.emit("fleet-changed", json!({ "imported": imported.len() }));
+            }
+            Ok(json!({ "imported": imported, "skipped": skipped }))
         }
         "edit_server" => {
             #[derive(Deserialize)]
@@ -99,13 +149,15 @@ pub async fn dispatch_command(state: Arc<AppState>, cmd: &str, args: Value) -> A
                 generation: i64,
                 display_name: String,
                 alias: String,
+                direct: Option<DirectSshConfig>,
             }
             let input: Input = parse_args(args)?;
-            let (profile, alias_changed) = state.store.edit_server(
+            let (profile, alias_changed) = state.store.edit_server_with_direct(
                 &input.server_id,
                 input.generation,
                 &input.display_name,
                 &input.alias,
+                input.direct,
             )?;
             if alias_changed {
                 state.observations.disconnect(&input.server_id);

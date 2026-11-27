@@ -17,6 +17,7 @@ pub mod observations;
 pub mod power;
 pub mod snippets;
 pub mod ssh;
+pub mod ssh_discovery;
 pub mod state;
 pub mod storage;
 pub mod storage_schema;
