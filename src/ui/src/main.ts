@@ -7,6 +7,16 @@ import * as appOpsExtra from "./app-ops-extra";
 import { checkUpdateOp } from "./app-tools";
 import { renderSidebar, renderTopbar, type ThemePref, type ViewId } from "./chrome";
 import { initCommanderIfNeeded, loadTab } from "./commander-ops";
+import { startDetachedApp } from "./detached-app";
+import {
+  detachPaneOp,
+  dockDetachedPaneOp,
+  findDetachedPane,
+  focusDetachedPaneOp,
+  isDetachedWindowUrl,
+  loadDetachedPanesOp,
+  renderDetachedPlaceholder,
+} from "./detached-pane";
 import { el, isProductionTag, setTimezonePref } from "./dom";
 import { createNotice, renderNoticeBanner, runErrorGuidanceAction, type NoticeState } from "./error-guidance";
 import { loadStoredLocale, setLocale } from "./i18n";
@@ -58,6 +68,7 @@ class App {
       },
       onEnableShell: () => appOps.enableInteractiveShellOp(this.opsHost()),
       onOpenAccess: () => this.navigate("access"),
+      onDetach: () => { if (this.ctx.serverId) void detachPaneOp(this.detachHost(), "terminal", this.ctx.serverId); },
     });
   }
 
@@ -104,17 +115,28 @@ class App {
       }
     });
 
-    await Promise.all([this.loadFleet(), this.loadSettings(), this.loadWorkspacePrefs(), this.hydrateTerminals(), loadProExtras(this.ctx, () => this.renderBody())]);
+    await Promise.all([this.loadFleet(), this.loadSettings(), this.loadWorkspacePrefs(), this.hydrateTerminals(), loadDetachedPanesOp(this.ctx), loadProExtras(this.ctx, () => this.renderBody())]);
     this.render();
     if (this.ctx.updateSettings?.autoCheckUpdates) {
       void checkUpdateOp({ ctx: this.ctx, flash: (t, m, e) => this.flash(t, m, e), render: () => this.render(), renderBody: () => this.renderBody(), loadFleet: () => this.loadFleet(), loadSettings: () => this.loadSettings() }, true);
     }
   }
 
+  private detachHost() {
+    return { ctx: this.ctx, flash: (t: "ok" | "err" | "warn", m: string, e?: unknown) => this.flash(t, m, e), renderBody: () => this.renderBody(), hydrateTerminals: () => this.hydrateTerminals() };
+  }
+
   private async hydrateTerminals(): Promise<void> {
     try {
       const existing = await api.listTerminals();
-      for (const info of existing) this.terminalCtrl.attach(info);
+      for (const info of existing) {
+        const had = this.terminalCtrl.hasSession(info.sessionId);
+        this.terminalCtrl.attach(info);
+        if (!had) {
+          const rep = await api.getTerminalReplay(info.sessionId).catch(() => null);
+          if (rep?.data) this.terminalCtrl.writeBase64(info.sessionId, rep.data);
+        }
+      }
     } catch { /* ignore */ }
   }
 
@@ -136,6 +158,7 @@ class App {
       loadDetail: (id, fromBg) => this.loadDetail(id, fromBg),
       loadTunnels: () => this.loadTunnels(),
       loadSettings: () => this.loadSettings(),
+      hydrateTerminals: () => this.hydrateTerminals(),
     };
   }
 
@@ -238,36 +261,8 @@ class App {
     });
   }
 
-  private async loadAccessExtras(id: string, refreshHelper = false): Promise<void> {
-    const snap = this.currentSnapshot();
-    if (!snap || snap.profile.id !== id) return;
-    try {
-      const checks = await api.getChecks(id);
-      if (this.ctx.serverId !== id) return;
-      this.ctx.checks = checks;
-    } catch {
-      if (this.ctx.serverId !== id) return;
-      this.ctx.checks = null;
-    }
-    if (snap.connection.state === "connected") {
-      this.ctx.helperLoading = true;
-      this.renderBody();
-      try {
-        const next = await api.getHelper(id, refreshHelper);
-        if (this.ctx.serverId !== id) return;
-        this.ctx.helperStatus = next;
-        this.ctx.helperSelected = [...next.allowedServices];
-      } catch {
-        if (this.ctx.serverId !== id) return;
-        this.ctx.helperStatus = null;
-      } finally {
-        if (this.ctx.serverId === id) this.ctx.helperLoading = false;
-      }
-    } else {
-      this.ctx.helperStatus = null;
-      this.ctx.helperSelected = [];
-    }
-    if (this.ctx.serverId === id) this.renderBody();
+  private loadAccessExtras(id: string, refreshHelper = false): Promise<void> {
+    return appOps.loadAccessExtrasOp(this.opsHost(), id, refreshHelper);
   }
 
   private async loadSettings(): Promise<void> {
@@ -438,9 +433,18 @@ class App {
 
   private renderBody(fromBackground = false): void {
     const isTerminal = this.ctx.view === "terminal";
-    this.terminalCtrl.element().hidden = !isTerminal;
-    this.contentSlot.hidden = isTerminal;
-    if (isTerminal) return;
+    const detachedTerm = isTerminal ? findDetachedPane(this.ctx.detachedPanes, "terminal", this.ctx.serverId) : undefined;
+    this.terminalCtrl.element().hidden = !isTerminal || Boolean(detachedTerm);
+    this.contentSlot.hidden = isTerminal && !detachedTerm;
+    if (isTerminal) {
+      if (detachedTerm) {
+        const dh = this.detachHost();
+        this.contentSlot.replaceChildren(
+          renderDetachedPlaceholder(detachedTerm, () => { void focusDetachedPaneOp(dh, detachedTerm.label); }, () => { void dockDetachedPaneOp(dh, detachedTerm.label); }),
+        );
+      }
+      return;
+    }
     if (fromBackground) {
       if (this.ctx.view === "settings" || this.ctx.view === "pro" || this.ctx.view === "files" || this.ctx.view === "network") return;
       if (this.ctx.view === "workloads" && this.ctx.workloadsState.subtab === "containers") return;
@@ -481,6 +485,9 @@ class App {
         approvePlan: (plan) => appOps.approvePlanOp(ops, plan),
         installHelper: (p) => appOps.installHelperOp(ops, p),
         attachTerminal: (info) => this.terminalCtrl.attach(info),
+        detachPane: (pane, sid, extra) => detachPaneOp(this.detachHost(), pane, sid, extra),
+        focusDetachedPane: (lbl) => focusDetachedPaneOp(this.detachHost(), lbl),
+        dockDetachedPane: (lbl) => dockDetachedPaneOp(this.detachHost(), lbl),
         onServerDeleted: () => { this.ctx.serverId = null; this.ctx.detail = null; this.ctx.view = "fleet"; },
       }),
     );
@@ -488,4 +495,4 @@ class App {
 }
 
 const mount = document.getElementById("app");
-if (mount) void new App(mount).start();
+if (mount) void (isDetachedWindowUrl() ? startDetachedApp(mount) : new App(mount).start());

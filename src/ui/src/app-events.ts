@@ -1,6 +1,7 @@
 import { api, buildPaletteItems, errMsg } from "./app-actions";
 import { handleTransferProgress } from "./commander-ops";
 import type { TransferInfo } from "./commander-types";
+import type { DetachedPaneInfo } from "./detached-pane";
 import { openCommandPalette } from "./palette";
 import type { ProStatus, WebAccessStatus } from "./types";
 import { loadProExtras, type RouterContext } from "./view-router";
@@ -20,6 +21,7 @@ export interface EventBridge {
   loadDetail: (id: string, fromBackground?: boolean) => Promise<void>;
   loadTunnels: () => Promise<void>;
   loadSettings: () => Promise<void>;
+  hydrateTerminals?: () => Promise<void>;
 }
 
 export function handleBackendEvent(bridge: EventBridge, event: string, payload: unknown): void {
@@ -52,6 +54,14 @@ export function handleBackendEvent(bridge: EventBridge, event: string, payload: 
   if (event === "transfer-progress" && payload && typeof payload === "object") {
     handleTransferProgress(bridge.ctx.commanderState, payload as TransferInfo);
     if (bridge.ctx.view === "files") bridge.renderBody();
+    return;
+  }
+  if (event === "detached-panes-changed" && Array.isArray(payload)) {
+    const prevTerm = bridge.ctx.detachedPanes.some((p) => p.pane === "terminal");
+    bridge.ctx.detachedPanes = payload as DetachedPaneInfo[];
+    const nowTerm = bridge.ctx.detachedPanes.some((p) => p.pane === "terminal");
+    if (prevTerm && !nowTerm && bridge.hydrateTerminals) void bridge.hydrateTerminals();
+    bridge.renderBody();
     return;
   }
   if (event === "pro-status-changed" && payload) {

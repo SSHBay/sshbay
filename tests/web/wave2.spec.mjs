@@ -298,3 +298,58 @@ test("Stage 2B (OS-08): SSHBay Commander dual-pane, tabs, hotlist, F3 Text/Hex v
   const axeCmd = await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa"]).analyze();
   expect(axeCmd.violations).toEqual([]);
 });
+
+test("Stage 2C (OS-12): detachable tool panes placeholder, detached sub-window Production topbar & loopback Web Access safety", async ({ page }) => {
+  const snap = baseSnapshot();
+  let detachedList = [
+    { label: `pane-files-${serverId.slice(0, 12)}`, pane: "files", serverId, title: "SSHBay · Wave2 Host · SSHBay Commander" },
+  ];
+  const calls = [];
+
+  await mountStaticAndApi(page, (cmd, args) => {
+    calls.push({ cmd, args });
+    if (cmd === "list_fleet") return [snap];
+    if (cmd === "discover_ssh_hosts") return [];
+    if (cmd === "list_server_tags") return { [serverId]: "Production" };
+    if (cmd === "get_alert_thresholds") return { cpuPercent: 90, memoryPercent: 90, diskPercent: 85 };
+    if (cmd === "list_snippets" || cmd === "list_tunnels" || cmd === "list_tunnel_presets" || cmd === "get_extensions") return [];
+    if (cmd === "list_terminals") return [{ sessionId: "term-1", serverId, displayName: "Wave2 Host", alias: "wave2-eu", account: "ops", endpoint: "203.0.113.44:22" }];
+    if (cmd === "get_terminal_replay") return { sessionId: args.sessionId, data: Buffer.from("replay-line-ok\r\n").toString("base64") };
+    if (cmd === "list_detached_panes") return detachedList;
+    if (cmd === "dock_tool_pane") { detachedList = detachedList.filter((p) => p.label !== args.label); return { docked: true }; }
+    if (cmd === "focus_detached_pane") return { focused: true };
+    if (cmd === "get_web_access") return { enabled: false, running: false, configuredPort: 47325, activePort: null, bindAddress: "127.0.0.1", url: null, token: null, connectedClients: 0, lastError: null };
+    if (cmd === "get_retention") return { rawSampleHours: 24, minuteAggregateDays: 7, operationDays: 90, databaseBytes: 4096 };
+    if (cmd === "get_edition_info") return { editionId: "open-source", editionName: "SSHBay Open Source", licenseName: "Apache-2.0", appVersion: "0.1.0", proWebsiteUrl: "https://sshbay.com/pro" };
+    if (cmd === "get_ui_prefs") return { timezone: "local", locale: "en" };
+    if (cmd === "get_update_settings") return { autoCheckUpdates: false, currentVersion: "0.1.0", lastCheckedAt: null, endpoint: "https://github.com/SSHBay/sshbay/releases/latest/download/latest.json" };
+    if (cmd === "get_server_detail") return { snapshot: snap, capabilities: null, operations: [] };
+    if (cmd === "get_host_diagnostics") return { observedAt: new Date().toISOString(), firewall: "Status: active", ports: [], topProcesses: [], sessions: [], containerStats: [] };
+    if (cmd === "commander_list_local") return { path: "C:\\Users\\ops", parent: "C:\\Users", roots: [], truncated: false, entries: [] };
+    if (cmd === "commander_list_remote") return { path: "/etc", parent: "/", homeDir: "/home/ops", truncated: false, entries: [] };
+    return {};
+  });
+
+  // 1. In loopback browser mode, Pop out button stays hidden with zero errors; detached placeholder shows Focus / Dock back
+  await page.goto(`http://127.0.0.1:47325/#token=${token}`);
+  await page.getByRole("button", { name: "Open", exact: true }).click();
+  await page.getByRole("navigation").getByRole("button", { name: "Network & tunnels", exact: true }).click();
+  await expect(page.getByRole("button", { name: /Pop out/ })).toHaveCount(0);
+
+  await page.getByRole("button", { name: "Files", exact: true }).click();
+  await expect(page.getByText(/is open in a detached window/)).toBeVisible();
+  await page.getByRole("button", { name: "Focus window" }).click();
+  expect(calls.some((c) => c.cmd === "focus_detached_pane")).toBe(true);
+  await page.getByRole("button", { name: "Dock back" }).click();
+  expect(calls.some((c) => c.cmd === "dock_tool_pane")).toBe(true);
+  await expect(page.getByRole("heading", { name: "SSHBay Commander" })).toBeVisible();
+
+  // 2. Open detached sub-window mode (?detached=1&pane=terminal) -> compact topbar, Production badge, replay call, Dock back, 0 axe violations
+  await page.goto(`http://127.0.0.1:47325/?detached=1&pane=terminal&label=pane-terminal-2000&serverId=${serverId}#token=${token}`);
+  await expect(page.locator("header.detached-topbar.env-prod")).toBeVisible();
+  await expect(page.locator("header.detached-topbar .pill-warn", { hasText: "Production" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Dock back" })).toBeVisible();
+  expect(calls.some((c) => c.cmd === "get_terminal_replay" && c.args.sessionId === "term-1")).toBe(true);
+  const axeDetached = await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa"]).analyze();
+  expect(axeDetached.violations).toEqual([]);
+});

@@ -28,6 +28,9 @@ pub async fn dispatch_command(state: Arc<AppState>, cmd: &str, args: Value) -> A
     if let Some(res) = crate::commands_commander::dispatch_commander(state.clone(), cmd, args.clone()).await {
         return res;
     }
+    if let Some(res) = crate::commands_wave2::dispatch_wave2(state.clone(), cmd, args.clone()).await {
+        return res;
+    }
     match cmd {
         "list_ssh_aliases" => Ok(json!(list_ssh_config_aliases())),
         "discover_ssh_hosts" => {

@@ -9,6 +9,7 @@ use crate::storage::Store;
 use crate::terminal::TerminalManager;
 use crate::tunnels::TunnelManager;
 use crate::web_server::{AssetFn, WebAccessManager};
+use crate::windows::WindowManager;
 use serde_json::Value;
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
@@ -26,6 +27,7 @@ pub struct AppState {
     pub tunnels: Arc<TunnelManager>,
     pub transfers: Arc<TransferManager>,
     pub web_access: Arc<WebAccessManager>,
+    pub windows: Arc<WindowManager>,
     pub app_handle: OnceLock<tauri::AppHandle>,
 }
 
@@ -90,6 +92,7 @@ impl AppState {
             asset_loader,
             events_tx.clone(),
         ));
+        let windows = Arc::new(WindowManager::new(events_tx.clone()));
         Ok(Arc::new(Self {
             data_dir,
             store,
@@ -102,6 +105,7 @@ impl AppState {
             tunnels,
             transfers,
             web_access,
+            windows,
             app_handle: OnceLock::new(),
         }))
     }

@@ -145,4 +145,7 @@ export const EN_STRINGS: Record<string, string> = {
   "err.act.tunnelGuide": "Tunnel guide",
   "updates.setupHelper": "Setup helper",
   "updates.helperRequired": "Remote action helper is not set up on this server yet. Install it once in Access & checks before refreshing APT lists or applying package updates.",
+  "pane.popOut": "Pop out",
+  "pane.focusWindow": "Focus window",
+  "pane.dockBack": "Dock back",
 };

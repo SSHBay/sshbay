@@ -2,6 +2,7 @@ import { DEFAULT_THRESHOLDS } from "./app-actions";
 import * as appOpsExtra from "./app-ops-extra";
 import type { ThemePref, ViewId } from "./chrome";
 import { createInitialCommanderState, type CommanderState } from "./commander-types";
+import type { DetachedPaneInfo, DetachedPaneKind } from "./detached-pane";
 import { FALLBACK_EDITION_INFO } from "./pro-catalog";
 import type { AddServerTab } from "./server-import";
 import type {
@@ -96,6 +97,7 @@ export interface RouterContext {
   proStatus: ProStatus | null;
   proWebhooks: ProWebhook[];
   proLastExport: AuditExportResult | null;
+  detachedPanes: DetachedPaneInfo[];
 }
 
 export interface RouterActions {
@@ -124,6 +126,9 @@ export interface RouterActions {
   approvePlan: (plan: ChangePlan) => Promise<void>;
   installHelper: (p: ServerProfile) => Promise<void>;
   attachTerminal: (info: TerminalSessionInfo) => void;
+  detachPane: (pane: DetachedPaneKind, serverId: string, extra?: { targetKind?: string; targetId?: string; runtime?: string }) => Promise<void>;
+  focusDetachedPane: (label: string) => Promise<void>;
+  dockDetachedPane: (label: string) => Promise<void>;
   onServerDeleted: () => void;
 }
 
@@ -190,6 +195,7 @@ export function createInitialContext(theme: ThemePref, timezone: TimezonePref = 
     proStatus: null,
     proWebhooks: [],
     proLastExport: null,
+    detachedPanes: [],
   };
 }
 

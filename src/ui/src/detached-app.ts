@@ -1,0 +1,274 @@
+import { api, errMsg } from "./app-actions";
+import { handleTransferProgress, initCommanderIfNeeded, type CommanderHost } from "./commander-ops";
+import { createInitialCommanderState, type TransferInfo } from "./commander-types";
+import { parseDetachedParams, type DetachedWindowParams } from "./detached-pane";
+import { brandMark, el, isProductionTag, setTimezonePref, statusPill } from "./dom";
+import { createNotice, renderNoticeBanner, type NoticeState } from "./error-guidance";
+import { loadStoredLocale, setLocale, t } from "./i18n";
+import { initTransport, subscribeEvents } from "./ipc";
+import type { HostDiagnostics, ServerDetailPayload, TunnelInfo, TunnelPreset } from "./types";
+import { renderFilesView } from "./views/files";
+import { renderNetworkView } from "./views/network";
+import { createInitialProcessState } from "./views/processes-panel";
+import { TerminalController } from "./views/terminal";
+
+export async function startDetachedApp(root: HTMLElement): Promise<void> {
+  const params = parseDetachedParams();
+  if (!params) {
+    root.replaceChildren(el("div", { className: "empty-state" }, el("strong", null, "Invalid detached window parameters")));
+    return;
+  }
+
+  const themePref = localStorage.getItem("sshbay_theme") || "dark";
+  const resolved = themePref === "system"
+    ? window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark"
+    : themePref;
+  document.documentElement.setAttribute("data-theme", resolved);
+  setTimezonePref(localStorage.getItem("sshbay_tz") === "utc" ? "utc" : "local");
+  loadStoredLocale();
+
+  const { authenticated } = initTransport();
+  if (!authenticated) {
+    root.replaceChildren(el("div", { className: "empty-state" }, el("strong", null, "Authentication required")));
+    return;
+  }
+
+  let detail: ServerDetailPayload | null = null;
+  let serverTags: Record<string, string> = {};
+  let tunnels: TunnelInfo[] = [];
+  let presets: TunnelPreset[] = [];
+  let hostDiag: HostDiagnostics | null = null;
+  let diagLoading = false;
+  let notice: NoticeState | null = null;
+  const commanderState = createInitialCommanderState();
+  const procState = createInitialProcessState();
+
+  const topbar = el("header", { className: "detached-topbar" });
+  const noticeSlot = el("div", null);
+  const bodySlot = el("div", null);
+
+  const flash = (tone: "ok" | "err" | "warn", text: string, err?: unknown) => {
+    notice = createNotice(tone, text, err);
+    renderNotice();
+  };
+
+  const renderNotice = () => {
+    noticeSlot.replaceChildren();
+    if (!notice) return;
+    noticeSlot.appendChild(
+      renderNoticeBanner(notice, {
+        onDismiss: () => { notice = null; renderNotice(); },
+        onAction: () => { void api.dockToolPane(params.label).catch(() => {}); },
+      }),
+    );
+  };
+
+  const termCtrl = new TerminalController({
+    onOpen: async (cols, rows) => {
+      const p = detail?.snapshot.profile;
+      if (!p) return null;
+      try { return await api.openTerminal(p, cols, rows); }
+      catch (err) { flash("err", errMsg(err), err); return null; }
+    },
+    onWrite: (sid, data) => { void api.writeTerminal(sid, data).catch(() => {}); },
+    onResize: (sid, c, r) => { void api.resizeTerminal(sid, c, r).catch(() => {}); },
+    onClose: (sid) => { void api.closeTerminal(sid).finally(() => termCtrl.remove(sid)); },
+    onSaveSnippet: async (title, cat, cmd) => { await api.saveSnippet(title, cat, cmd); termCtrl.updateSnippets(await api.listSnippets()); },
+    onDeleteSnippet: async (id) => { await api.deleteSnippet(id); termCtrl.updateSnippets(await api.listSnippets()); },
+    onEnableShell: async () => {
+      const p = detail?.snapshot.profile;
+      if (!p) return;
+      await api.setAccess(p, { ...p.access, interactiveShell: true });
+      await loadAll();
+    },
+    onOpenAccess: () => { void api.dockToolPane(params.label).catch(() => {}); },
+  });
+
+  const bodyWrap = el("main", { className: "detached-body", id: "main" }, noticeSlot, bodySlot, params.pane === "terminal" ? termCtrl.element() : null);
+  root.replaceChildren(el("div", { className: "detached-shell" }, topbar, bodyWrap));
+
+  const renderTopbar = () => {
+    const snap = detail?.snapshot ?? null;
+    const isProd = isProductionTag(serverTags[params.serverId]);
+    topbar.classList.toggle("env-prod", isProd);
+    const paneTitle = params.pane === "terminal" ? "Terminal" : params.pane === "files" ? "SSHBay Commander" : params.pane === "logs" ? "Live Logs" : "Network & Tunnels";
+    topbar.replaceChildren(
+      el(
+        "div",
+        { className: "topbar-left" },
+        brandMark(22),
+        el("h1", { className: "topbar-title" }, `${snap?.profile.displayName ?? "Server"} · ${paneTitle}`),
+        snap ? el("span", { className: "topbar-chip" }, snap.connection.endpoint ?? snap.profile.alias) : null,
+        isProd ? statusPill("warn", t("topbar.prodBadge")) : null,
+      ),
+      el(
+        "div",
+        { className: "topbar-actions" },
+        el(
+          "button",
+          {
+            type: "button",
+            className: "btn primary sm",
+            onClick: () => { void api.dockToolPane(params.label).catch(() => window.close()); },
+          },
+          t("pane.dockBack"),
+        ),
+      ),
+    );
+  };
+
+  const renderBody = () => {
+    renderTopbar();
+    const snap = detail?.snapshot ?? null;
+    if (params.pane === "terminal") {
+      bodySlot.hidden = true;
+      termCtrl.element().hidden = false;
+      termCtrl.setServerTags(serverTags);
+      termCtrl.updateHeader(snap, false, isProductionTag(serverTags[params.serverId]));
+      return;
+    }
+    if (!snap) {
+      bodySlot.replaceChildren(el("div", { className: "card" }, el("div", { className: "empty-state" }, el("strong", null, t("common.loading")))));
+      return;
+    }
+    const connected = snap.connection.state === "connected";
+    if (params.pane === "files") {
+      const host: CommanderHost = {
+        serverId: snap.profile.id,
+        connected,
+        interactiveShell: snap.profile.access.interactiveShell,
+        isProd: isProductionTag(serverTags[snap.profile.id]),
+        state: commanderState,
+        render: renderBody,
+        flash,
+        quickDownload: async (rp) => {
+          const res = await api.downloadRemoteFile(snap.profile.id, rp);
+          flash("ok", `Downloaded ${res.savedPath} (SHA-256 ${res.sha256.slice(0, 12)}).`);
+        },
+      };
+      bodySlot.replaceChildren(renderFilesView(host));
+      return;
+    }
+    if (params.pane === "network") {
+      bodySlot.replaceChildren(
+        renderNetworkView(
+          connected,
+          snap.profile.access.interactiveShell,
+          hostDiag,
+          diagLoading,
+          tunnels.filter((x) => x.serverId === snap.profile.id),
+          presets.filter((x) => x.serverId === snap.profile.id),
+          procState,
+          {
+            onRefreshDiag: () => { void loadDiag(); },
+            onSavePreset: async (lp, rh, rp, label, mode) => { await api.saveTunnelPreset(snap.profile.id, lp, rh, rp, label, mode); presets = await api.listTunnelPresets(); renderBody(); },
+            onDeletePreset: async (id) => { await api.deleteTunnelPreset(id); presets = await api.listTunnelPresets(); renderBody(); },
+            onStartTunnel: async (lp, rh, rp, label, mode) => { await api.startTunnel(snap.profile.id, lp, rh, rp, label, mode); tunnels = await api.listTunnels(); renderBody(); },
+            onStopTunnel: async (id) => { await api.stopTunnel(id); tunnels = await api.listTunnels(); renderBody(); },
+          },
+          {
+            isProd: isProductionTag(serverTags[snap.profile.id]),
+            onFilterChange: (v) => { procState.filter = v; },
+            onSortChange: (s) => { procState.sort = s; },
+            onInspect: (pid) => { void api.inspectProcess(snap.profile.id, pid).then((d) => { procState.detail = d; procState.inspectingPid = pid; renderBody(); }).catch((e) => flash("err", errMsg(e), e)); },
+            onCloseInspect: () => { procState.detail = null; procState.inspectingPid = null; renderBody(); },
+            onSignal: async (pid, action, nice) => { await api.signalProcess(snap.profile.id, pid, action, nice, snap.profile.generation); await loadDiag(); },
+            onConfirmKillPid: (pid) => { procState.confirmKillPid = pid; renderBody(); },
+          },
+        ),
+      );
+      return;
+    }
+    bodySlot.replaceChildren(renderDetachedLogsFallback(params, snap.profile.displayName));
+  };
+
+  const loadDiag = async () => {
+    diagLoading = true;
+    renderBody();
+    try { hostDiag = await api.getHostDiagnostics(params.serverId); }
+    catch (err) { flash("err", errMsg(err), err); }
+    finally { diagLoading = false; renderBody(); }
+  };
+
+  const hydrateDetachedTerminals = async () => {
+    const existing = await api.listTerminals().catch(() => []);
+    for (const info of existing.filter((s) => s.serverId === params.serverId)) {
+      termCtrl.attach(info);
+      const rep = await api.getTerminalReplay(info.sessionId).catch(() => null);
+      if (rep?.data) termCtrl.writeBase64(info.sessionId, rep.data);
+    }
+    termCtrl.onShow();
+  };
+
+  const loadAll = async () => {
+    const [d, tags, ui] = await Promise.allSettled([
+      api.getServerDetail(params.serverId),
+      api.listTags(),
+      api.getUiPrefs(),
+    ]);
+    if (d.status === "fulfilled") detail = d.value;
+    if (tags.status === "fulfilled") serverTags = tags.value;
+    if (ui.status === "fulfilled") {
+      setTimezonePref(ui.value.timezone);
+      if (ui.value.locale) setLocale(ui.value.locale);
+    }
+    if (params.pane === "terminal") {
+      termCtrl.updateSnippets(await api.listSnippets().catch(() => []));
+      await hydrateDetachedTerminals();
+    } else if (params.pane === "files" && detail) {
+      await initCommanderIfNeeded({
+        serverId: params.serverId,
+        connected: detail.snapshot.connection.state === "connected",
+        interactiveShell: detail.snapshot.profile.access.interactiveShell,
+        isProd: isProductionTag(serverTags[params.serverId]),
+        state: commanderState,
+        render: renderBody,
+        flash,
+        quickDownload: async (rp) => { await api.downloadRemoteFile(params.serverId, rp); },
+      });
+    } else if (params.pane === "network") {
+      [tunnels, presets] = await Promise.all([
+        api.listTunnels().catch(() => []),
+        api.listTunnelPresets().catch(() => []),
+      ]);
+      if (detail?.snapshot.connection.state === "connected") void loadDiag();
+    }
+    renderBody();
+  };
+
+  subscribeEvents((event, payload) => {
+    if (event === "terminal-output" && payload && typeof payload === "object") {
+      const p = payload as { sessionId?: string; data?: string };
+      if (p.sessionId && p.data) termCtrl.writeBase64(p.sessionId, p.data);
+    } else if (event === "terminal-closed" && payload && typeof payload === "object") {
+      const p = payload as { sessionId?: string };
+      if (p.sessionId) termCtrl.remove(p.sessionId);
+    } else if (event === "transfer-progress" && payload && typeof payload === "object") {
+      handleTransferProgress(commanderState, payload as TransferInfo);
+      if (params.pane === "files") renderBody();
+    } else if (event === "tunnels-changed" && params.pane === "network") {
+      void api.listTunnels().then((list) => { tunnels = list; renderBody(); }).catch(() => {});
+    } else if (event === "power-locked") {
+      termCtrl.closeAllLocal();
+      flash("warn", "Active SSH sessions were closed because Windows locked or suspended.");
+      void loadAll();
+    } else if (event === "snapshot-changed") {
+      void api.getServerDetail(params.serverId).then((next) => { detail = next; renderBody(); }).catch(() => {});
+    }
+  });
+
+  await loadAll();
+}
+
+function renderDetachedLogsFallback(params: DetachedWindowParams, serverName: string): HTMLElement {
+  return el(
+    "div",
+    { className: "main-inner" },
+    el(
+      "section",
+      { className: "card" },
+      el("h2", null, `Live logs · ${params.targetId ?? serverName}`),
+      el("p", { className: "muted" }, "Select a systemd service or container log stream to follow live output in this detached window."),
+    ),
+  );
+}

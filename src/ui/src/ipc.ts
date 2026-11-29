@@ -109,6 +109,7 @@ export function subscribeEvents(handler: EventHandler): () => void {
       "power-locked",
       "pro-status-changed",
       "transfer-progress",
+      "detached-panes-changed",
     ];
     let disposed = false;
     const unsubs: (() => void)[] = [];

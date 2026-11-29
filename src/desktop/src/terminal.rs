@@ -9,7 +9,7 @@ use base64::Engine;
 use portable_pty::{native_pty_system, Child, CommandBuilder, MasterPty, PtySize};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -17,6 +17,7 @@ use tokio::sync::broadcast;
 use uuid::Uuid;
 
 const MAX_TERMINALS: usize = 8;
+const REPLAY_BUFFER_BYTES: usize = 64 * 1024;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -34,7 +35,21 @@ struct ActiveTerminal {
     master: Box<dyn MasterPty + Send>,
     writer_tx: std::sync::mpsc::SyncSender<Vec<u8>>,
     child: Box<dyn Child + Send + Sync>,
+    replay: Arc<Mutex<VecDeque<u8>>>,
     _lease: PinnedKnownHostsLease,
+}
+
+pub(crate) fn push_replay_bytes(ring: &mut VecDeque<u8>, chunk: &[u8], cap: usize) {
+    if chunk.len() >= cap {
+        ring.clear();
+        ring.extend(&chunk[chunk.len() - cap..]);
+        return;
+    }
+    let excess = (ring.len() + chunk.len()).saturating_sub(cap);
+    if excess > 0 {
+        ring.drain(..excess);
+    }
+    ring.extend(chunk);
 }
 
 pub struct TerminalManager {
@@ -187,6 +202,7 @@ impl TerminalManager {
         };
 
         let (writer_tx, writer_rx) = std::sync::mpsc::sync_channel::<Vec<u8>>(64);
+        let replay = Arc::new(Mutex::new(VecDeque::with_capacity(4096)));
         {
             let mut guard = self.sessions.lock().unwrap();
             if guard.len() >= MAX_TERMINALS {
@@ -200,6 +216,7 @@ impl TerminalManager {
                     master: pair.master,
                     writer_tx,
                     child,
+                    replay: replay.clone(),
                     _lease: lease,
                 },
             );
@@ -222,6 +239,9 @@ impl TerminalManager {
                 match reader.read(&mut buf) {
                     Ok(0) | Err(_) => break,
                     Ok(n) => {
+                        if let Ok(mut ring) = replay.lock() {
+                            push_replay_bytes(&mut ring, &buf[..n], REPLAY_BUFFER_BYTES);
+                        }
                         let b64 = base64::engine::general_purpose::STANDARD.encode(&buf[..n]);
                         let _ = events_tx.send((
                             "terminal-output".into(),
@@ -299,10 +319,40 @@ impl TerminalManager {
         }
     }
 
+    pub fn read_replay_base64(&self, session_id: &str) -> AppResult<String> {
+        let replay = {
+            let guard = self.sessions.lock().unwrap();
+            guard
+                .get(session_id)
+                .map(|s| s.replay.clone())
+                .ok_or_else(|| AppError::not_found("terminalNotFound", "Terminal session is closed."))?
+        };
+        let bytes: Vec<u8> = replay.lock().unwrap().iter().copied().collect();
+        Ok(base64::engine::general_purpose::STANDARD.encode(bytes))
+    }
+
     pub fn close_all(&self) {
         let ids: Vec<String> = self.sessions.lock().unwrap().keys().cloned().collect();
         for id in ids {
             let _ = self.close(&id);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn terminal_replay_ringbuffer_caps_at_64_kib_preserving_tail() {
+        let mut ring = VecDeque::new();
+        let first = vec![b'A'; 40_000];
+        let second = vec![b'B'; 40_000];
+        push_replay_bytes(&mut ring, &first, REPLAY_BUFFER_BYTES);
+        push_replay_bytes(&mut ring, &second, REPLAY_BUFFER_BYTES);
+        assert_eq!(ring.len(), REPLAY_BUFFER_BYTES);
+        let collected: Vec<u8> = ring.iter().copied().collect();
+        assert_eq!(&collected[..25_536], &vec![b'A'; 25_536][..]);
+        assert_eq!(&collected[25_536..], &vec![b'B'; 40_000][..]);
     }
 }

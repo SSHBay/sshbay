@@ -2,6 +2,7 @@ import "@xterm/xterm/css/xterm.css";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { el, icon, isProductionTag, statusPill } from "../dom";
+import { renderDetachButton } from "../detached-pane";
 import { t } from "../i18n";
 import type { CommandSnippet, LiveServerSnapshot, TerminalSessionInfo } from "../types";
 import { renderInlineHelp } from "./help-panel";
@@ -28,6 +29,7 @@ export interface TerminalControllerCallbacks {
   onDeleteSnippet: (id: string) => Promise<void>;
   onEnableShell: () => Promise<void>;
   onOpenAccess: () => void;
+  onDetach?: () => void;
 }
 
 /** Persistent xterm.js controller so terminal buffers survive view switches cleanly. */
@@ -126,6 +128,10 @@ export class TerminalController {
           busy ? "Opening..." : `Open SSH terminal for ${snap.profile.displayName}`,
         );
 
+    const popOutBtn = this.cb.onDetach
+      ? renderDetachButton(`Pop out Terminal for ${snap.profile.displayName}`, this.cb.onDetach)
+      : null;
+
     this.headerSlot.appendChild(
       el(
         "section",
@@ -134,7 +140,7 @@ export class TerminalController {
           "div",
           { className: "card-head" },
           el("div", null, el("div", { className: "row-actions" }, el("h2", null, t("terminal.title")), isProd ? statusPill("warn", t("topbar.prodBadge")) : null), el("div", { className: "muted" }, notice)),
-          actionEl,
+          el("div", { className: "row-actions" }, actionEl, popOutBtn),
         ),
       ),
     );
@@ -276,6 +282,16 @@ export class TerminalController {
       this.activeId = next;
     }
     this.syncVisibility();
+  }
+
+  closeAllLocal(): void {
+    for (const id of Array.from(this.mounted.keys())) {
+      this.remove(id);
+    }
+  }
+
+  hasSession(sessionId: string): boolean {
+    return this.mounted.has(sessionId);
   }
 
   onShow(): void {

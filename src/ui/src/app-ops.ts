@@ -217,3 +217,35 @@ export async function enableInteractiveShellOp(host: OpsHost): Promise<void> {
     host.renderHeaderAndChrome();
   }
 }
+
+export async function loadAccessExtrasOp(host: OpsHost, id: string, refreshHelper = false): Promise<void> {
+  const snap = host.currentSnapshot();
+  if (!snap || snap.profile.id !== id) return;
+  try {
+    const checks = await api.getChecks(id);
+    if (host.ctx.serverId !== id) return;
+    host.ctx.checks = checks;
+  } catch {
+    if (host.ctx.serverId !== id) return;
+    host.ctx.checks = null;
+  }
+  if (snap.connection.state === "connected") {
+    host.ctx.helperLoading = true;
+    host.renderBody();
+    try {
+      const next = await api.getHelper(id, refreshHelper);
+      if (host.ctx.serverId !== id) return;
+      host.ctx.helperStatus = next;
+      host.ctx.helperSelected = [...next.allowedServices];
+    } catch {
+      if (host.ctx.serverId !== id) return;
+      host.ctx.helperStatus = null;
+    } finally {
+      if (host.ctx.serverId === id) host.ctx.helperLoading = false;
+    }
+  } else {
+    host.ctx.helperStatus = null;
+    host.ctx.helperSelected = [];
+  }
+  if (host.ctx.serverId === id) host.renderBody();
+}

@@ -118,6 +118,7 @@ export function renderNetworkView(
   procState: ProcessPanelState,
   cb: NetworkCallbacks,
   procCb: ProcessPanelCallbacks,
+  extraHeaderAction?: HTMLElement | null,
 ): HTMLElement {
   const helpBox = renderInlineHelp("network");
   if (!connected) {
@@ -173,7 +174,7 @@ export function renderNetworkView(
       "div",
       { className: "card-head" },
       el("div", null, el("h2", null, `${t("network.tunnels")} (${tunnels.length})`), el("div", { className: "muted" }, "Loopback-only (-L, -R, or SOCKS5 -D) over pinned OpenSSH with local port-conflict preflight.")),
-      statusPill("ok", "Loopback only"),
+      el("div", { className: "row-actions" }, statusPill("ok", "Loopback only"), extraHeaderAction ?? null),
     ),
     tunnels.length > 0
       ? el(

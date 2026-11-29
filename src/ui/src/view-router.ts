@@ -3,6 +3,7 @@ import { runLocalProbeOp } from "./app-events";
 import * as appOpsExtra from "./app-ops-extra";
 import * as appTools from "./app-tools";
 import type { ViewId } from "./chrome";
+import { findDetachedPane, renderDetachButton, renderDetachedPlaceholder } from "./detached-pane";
 import { el, isProductionTag } from "./dom";
 import type { LiveServerSnapshot, MetricHistoryResponse, MetricRange } from "./types";
 import {
@@ -243,7 +244,16 @@ export function renderActiveView(ctx: RouterContext, act: RouterActions): HTMLEl
     });
   }
   if (ctx.view === "network") {
+    const detachedNet = findDetachedPane(ctx.detachedPanes, "network", p.id);
+    if (detachedNet) {
+      return renderDetachedPlaceholder(
+        detachedNet,
+        () => { void act.focusDetachedPane(detachedNet.label); },
+        () => { void act.dockDetachedPane(detachedNet.label); },
+      );
+    }
     const isProd = isProductionTag(ctx.serverTags[p.id]);
+    const popOutNet = renderDetachButton("Pop out Network & Tunnels", () => { void act.detachPane("network", p.id); });
     return renderNetworkView(connected, p.access.interactiveShell, ctx.hostDiag, ctx.diagLoading, ctx.tunnels.filter((t) => t.serverId === p.id), ctx.tunnelPresets.filter((t) => t.serverId === p.id), ctx.processState, {
       onRefreshDiag: () => { void act.loadDiagnostics(p.id); },
       onSavePreset: async (lp, rh, rp, label, mode) => {
@@ -274,9 +284,18 @@ export function renderActiveView(ctx: RouterContext, act: RouterActions): HTMLEl
           await act.loadTunnels();
         } catch (err) { act.flash("err", errMsg(err), err); }
       },
-    }, { ...appOpsExtra.buildProcessCallbacks(toExtraHost(ctx, act), p.id, p.generation), isProd });
+    }, { ...appOpsExtra.buildProcessCallbacks(toExtraHost(ctx, act), p.id, p.generation), isProd }, popOutNet);
   }
   if (ctx.view === "files") {
+    const detachedFiles = findDetachedPane(ctx.detachedPanes, "files", p.id);
+    if (detachedFiles) {
+      return renderDetachedPlaceholder(
+        detachedFiles,
+        () => { void act.focusDetachedPane(detachedFiles.label); },
+        () => { void act.dockDetachedPane(detachedFiles.label); },
+      );
+    }
+    const popOutFiles = renderDetachButton("Pop out SSHBay Commander", () => { void act.detachPane("files", p.id); });
     return renderFilesView({
       serverId: p.id,
       connected,
@@ -286,7 +305,7 @@ export function renderActiveView(ctx: RouterContext, act: RouterActions): HTMLEl
       render: act.renderBody,
       flash: act.flash,
       quickDownload: (path) => act.downloadRemoteFile(p.id, path),
-    });
+    }, popOutFiles);
   }
   if (ctx.view === "review") {
     return renderReviewView(

@@ -13,6 +13,7 @@ pub mod commands;
 pub mod commands_commander;
 pub mod commands_extra;
 pub mod commands_tools;
+pub mod commands_wave2;
 pub mod containers;
 pub mod containers_scripts;
 pub mod diagnostics;
@@ -40,6 +41,7 @@ pub mod tunnels;
 pub mod updater;
 pub mod web_http;
 pub mod web_server;
+pub mod windows;
 
 use commands::{dispatch_command, make_dispatch};
 use serde_json::Value;
@@ -152,14 +154,21 @@ pub fn run_with_context(
         })
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::Destroyed = event {
-                window.state::<power::PowerWatcher>().stop();
                 let state = window.state::<Arc<AppState>>();
-                state.terminals.close_all();
-                state.tunnels.stop_all();
-                state.transfers.cancel_all();
-                state.observations.disconnect_all();
-                state.actions.cancel_all_reconcilers();
-                state.web_access.stop();
+                if window.label() == "main" {
+                    if let Some(app) = state.app_handle.get() {
+                        state.windows.close_all(app);
+                    }
+                    window.state::<power::PowerWatcher>().stop();
+                    state.terminals.close_all();
+                    state.tunnels.stop_all();
+                    state.transfers.cancel_all();
+                    state.observations.disconnect_all();
+                    state.actions.cancel_all_reconcilers();
+                    state.web_access.stop();
+                } else {
+                    state.windows.on_window_destroyed(window.label());
+                }
             }
         })
         .invoke_handler(tauri::generate_handler![invoke_cmd])

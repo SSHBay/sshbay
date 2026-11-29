@@ -1,4 +1,5 @@
 import { SERVER_NAV, type ViewId } from "./chrome";
+import type { DetachedPaneInfo, DetachedPaneKind } from "./detached-pane";
 import { call } from "./ipc";
 import type { PaletteItem } from "./palette";
 import type {
@@ -110,11 +111,17 @@ export const api = {
     call<ServerChecksDoc>("remove_check_endpoint", { serverId, endpointId }),
   runChecks: (serverId: string) => call<ServerChecksDoc>("run_checks", { serverId }),
   listTerminals: () => call<TerminalSessionInfo[]>("list_terminals"),
+  getTerminalReplay: (sessionId: string) => call<{ sessionId: string; data: string }>("get_terminal_replay", { sessionId }),
   openTerminal: (p: ServerProfile, cols: number, rows: number) =>
     call<TerminalSessionInfo>("open_terminal", { serverId: p.id, generation: p.generation, cols, rows }),
   writeTerminal: (sessionId: string, data: string) => call("terminal_write", { sessionId, data }),
   resizeTerminal: (sessionId: string, cols: number, rows: number) => call("terminal_resize", { sessionId, cols, rows }),
   closeTerminal: (sessionId: string) => call("close_terminal", { sessionId }),
+  listDetachedPanes: () => call<DetachedPaneInfo[]>("list_detached_panes"),
+  detachToolPane: (pane: DetachedPaneKind, serverId: string, extra?: { targetKind?: string; targetId?: string; runtime?: string }) =>
+    call<DetachedPaneInfo>("detach_tool_pane", { pane, serverId, ...extra }),
+  focusDetachedPane: (label: string) => call<{ focused: boolean }>("focus_detached_pane", { label }),
+  dockToolPane: (label: string) => call<{ docked: boolean }>("dock_tool_pane", { label }),
   getWebAccess: () => call<WebAccessStatus>("get_web_access"),
   setWebAccess: (enabled: boolean, port: number) => call<WebAccessStatus>("set_web_access", { enabled, port }),
   rotateWebToken: () => call<WebAccessStatus>("rotate_web_access_token"),
