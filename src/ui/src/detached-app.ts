@@ -8,6 +8,12 @@ import { loadStoredLocale, setLocale, t } from "./i18n";
 import { initTransport, subscribeEvents } from "./ipc";
 import type { HostDiagnostics, ServerDetailPayload, TunnelInfo, TunnelPreset } from "./types";
 import { renderFilesView } from "./views/files";
+import {
+  appendLogLines,
+  createInitialLiveLogState,
+  markLogStreamClosed,
+  renderLiveLogsPanel,
+} from "./views/live-logs-panel";
 import { renderNetworkView } from "./views/network";
 import { createInitialProcessState } from "./views/processes-panel";
 import { TerminalController } from "./views/terminal";
@@ -42,6 +48,7 @@ export async function startDetachedApp(root: HTMLElement): Promise<void> {
   let notice: NoticeState | null = null;
   const commanderState = createInitialCommanderState();
   const procState = createInitialProcessState();
+  let liveLogState = createInitialLiveLogState();
 
   const topbar = el("header", { className: "detached-topbar" });
   const noticeSlot = el("div", null);
@@ -179,7 +186,15 @@ export async function startDetachedApp(root: HTMLElement): Promise<void> {
       );
       return;
     }
-    bodySlot.replaceChildren(renderDetachedLogsFallback(params, snap.profile.displayName));
+    const panel = renderLiveLogsPanel(liveLogState, {
+      onStop: (sid) => { void api.stopLogStream(sid).catch(() => {}); liveLogState.closedReason = "stopped"; renderBody(); },
+      onTogglePause: () => { liveLogState.paused = !liveLogState.paused; if (!liveLogState.paused) liveLogState.pausedDropped = 0; renderBody(); },
+      onToggleAutoScroll: (next) => { liveLogState.autoScroll = next; renderBody(); },
+      onFilterChange: (q) => { liveLogState.filter = q; renderBody(); },
+      onClear: () => { liveLogState.lines = []; liveLogState.pausedDropped = 0; renderBody(); },
+      onDismiss: () => { liveLogState = createInitialLiveLogState(); renderBody(); },
+    });
+    bodySlot.replaceChildren(panel ?? renderDetachedLogsFallback(params, snap.profile.displayName));
   };
 
   const loadDiag = async () => {
@@ -232,6 +247,22 @@ export async function startDetachedApp(root: HTMLElement): Promise<void> {
         api.listTunnelPresets().catch(() => []),
       ]);
       if (detail?.snapshot.connection.state === "connected") void loadDiag();
+    } else if (params.pane === "logs" && params.targetId) {
+      const existing = await api.listLogStreams().catch(() => []);
+      const match = existing.find((s) => s.serverId === params.serverId && s.targetId === params.targetId);
+      if (match) {
+        liveLogState.active = match;
+      } else {
+        try {
+          liveLogState.active = await api.startLogStream(
+            params.serverId,
+            params.targetKind === "container" ? "container" : "systemd",
+            params.targetId,
+            params.runtime,
+            80,
+          );
+        } catch (err) { flash("err", errMsg(err), err); }
+      }
     }
     renderBody();
   };
@@ -243,6 +274,12 @@ export async function startDetachedApp(root: HTMLElement): Promise<void> {
     } else if (event === "terminal-closed" && payload && typeof payload === "object") {
       const p = payload as { sessionId?: string };
       if (p.sessionId) termCtrl.remove(p.sessionId);
+    } else if (event === "log-stream-data" && payload && typeof payload === "object") {
+      const p = payload as { streamId?: string; lines?: string[] };
+      if (p.streamId && Array.isArray(p.lines) && appendLogLines(liveLogState, p.streamId, p.lines)) renderBody();
+    } else if (event === "log-stream-closed" && payload && typeof payload === "object") {
+      const p = payload as { streamId?: string; reason?: string };
+      if (p.streamId && markLogStreamClosed(liveLogState, p.streamId, p.reason ?? "ended")) renderBody();
     } else if (event === "transfer-progress" && payload && typeof payload === "object") {
       handleTransferProgress(commanderState, payload as TransferInfo);
       if (params.pane === "files") renderBody();
@@ -250,6 +287,7 @@ export async function startDetachedApp(root: HTMLElement): Promise<void> {
       void api.listTunnels().then((list) => { tunnels = list; renderBody(); }).catch(() => {});
     } else if (event === "power-locked") {
       termCtrl.closeAllLocal();
+      if (liveLogState.active) liveLogState.closedReason = "power-locked";
       flash("warn", "Active SSH sessions were closed because Windows locked or suspended.");
       void loadAll();
     } else if (event === "snapshot-changed") {

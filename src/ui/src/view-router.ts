@@ -219,14 +219,19 @@ export function renderActiveView(ctx: RouterContext, act: RouterActions): HTMLEl
   if (ctx.view === "workloads") {
     const eh = toExtraHost(ctx, act);
     const isProd = isProductionTag(ctx.serverTags[p.id]);
+    const liveLogCb = appOpsExtra.buildLiveLogCallbacks(eh, (info) => {
+      void act.detachPane("logs", p.id, { targetKind: info.kind, targetId: info.targetId, runtime: info.runtime ?? undefined });
+    });
     return renderWorkloadsView(detail, ctx.workloadsState, {
       onSubtab: (tab) => { ctx.workloadsState.subtab = tab; if (tab === "containers" && connected && !ctx.containerState.inventory && !ctx.containerState.loading) void appOpsExtra.loadContainersOp(eh, p.id); else act.renderBody(); },
       onFilter: (f) => { ctx.workloadsState.filter = f; },
       onSearch: (s) => { ctx.workloadsState.search = s; },
       onLoadLogs: (item) => { void act.loadLogs(p.id, item); },
+      onFollowWorkload: (item) => { void appOpsExtra.startLiveLogOp(eh, p.id, item.kind === "container" ? "container" : "systemd", item.id, item.kind === "container" ? "docker" : undefined); },
       onPreviewRestart: (item) => { void act.previewAction(p, "serviceRestart", [item.id]); },
       onOpenAccess: () => act.navigate("access"),
       containerState: ctx.containerState, containerCb: { ...appOpsExtra.buildContainerCallbacks(eh, p.id, p.generation), isProd },
+      liveLogState: ctx.liveLogState, liveLogCb,
     });
   }
   if (ctx.view === "updates") {

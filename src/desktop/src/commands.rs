@@ -175,11 +175,7 @@ pub async fn dispatch_command(state: Arc<AppState>, cmd: &str, args: Value) -> A
                 input.direct,
             )?;
             if alias_changed {
-                state.observations.disconnect(&input.server_id);
-                state.terminals.close_for_server(&input.server_id);
-                state.tunnels.stop_for_server(&input.server_id);
-                state.transfers.cancel_for_server(&input.server_id);
-                state.actions.invalidate_server(&input.server_id);
+                state.teardown_server_sessions(&input.server_id);
             }
             state.emit("fleet-changed", json!({ "serverId": profile.id }));
             Ok(serde_json::to_value(profile).unwrap_or(Value::Null))
@@ -193,11 +189,7 @@ pub async fn dispatch_command(state: Arc<AppState>, cmd: &str, args: Value) -> A
             }
             let input: Input = parse_args(args)?;
             state.store.delete_server(&input.server_id, input.generation)?;
-            state.observations.disconnect(&input.server_id);
-            state.terminals.close_for_server(&input.server_id);
-            state.tunnels.stop_for_server(&input.server_id);
-            state.transfers.cancel_for_server(&input.server_id);
-            state.actions.invalidate_server(&input.server_id);
+            state.teardown_server_sessions(&input.server_id);
             state.emit("fleet-changed", json!({ "serverId": input.server_id }));
             Ok(json!({ "deleted": true }))
         }
@@ -220,10 +212,7 @@ pub async fn dispatch_command(state: Arc<AppState>, cmd: &str, args: Value) -> A
             // Fix #7: keep live monitoring connected when View stays enabled; only revoke disallowed surfaces.
             state.actions.invalidate_plans_for(&input.server_id);
             if !profile.access.view {
-                state.observations.disconnect(&input.server_id);
-                state.terminals.close_for_server(&input.server_id);
-                state.tunnels.stop_for_server(&input.server_id);
-                state.transfers.cancel_for_server(&input.server_id);
+                state.teardown_server_sessions(&input.server_id);
             } else if !profile.access.interactive_shell {
                 state.terminals.close_for_server(&input.server_id);
                 state.tunnels.stop_non_local_for_server(&input.server_id);
@@ -253,11 +242,7 @@ pub async fn dispatch_command(state: Arc<AppState>, cmd: &str, args: Value) -> A
                 server_id: String,
             }
             let input: Input = parse_args(args)?;
-            state.observations.disconnect(&input.server_id);
-            state.terminals.close_for_server(&input.server_id);
-            state.tunnels.stop_for_server(&input.server_id);
-            state.transfers.cancel_for_server(&input.server_id);
-            state.actions.invalidate_server(&input.server_id);
+            state.teardown_server_sessions(&input.server_id);
             Ok(json!({ "disconnected": true }))
         }
         "refresh_server" => {

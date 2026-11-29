@@ -353,3 +353,68 @@ test("Stage 2C (OS-12): detachable tool panes placeholder, detached sub-window P
   const axeDetached = await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa"]).analyze();
   expect(axeDetached.violations).toEqual([]);
 });
+
+test("Stage 2D (OS-09): live log follow stream controls and Compose stack Up/Restart/Down with Production & Coolify warnings", async ({ page }) => {
+  const snap = baseSnapshot();
+  const calls = [];
+  const inv = {
+    observedAt: new Date().toISOString(),
+    runtimes: ["docker"],
+    containers: [
+      { id: "c101", name: "api-web", runtime: "docker", image: "nginx:1.27", state: "running", status: "Up 2h", ports: "127.0.0.1:8080->80/tcp", createdAt: new Date().toISOString(), composeProject: "coolify-app" },
+    ],
+    stacks: [
+      { name: "coolify-app", runtime: "docker", services: 2, running: 2, status: "running", workingDir: "/data/coolify/applications/abc", externalManager: "Coolify" },
+    ],
+    images: [], volumes: [], networks: [],
+  };
+
+  await mountStaticAndApi(page, (cmd, args) => {
+    calls.push({ cmd, args });
+    if (cmd === "list_fleet") return [snap];
+    if (cmd === "discover_ssh_hosts" || cmd === "list_snippets" || cmd === "list_terminals" || cmd === "list_tunnels" || cmd === "list_tunnel_presets" || cmd === "get_extensions" || cmd === "list_detached_panes" || cmd === "list_log_streams") return [];
+    if (cmd === "list_server_tags") return { [serverId]: "Production" };
+    if (cmd === "get_alert_thresholds") return { cpuPercent: 90, memoryPercent: 90, diskPercent: 85 };
+    if (cmd === "get_web_access") return { enabled: false, running: false, configuredPort: 47325, activePort: null, bindAddress: "127.0.0.1", url: null, token: null, connectedClients: 0, lastError: null };
+    if (cmd === "get_retention") return { rawSampleHours: 24, minuteAggregateDays: 7, operationDays: 90, databaseBytes: 4096 };
+    if (cmd === "get_edition_info") return { editionId: "open-source", editionName: "SSHBay Open Source", licenseName: "Apache-2.0", appVersion: "0.1.0", proWebsiteUrl: "https://sshbay.com/pro" };
+    if (cmd === "get_ui_prefs") return { timezone: "local", locale: "en" };
+    if (cmd === "get_update_settings") return { autoCheckUpdates: false, currentVersion: "0.1.0", lastCheckedAt: null, endpoint: "https://github.com/SSHBay/sshbay/releases/latest/download/latest.json" };
+    if (cmd === "get_server_detail") return { snapshot: snap, capabilities: null, operations: [] };
+    if (cmd === "list_containers") return inv;
+    if (cmd === "start_log_stream") return { streamId: "stream-99", serverId, kind: args.kind, targetId: args.targetId, runtime: args.runtime ?? null };
+    if (cmd === "stop_log_stream") return { stopped: true };
+    if (cmd === "compose_stack_action") return { ok: true, runtime: args.runtime, project: args.project, action: args.action, detail: "done" };
+    return {};
+  });
+
+  await page.goto(`http://127.0.0.1:47325/#token=${token}`);
+  await page.getByRole("button", { name: "Open", exact: true }).click();
+  await page.getByRole("button", { name: "Workloads", exact: true }).click();
+
+  // 1. Live log streaming (-f) for systemd unit
+  await page.locator("details.workload-row summary").first().click();
+  await page.getByRole("button", { name: "Follow live (-f)" }).click();
+  await expect(page.getByText("Live logs: nginx.service")).toBeVisible();
+  await expect(page.getByText("Live (-f)", { exact: true })).toBeVisible();
+  await page.locator("#main").getByRole("button", { name: "Pause", exact: true }).click();
+  await expect(page.locator("#main").getByRole("button", { name: "Resume", exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Stop stream" }).click();
+  expect(calls.some((c) => c.cmd === "stop_log_stream" && c.args.streamId === "stream-99")).toBe(true);
+
+  // 2. Containers & Stacks -> Compose stacks -> Coolify warning + Up/Restart + 2-click Production Down confirm
+  await page.getByRole("tab", { name: "Containers & Stacks" }).click();
+  await page.getByRole("button", { name: /Compose stacks/ }).click();
+  await expect(page.getByText(/Externally managed stacks \(such as Coolify\)/)).toBeVisible();
+  await expect(page.getByText("Managed by Coolify")).toBeVisible();
+  await page.getByRole("button", { name: "Restart", exact: true }).click();
+  expect(calls.some((c) => c.cmd === "compose_stack_action" && c.args.project === "coolify-app" && c.args.action === "restart")).toBe(true);
+
+  await page.getByRole("button", { name: "Down", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Confirm down (Production)" })).toBeVisible();
+  await page.getByRole("button", { name: "Confirm down (Production)" }).click();
+  expect(calls.some((c) => c.cmd === "compose_stack_action" && c.args.project === "coolify-app" && c.args.action === "down")).toBe(true);
+
+  const axe2d = await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa"]).analyze();
+  expect(axe2d.violations).toEqual([]);
+});

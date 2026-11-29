@@ -149,6 +149,16 @@ export interface ComposeStackItem {
   services: number;
   running: number;
   status: string;
+  workingDir?: string | null;
+  externalManager?: string | null;
+}
+
+export interface LogStreamInfo {
+  streamId: string;
+  serverId: string;
+  kind: "systemd" | "container" | string;
+  targetId: string;
+  runtime?: string | null;
 }
 
 export interface ContainerImageItem {

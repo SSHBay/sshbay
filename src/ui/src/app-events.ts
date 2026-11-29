@@ -6,6 +6,7 @@ import { openCommandPalette } from "./palette";
 import type { ProStatus, WebAccessStatus } from "./types";
 import { loadProExtras, type RouterContext } from "./view-router";
 import type { ThemePref, ViewId } from "./chrome";
+import { appendLogLines, markLogStreamClosed } from "./views/live-logs-panel";
 import type { TerminalController } from "./views/terminal";
 
 export interface EventBridge {
@@ -62,6 +63,20 @@ export function handleBackendEvent(bridge: EventBridge, event: string, payload: 
     const nowTerm = bridge.ctx.detachedPanes.some((p) => p.pane === "terminal");
     if (prevTerm && !nowTerm && bridge.hydrateTerminals) void bridge.hydrateTerminals();
     bridge.renderBody();
+    return;
+  }
+  if (event === "log-stream-data" && payload && typeof payload === "object") {
+    const p = payload as { streamId?: string; lines?: string[] };
+    if (p.streamId && Array.isArray(p.lines) && appendLogLines(bridge.ctx.liveLogState, p.streamId, p.lines)) {
+      if (bridge.ctx.view === "workloads") bridge.renderBody();
+    }
+    return;
+  }
+  if (event === "log-stream-closed" && payload && typeof payload === "object") {
+    const p = payload as { streamId?: string; reason?: string };
+    if (p.streamId && markLogStreamClosed(bridge.ctx.liveLogState, p.streamId, p.reason ?? "ended")) {
+      if (bridge.ctx.view === "workloads") bridge.renderBody();
+    }
     return;
   }
   if (event === "pro-status-changed" && payload) {

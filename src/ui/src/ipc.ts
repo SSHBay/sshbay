@@ -110,6 +110,8 @@ export function subscribeEvents(handler: EventHandler): () => void {
       "pro-status-changed",
       "transfer-progress",
       "detached-panes-changed",
+      "log-stream-data",
+      "log-stream-closed",
     ];
     let disposed = false;
     const unsubs: (() => void)[] = [];

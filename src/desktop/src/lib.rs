@@ -14,6 +14,7 @@ pub mod commands_commander;
 pub mod commands_extra;
 pub mod commands_tools;
 pub mod commands_wave2;
+pub mod compose_actions;
 pub mod containers;
 pub mod containers_scripts;
 pub mod diagnostics;
@@ -23,6 +24,7 @@ pub mod extensions;
 pub mod file_transfer;
 pub mod files;
 pub mod helper;
+pub mod log_stream;
 pub mod metrics_history;
 pub mod observations;
 pub mod power;
@@ -160,11 +162,7 @@ pub fn run_with_context(
                         state.windows.close_all(app);
                     }
                     window.state::<power::PowerWatcher>().stop();
-                    state.terminals.close_all();
-                    state.tunnels.stop_all();
-                    state.transfers.cancel_all();
-                    state.observations.disconnect_all();
-                    state.actions.cancel_all_reconcilers();
+                    state.teardown_all_sessions();
                     state.web_access.stop();
                 } else {
                     state.windows.on_window_destroyed(window.label());

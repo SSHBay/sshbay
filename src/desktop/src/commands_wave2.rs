@@ -1,6 +1,7 @@
 //! Unified command dispatcher for Wave 2 desktop features:
 //! OS-12 detachable windows, terminal replay, OS-09 live logs & Compose actions, OS-10 inspectors.
 
+use crate::compose_actions;
 use crate::error::{AppError, AppResult};
 use crate::state::AppState;
 use serde::Deserialize;
@@ -82,9 +83,68 @@ pub async fn dispatch_wave2(state: Arc<AppState>, cmd: &str, args: Value) -> Opt
             })();
             Some(res)
         }
+        "list_log_streams" => {
+            Some(Ok(serde_json::to_value(state.log_streams.list()).unwrap_or(Value::Array(vec![]))))
+        }
+        "start_log_stream" => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct Input {
+                server_id: String,
+                kind: String,
+                target_id: String,
+                runtime: Option<String>,
+                #[serde(default = "default_stream_tail")]
+                tail: u16,
+            }
+            let input: Input = match parse(args) { Ok(v) => v, Err(e) => return Some(Err(e)) };
+            Some(
+                state
+                    .log_streams
+                    .start(&input.server_id, &input.kind, &input.target_id, input.runtime.as_deref(), input.tail)
+                    .await
+                    .map(|info| serde_json::to_value(info).unwrap_or(Value::Null)),
+            )
+        }
+        "stop_log_stream" => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct Input { stream_id: String }
+            let input: Input = match parse(args) { Ok(v) => v, Err(e) => return Some(Err(e)) };
+            Some(Ok(json!({ "stopped": state.log_streams.stop(&input.stream_id) })))
+        }
+        "compose_stack_action" => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct Input {
+                server_id: String,
+                generation: Option<i64>,
+                runtime: String,
+                project: String,
+                working_dir: Option<String>,
+                action: String,
+            }
+            let input: Input = match parse(args) { Ok(v) => v, Err(e) => return Some(Err(e)) };
+            Some(
+                compose_actions::run_compose_action(
+                    &state.data_dir,
+                    &state.store,
+                    &state.observations,
+                    &input.server_id,
+                    input.generation,
+                    &input.runtime,
+                    &input.project,
+                    input.working_dir.as_deref(),
+                    &input.action,
+                )
+                .await,
+            )
+        }
         _ => None,
     }
 }
+
+fn default_stream_tail() -> u16 { 80 }
 
 fn parse<T: serde::de::DeserializeOwned>(args: Value) -> AppResult<T> {
     serde_json::from_value(args)

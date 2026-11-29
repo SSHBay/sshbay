@@ -4,6 +4,7 @@ import { t } from "../i18n";
 import type { ServerDetailPayload, WorkloadItem, WorkloadLogs } from "../types";
 import { renderContainersPanel, type ContainerPanelCallbacks, type ContainerPanelState } from "./containers-panel";
 import { renderInlineHelp } from "./help-panel";
+import { renderLiveLogsPanel, type LiveLogCallbacks, type LiveLogState } from "./live-logs-panel";
 
 export interface WorkloadsState {
   subtab?: "all" | "containers";
@@ -18,10 +19,13 @@ export interface WorkloadsCallbacks {
   onFilter: (filter: string) => void;
   onSearch: (search: string) => void;
   onLoadLogs: (item: WorkloadItem) => void;
+  onFollowWorkload?: (item: WorkloadItem) => void;
   onPreviewRestart: (item: WorkloadItem) => void;
   onOpenAccess?: () => void;
   containerState?: ContainerPanelState;
   containerCb?: ContainerPanelCallbacks;
+  liveLogState?: LiveLogState;
+  liveLogCb?: LiveLogCallbacks;
 }
 
 export function renderWorkloadsView(
@@ -60,12 +64,14 @@ export function renderWorkloadsView(
       )
     : null;
   const helpBox = renderInlineHelp("workloads");
+  const livePanel = cb.liveLogState && cb.liveLogCb ? renderLiveLogsPanel(cb.liveLogState, cb.liveLogCb) : null;
 
   if (subtab === "containers" && cb.containerState && cb.containerCb) {
     return el(
       "div",
       { className: "main-inner" },
       switcher,
+      livePanel,
       helpBox,
       renderContainersPanel(
         snapshot.connection.state === "connected",
@@ -172,6 +178,17 @@ export function renderWorkloadsView(
               icon("logs", 14),
               logState === "loading" ? "Loading logs..." : logState && typeof logState === "object" ? "Refresh logs (60 lines)" : "View bounded logs (60 lines)",
             ),
+            cb.onFollowWorkload && snapshot.connection.state === "connected"
+              ? el(
+                  "button",
+                  {
+                    type: "button",
+                    className: "btn sm",
+                    onClick: () => cb.onFollowWorkload!(item),
+                  },
+                  "Follow live (-f)",
+                )
+              : null,
           ),
           logPanel,
         ),
@@ -240,7 +257,7 @@ export function renderWorkloadsView(
       )
     : null;
 
-  return el("div", { className: "main-inner" }, switcher, helperHint, el("section", { className: "card" }, toolbar, listHost), helpBox);
+  return el("div", { className: "main-inner" }, switcher, livePanel, helperHint, el("section", { className: "card" }, toolbar, listHost), helpBox);
 }
 
 function renderLogSection(

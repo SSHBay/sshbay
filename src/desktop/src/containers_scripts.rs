@@ -31,15 +31,18 @@ for rt in ('docker', 'podman'):
     exe = shutil.which(rt)
     if not exe: continue
     if rt == 'docker':
-        c, ps = run([exe,'ps','-a','--format','{{.ID}}\t{{.Names}}\t{{.Image}}\t{{.State}}\t{{.Status}}\t{{.Ports}}\t{{.CreatedAt}}\t{{.Label "com.docker.compose.project"}}'])
+        c, ps = run([exe,'ps','-a','--format','{{.ID}}\t{{.Names}}\t{{.Image}}\t{{.State}}\t{{.Status}}\t{{.Ports}}\t{{.CreatedAt}}\t{{.Label "com.docker.compose.project"}}\t{{.Label "com.docker.compose.project.working_dir"}}\t{{.Label "coolify.managed"}}'])
         if c != 0: continue
         out['runtimes'].append(rt)
         for line in ps.splitlines()[:64]:
-            cols = (line.split('\t') + ['']*8)[:8]
-            proj, state = cols[7].strip(), cols[3].strip().lower()
+            cols = (line.split('\t') + ['']*10)[:10]
+            proj, state, wdir, coolify = cols[7].strip(), cols[3].strip().lower(), cols[8].strip(), cols[9].strip()
             out['containers'].append({'id':cols[0][:32],'name':clean_name(cols[1])[:80],'runtime':rt,'image':cols[2][:120],'state':state,'status':cols[4][:80],'ports':cols[5][:120],'createdAt':cols[6][:40],'composeProject':proj[:64]})
             if proj:
-                st = stacks_map.setdefault((rt, proj), {'name':proj,'runtime':rt,'services':0,'running':0,'status':'stopped'})
+                ext_mgr = 'Coolify' if (coolify or '/data/coolify' in wdir or proj.lower() == 'coolify') else None
+                st = stacks_map.setdefault((rt, proj), {'name':proj,'runtime':rt,'services':0,'running':0,'status':'stopped','workingDir':wdir or None,'externalManager':ext_mgr})
+                if wdir and not st.get('workingDir'): st['workingDir'] = wdir
+                if ext_mgr and not st.get('externalManager'): st['externalManager'] = ext_mgr
                 st['services'] += 1
                 if 'running' in state: st['running'] += 1
     else:
@@ -52,12 +55,17 @@ for rt in ('docker', 'podman'):
         for it in items[:64]:
             labels = it.get('Labels') or {}
             proj = str(labels.get('com.docker.compose.project') or labels.get('io.podman.compose.project') or '')
+            wdir = str(labels.get('com.docker.compose.project.working_dir') or '')
+            coolify = str(labels.get('coolify.managed') or '')
             state = str(it.get('State') or '').lower()
             cid = str(it.get('Id') or it.get('ID') or '')[:12]
             cname = clean_name(it.get('Names') or '')[:80]
             out['containers'].append({'id':cid,'name':cname,'runtime':rt,'image':str(it.get('Image') or '')[:120],'state':state,'status':str(it.get('Status') or state)[:80],'ports':fmt_ports(it.get('Ports')),'createdAt':str(it.get('CreatedAt') or '')[:40],'composeProject':proj[:64]})
             if proj:
-                st = stacks_map.setdefault((rt, proj), {'name':proj,'runtime':rt,'services':0,'running':0,'status':'stopped'})
+                ext_mgr = 'Coolify' if (coolify or '/data/coolify' in wdir or proj.lower() == 'coolify') else None
+                st = stacks_map.setdefault((rt, proj), {'name':proj,'runtime':rt,'services':0,'running':0,'status':'stopped','workingDir':wdir or None,'externalManager':ext_mgr})
+                if wdir and not st.get('workingDir'): st['workingDir'] = wdir
+                if ext_mgr and not st.get('externalManager'): st['externalManager'] = ext_mgr
                 st['services'] += 1
                 if 'running' in state: st['running'] += 1
     ci, im = run([exe,'images','--format','{{.ID}}\t{{.Repository}}\t{{.Tag}}\t{{.Size}}'])

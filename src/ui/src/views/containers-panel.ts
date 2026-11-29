@@ -25,7 +25,9 @@ export interface ContainerPanelCallbacks {
   onTabChange: (tab: ContainerSubTab) => void;
   onInspect: (runtime: string, id: string) => void;
   onLogs: (runtime: string, id: string, tail: number, timestamps: boolean) => void;
+  onFollowLogs?: (runtime: string, id: string) => void;
   onAction: (runtime: string, id: string, action: "start" | "stop" | "restart" | "pause" | "unpause" | "rm") => Promise<void>;
+  onComposeAction?: (runtime: string, project: string, action: "up" | "restart" | "down", workingDir?: string | null) => Promise<void>;
   onExec: (runtime: string, id: string) => void;
   onCloseDrawer: () => void;
   onConfirmKey: (key: string | null) => void;
@@ -154,6 +156,7 @@ export function renderContainersPanel(
                         : null,
                       el("button", { type: "button", className: "btn sm", onClick: () => cb.onInspect(c.runtime, c.id) }, t("common.inspect")),
                       el("button", { type: "button", className: "btn sm", onClick: () => cb.onLogs(c.runtime, c.id, state.logsTail, state.logsTimestamps) }, t("common.logs")),
+                      cb.onFollowLogs ? el("button", { type: "button", className: "btn sm", onClick: () => cb.onFollowLogs!(c.runtime, c.id) }, "Follow (-f)") : null,
                       running ? el("button", { type: "button", className: "btn sm", disabled: !interactiveShell, onClick: () => cb.onExec(c.runtime, c.id) }, "Exec shell") : null,
                     ),
                   ),
@@ -168,11 +171,63 @@ export function renderContainersPanel(
 
     if (state.tab === "stacks") {
       const stacks = inv!.stacks.filter((s) => !q || s.name.toLowerCase().includes(q));
-      bodyHost.replaceChildren(
+      const hasExternal = stacks.some((s) => Boolean(s.externalManager));
+      const nodes: HTMLElement[] = [];
+      if (cb.isProd) {
+        nodes.push(el("div", { className: "banner warn", style: "margin-bottom:10px;" }, "Production server: verify Compose stack impact before running Down or Restart."));
+      }
+      if (hasExternal) {
+        nodes.push(el("div", { className: "banner warn", style: "margin-bottom:10px;", role: "note" }, "Externally managed stacks (such as Coolify) detected. Manual Compose changes here may be reconciled or overwritten by the external orchestrator."));
+      }
+      nodes.push(
         stacks.length === 0
           ? el("p", { className: "muted" }, "No Compose stacks detected.")
-          : el("div", { className: "table-wrap" }, el("table", { className: "data-table" }, el("thead", null, el("tr", null, el("th", null, "Stack"), el("th", null, "Runtime"), el("th", null, "Services"), el("th", null, "Status"))), el("tbody", null, ...stacks.map((s) => el("tr", null, el("td", null, el("strong", null, s.name)), el("td", null, el("code", null, s.runtime)), el("td", null, `${s.running}/${s.services} running`), el("td", null, statusPill(s.status === "running" ? "ok" : s.status === "partial" ? "warn" : "muted", s.status))))))),
+          : el(
+              "div",
+              { className: "table-wrap" },
+              el(
+                "table",
+                { className: "data-table" },
+                el("thead", null, el("tr", null, el("th", null, "Stack"), el("th", null, "Runtime"), el("th", null, "Services"), el("th", null, "Status"), el("th", null, "Actions"))),
+                el(
+                  "tbody",
+                  null,
+                  ...stacks.map((s) => {
+                    const busyKey = `compose:${s.runtime}:${s.name}`;
+                    const downKey = `compose-down:${s.runtime}:${s.name}`;
+                    const disabled = !interactiveShell || state.busyId === busyKey || !cb.onComposeAction;
+                    return el(
+                      "tr",
+                      null,
+                      el(
+                        "td",
+                        null,
+                        el("div", { className: "row-actions" }, el("strong", null, s.name), s.externalManager ? statusPill("warn", `Managed by ${s.externalManager}`) : null),
+                        s.workingDir ? el("div", { className: "muted" }, el("code", null, s.workingDir)) : null,
+                      ),
+                      el("td", null, el("code", null, s.runtime)),
+                      el("td", null, `${s.running}/${s.services} running`),
+                      el("td", null, statusPill(s.status === "running" ? "ok" : s.status === "partial" ? "warn" : "muted", s.status)),
+                      el(
+                        "td",
+                        null,
+                        el(
+                          "div",
+                          { className: "row-actions" },
+                          el("button", { type: "button", className: "btn primary sm", disabled, onClick: () => { void cb.onComposeAction?.(s.runtime, s.name, "up", s.workingDir); } }, "Up"),
+                          el("button", { type: "button", className: "btn sm", disabled, onClick: () => { void cb.onComposeAction?.(s.runtime, s.name, "restart", s.workingDir); } }, "Restart"),
+                          state.confirmKey === downKey
+                            ? el("button", { type: "button", className: "btn danger sm", disabled, onClick: () => { void cb.onComposeAction?.(s.runtime, s.name, "down", s.workingDir); } }, cb.isProd ? "Confirm down (Production)" : "Confirm down")
+                            : el("button", { type: "button", className: "btn danger sm", disabled, onClick: () => cb.onConfirmKey(downKey) }, "Down"),
+                        ),
+                      ),
+                    );
+                  }),
+                ),
+              ),
+            ),
       );
+      bodyHost.replaceChildren(...nodes);
       return;
     }
 

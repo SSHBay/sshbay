@@ -40,6 +40,7 @@ import type {
   WorkspaceBackupImportResult,
 } from "./types";
 import { createInitialContainerState, type ContainerPanelState } from "./views/containers-panel";
+import { createInitialLiveLogState, type LiveLogState } from "./views/live-logs-panel";
 import { createInitialProcessState, type ProcessPanelState } from "./views/processes-panel";
 import type { UpdatesState } from "./views/updates";
 import type { WorkloadsState } from "./views/workloads";
@@ -86,6 +87,7 @@ export interface RouterContext {
   locale: string;
   processState: ProcessPanelState;
   containerState: ContainerPanelState;
+  liveLogState: LiveLogState;
   updateSettings: AppUpdateSettings | null;
   updateResult: AppUpdateCheckResult | null;
   updateChecking: boolean;
@@ -184,6 +186,7 @@ export function createInitialContext(theme: ThemePref, timezone: TimezonePref = 
     locale,
     processState: createInitialProcessState(),
     containerState: createInitialContainerState(),
+    liveLogState: createInitialLiveLogState(),
     updateSettings: null,
     updateResult: null,
     updateChecking: false,
@@ -219,4 +222,5 @@ export function resetServerContext(ctx: RouterContext, serverId: string): void {
   ctx.updatesState = { group: "security", selected: [] };
   ctx.processState = createInitialProcessState();
   ctx.containerState = createInitialContainerState();
+  ctx.liveLogState = createInitialLiveLogState();
 }

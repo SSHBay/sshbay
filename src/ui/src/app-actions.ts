@@ -21,6 +21,7 @@ import type {
   ImportServersResult,
   LiveServerSnapshot,
   LocalProbeResult,
+  LogStreamInfo,
   MetricHistoryResponse,
   MetricRange,
   ProcessDetail,
@@ -190,6 +191,26 @@ export const api = {
     call<LocalProbeResult>("run_local_probe", { serverId, url }),
   openContainerExec: (serverId: string, generation: number, runtime: string, containerId: string) =>
     call<TerminalSessionInfo>("open_container_exec", { serverId, generation, runtime, containerId, cols: 110, rows: 32 }),
+  listLogStreams: () => call<LogStreamInfo[]>("list_log_streams"),
+  startLogStream: (serverId: string, kind: "systemd" | "container", targetId: string, runtime?: string, tail = 80) =>
+    call<LogStreamInfo>("start_log_stream", { serverId, kind, targetId, ...(runtime ? { runtime } : {}), tail }),
+  stopLogStream: (streamId: string) => call<{ stopped: boolean }>("stop_log_stream", { streamId }),
+  composeStackAction: (
+    serverId: string,
+    runtime: string,
+    project: string,
+    action: "up" | "restart" | "down",
+    workingDir?: string | null,
+    generation?: number,
+  ) =>
+    call<{ ok: boolean; detail?: string }>("compose_stack_action", {
+      serverId,
+      runtime,
+      project,
+      action,
+      ...(workingDir ? { workingDir } : {}),
+      ...(generation !== undefined ? { generation } : {}),
+    }),
   getUpdateSettings: () => call<AppUpdateSettings>("get_update_settings"),
   setUpdateSettings: (autoCheckUpdates: boolean) => call<AppUpdateSettings>("set_update_settings", { autoCheckUpdates }),
   checkAppUpdate: () => call<AppUpdateCheckResult>("check_app_update"),

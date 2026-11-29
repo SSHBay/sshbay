@@ -3,6 +3,7 @@ use crate::actions::ActionManager;
 use crate::commander_transfer::TransferManager;
 use crate::error::AppResult;
 use crate::extensions::{ExtensionContext, ExtensionRegistry, SshbayExtension};
+use crate::log_stream::LogStreamManager;
 use crate::observations::ObservationManager;
 use crate::snippets::WorkspacePrefs;
 use crate::storage::Store;
@@ -26,6 +27,7 @@ pub struct AppState {
     pub terminals: Arc<TerminalManager>,
     pub tunnels: Arc<TunnelManager>,
     pub transfers: Arc<TransferManager>,
+    pub log_streams: Arc<LogStreamManager>,
     pub web_access: Arc<WebAccessManager>,
     pub windows: Arc<WindowManager>,
     pub app_handle: OnceLock<tauri::AppHandle>,
@@ -86,6 +88,12 @@ impl AppState {
             observations.clone(),
             events_tx.clone(),
         ));
+        let log_streams = Arc::new(LogStreamManager::new(
+            data_dir.clone(),
+            store.clone(),
+            observations.clone(),
+            events_tx.clone(),
+        ));
         let web_access = Arc::new(WebAccessManager::new(
             data_dir.clone(),
             web_root,
@@ -104,10 +112,29 @@ impl AppState {
             terminals,
             tunnels,
             transfers,
+            log_streams,
             web_access,
             windows,
             app_handle: OnceLock::new(),
         }))
+    }
+
+    pub fn teardown_server_sessions(&self, server_id: &str) {
+        self.observations.disconnect(server_id);
+        self.terminals.close_for_server(server_id);
+        self.tunnels.stop_for_server(server_id);
+        self.transfers.cancel_for_server(server_id);
+        self.log_streams.stop_for_server(server_id);
+        self.actions.invalidate_server(server_id);
+    }
+
+    pub fn teardown_all_sessions(&self) {
+        self.terminals.close_all();
+        self.tunnels.stop_all();
+        self.transfers.cancel_all();
+        self.log_streams.stop_all();
+        self.observations.disconnect_all();
+        self.actions.cancel_all_reconcilers();
     }
 
     pub fn extension_context(&self) -> ExtensionContext {

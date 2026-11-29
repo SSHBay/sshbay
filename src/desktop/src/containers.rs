@@ -43,6 +43,10 @@ pub struct ComposeStackItem {
     pub services: usize,
     pub running: usize,
     pub status: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub working_dir: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub external_manager: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
