@@ -105,14 +105,14 @@ export const EDITION_COMPARISON: ComparisonRow[] = [
   },
   {
     area: "Security & posture",
-    openSource: "On-demand ports, UFW, sessions, top processes, lock/suspend teardown & security fixes",
+    openSource: "On-demand ports, structured UFW rules, systemd timers, cron, local ssh-agent inspector, sessions, processes & lock teardown",
     pro: "Scheduled fleet posture audits, listener/SSH drift detection & CVE correlation",
     proStatus: "planned",
   },
   {
     area: "Terminal, files & tunnels",
-    openSource: "Native ConPTY terminal, saved snippets, -N -L tunnel presets & read-only file browser",
-    pro: "Validated remote config editing with diff preview, syntax check & auto-backup",
+    openSource: "Native ConPTY terminal with split-broadcast, saved snippets, -L/-R/-D tunnels, dual-pane SSHBay Commander, live logs (-f) & detachable tool panes",
+    pro: "Pro Commander Power-Tools (sync, multi-rename, server-to-server, F4 diff edit, queues, archives, FTP/FTPS) & validated remote config editing",
     proStatus: "planned",
   },
   {

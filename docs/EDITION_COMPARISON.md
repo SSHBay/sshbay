@@ -29,8 +29,8 @@ Status values: `Implemented (OS)`, `Planned (OS)`, `Planned (Pro)`.
 | Capability | Open Source (Apache-2.0) | SSHBay Pro | Status |
 | --- | --- | --- | --- |
 | Live CPU, memory, disk, uptime while the app is open | Yes | Same | Implemented (OS) |
-| Live Container & Systemd Log Streaming (`-f`) and Compose Stack Actions (`OS-09`) | Planned | Same | Planned (OS) |
-| Systemd Timers, Cron, Firewall & SSH-Agent Key Inspector (`OS-10`) | Planned | Same | Planned (OS) |
+| Live Container & Systemd Log Streaming (`-f`) and Compose Stack Actions (`OS-09`) | Yes | Same | Implemented (OS) |
+| Systemd Timers, Cron, Firewall & SSH-Agent Key Inspector (`OS-10`) | Yes | Same | Implemented (OS) |
 | 1h / 24h / 7d history from local SQLite rollups (7-day retention) | Yes | Same | Implemented (OS) |
 | Local threshold flags (CPU / RAM / disk) in Fleet and Overview | Yes | Same | Implemented (OS) |
 | Long-term retention (beyond 7 days), trends, capacity forecasting | No | Yes | Planned (Pro) |
@@ -67,11 +67,10 @@ Status values: `Implemented (OS)`, `Planned (OS)`, `Planned (Pro)`.
 | Capability | Open Source (Apache-2.0) | SSHBay Pro | Status |
 | --- | --- | --- | --- |
 | Native ConPTY + OpenSSH terminal, saved command snippets | Yes | Same | Implemented (OS) |
-| Terminal Split-Broadcast Mode & Drag-and-Drop File Upload (`OS-11`) | Planned | Same | Planned (OS) |
+| Terminal Split-Broadcast Mode & Drag-and-Drop File Upload (`OS-11`) | Yes | Same | Implemented (OS) |
 | SSH tunnel manager (`-N -L`, `-R`, `-D` SOCKS5, up to 32 presets per server) | Yes | Same | Implemented (OS) |
-| Read-only remote file browser (256 entries, 128 KiB preview) | Yes | Same | Implemented (OS) |
-| Dual-Pane SFTP Commander ("SSHBay Commander", `OS-08`: Local <-> Remote, keyboard-first) | Planned | Same (plus Pro Commander Power-Tools) | Planned (OS) / Planned (PRO-15) |
-| Detachable & Re-dockable Multi-Window Tool Panes (`OS-12`) | Planned | Same | Planned (OS) |
+| Dual-Pane SFTP Commander ("SSHBay Commander", `OS-08`: Local <-> Remote & Remote <-> Remote, keyboard-first, F3 Text/Hex viewer, SHA-256 transfers, chmod) | Yes | Same (plus Pro Commander Power-Tools) | Implemented (OS) / Planned (PRO-15) |
+| Detachable & Re-dockable Multi-Window Tool Panes (`OS-12`) | Yes | Same | Implemented (OS) |
 | Pro Commander Power-Tools (`PRO-15`: Directory Sync, Multi-Rename, Server-to-Server, `F4` Diff Edit, Transfer Queue, Archives, FTP/FTPS) | No | Yes | Planned (Pro) |
 | Validated remote config editing with diff, syntax check and auto-backup | No | Yes | Planned (Pro) |
 
