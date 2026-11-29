@@ -48,7 +48,6 @@ function buildBreadcrumbs(mode: PaneMode, path: string): { label: string; path: 
     }
     return out;
   }
-  // Windows or Unix local path
   if (/^[A-Za-z]:/.test(path)) {
     const drive = path.slice(0, 2) + "\\";
     const rest = path.slice(2).split(/[\\/]+/).filter(Boolean);
@@ -71,7 +70,7 @@ function buildBreadcrumbs(mode: PaneMode, path: string): { label: string; path: 
 }
 
 function shortTabName(tab: CommanderTab): string {
-  if (!tab.path) return tab.mode === "local" ? "Local" : "/";
+  if (!tab.path) return tab.mode === "local" ? t("cmd.local") : "/";
   const clean = tab.path.replace(/[\\/]+$/, "");
   if (!clean) return tab.path;
   const idx = Math.max(clean.lastIndexOf("/"), clean.lastIndexOf("\\"));
@@ -87,11 +86,6 @@ export function renderCommanderPane(
   cb: PaneCallbacks,
 ): HTMLElement {
   const tab = activeTab(pane);
-  const entries = visibleEntries(tab);
-  const selectedSet = new Set(tab.selected);
-  const selectedSize = tab.entries
-    .filter((e) => selectedSet.has(e.path))
-    .reduce((acc, e) => acc + (e.kind === "dir" ? 0 : e.size), 0);
 
   const tabBar = el(
     "div",
@@ -128,8 +122,8 @@ export function renderCommanderPane(
   const modeSwitch = el(
     "div",
     { className: "tabs", role: "group", "aria-label": `${side} pane source` },
-    el("button", { type: "button", className: "tab-btn", "aria-pressed": tab.mode === "local" ? "true" : "false", onClick: () => cb.onSwitchMode(side, "local") }, "Local"),
-    el("button", { type: "button", className: "tab-btn", "aria-pressed": tab.mode === "remote" ? "true" : "false", disabled: !connected, onClick: () => cb.onSwitchMode(side, "remote") }, "Remote"),
+    el("button", { type: "button", className: "tab-btn", "aria-pressed": tab.mode === "local" ? "true" : "false", onClick: () => cb.onSwitchMode(side, "local") }, t("cmd.local")),
+    el("button", { type: "button", className: "tab-btn", "aria-pressed": tab.mode === "remote" ? "true" : "false", disabled: !connected, onClick: () => cb.onSwitchMode(side, "remote") }, t("cmd.remote")),
   );
 
   const rootsRow = tab.mode === "local"
@@ -160,7 +154,7 @@ export function renderCommanderPane(
     pathIn,
     el("button", { type: "submit", className: "btn sm primary", disabled: tab.loading }, tab.loading ? "..." : t("files.go")),
     el("button", { type: "button", className: "icon-btn", title: "Refresh pane", "aria-label": `Refresh ${side} pane`, onClick: () => cb.onRefresh(side) }, icon("refresh", 14)),
-    el("button", { type: "button", className: "icon-btn", title: "Directory Hotlist (Ctrl+D)", "aria-label": `Hotlist (${side})`, onClick: () => cb.onOpenHotlist(side) }, icon("pro", 14)),
+    el("button", { type: "button", className: "icon-btn", title: t("cmd.hotlistTitle"), "aria-label": `Hotlist (${side})`, onClick: () => cb.onOpenHotlist(side) }, icon("pro", 14)),
   );
 
   const crumbs = buildBreadcrumbs(tab.mode, tab.path);
@@ -173,93 +167,139 @@ export function renderCommanderPane(
     ]),
   );
 
+  const tableHost = el("div", { className: "table-wrap cmd-table-wrap" });
+  const footHost = el("div", { className: "cmd-pane-foot" });
+
+  const renderRowsAndFooter = () => {
+    const entries = visibleEntries(tab);
+    const selectedSet = new Set(tab.selected);
+    const selectedSize = tab.entries
+      .filter((e) => selectedSet.has(e.path))
+      .reduce((acc, e) => acc + (e.kind === "dir" ? 0 : e.size), 0);
+
+    const rows = entries.map((entry) => {
+      const isDir = entry.kind === "dir";
+      const isLink = entry.kind === "link";
+      const checked = selectedSet.has(entry.path);
+      const isCursor = tab.cursorPath === entry.path;
+
+      return el(
+        "tr",
+        {
+          className: `${isCursor ? "cmd-row-cursor" : ""} ${checked ? "cmd-row-selected" : ""}`.trim(),
+          draggable: "true",
+          onClick: () => {
+            cb.onFocusSide(side);
+            cb.onSetCursor(side, entry.path);
+          },
+          onDblclick: () => cb.onOpenEntry(side, entry),
+          onDragstart: (ev: DragEvent) => {
+            const dragPaths = selectedSet.has(entry.path) && tab.selected.length > 0 ? tab.selected : [entry.path];
+            ev.dataTransfer?.setData("application/x-sshbay-commander", JSON.stringify({ side, paths: dragPaths }));
+            if (ev.dataTransfer) ev.dataTransfer.effectAllowed = "copy";
+          },
+        },
+        el(
+          "td",
+          { style: "width:30px;padding:6px 6px;" },
+          el("input", {
+            type: "checkbox",
+            checked,
+            "aria-label": `Select ${entry.name}`,
+            onClick: (ev: Event) => ev.stopPropagation(),
+            onChange: () => cb.onToggleSelect(side, entry.path),
+          }),
+        ),
+        el(
+          "td",
+          { style: "padding:6px 8px;" },
+          el(
+            "span",
+            { className: "row-actions", style: "gap:5px;flex-wrap:nowrap;" },
+            el(
+              "button",
+              {
+                type: "button",
+                className: "btn ghost sm cmd-entry-btn",
+                onClick: (ev: Event) => {
+                  ev.stopPropagation();
+                  cb.onFocusSide(side);
+                  cb.onSetCursor(side, entry.path);
+                  cb.onOpenEntry(side, entry);
+                },
+              },
+              icon(isDir ? "folder" : "file", 14),
+              el("code", null, entry.name + (isDir ? "/" : isLink ? " ->" : "")),
+            ),
+            isLink ? statusPill("muted", "Link") : null,
+          ),
+        ),
+        el("td", { className: "muted", style: "padding:6px 8px;white-space:nowrap;" }, isDir ? "<DIR>" : formatShortBytes(entry.size)),
+        el("td", { className: "muted", style: "padding:6px 8px;white-space:nowrap;" }, el("code", null, entry.mode || "-")),
+        el("td", { className: "muted", style: "padding:6px 8px;white-space:nowrap;" }, entry.modifiedAt ? formatTimestamp(entry.modifiedAt) : "-"),
+        el(
+          "td",
+          { style: "padding:6px 6px;white-space:nowrap;" },
+          tab.mode === "remote" && entry.kind === "file"
+            ? el("button", {
+                type: "button",
+                className: "btn sm",
+                "aria-label": `Download ${entry.name}`,
+                onClick: (ev: Event) => {
+                  ev.stopPropagation();
+                  cb.onQuickDownload(entry);
+                },
+              }, t("files.download"))
+            : null,
+        ),
+      );
+    });
+
+    tableHost.replaceChildren(
+      entries.length > 0
+        ? el(
+            "table",
+            { className: "data-table cmd-table" },
+            el(
+              "thead",
+              null,
+              el(
+                "tr",
+                null,
+                el("th", { style: "width:30px;" }, el("span", { className: "sr-only" }, "Select")),
+                el("th", null, el("button", { type: "button", className: "cmd-sort-btn", onClick: () => cb.onSortChange(side, "name") }, `${t("cmd.colName")}${tab.sortBy === "name" ? (tab.sortAsc ? " ↑" : " ↓") : ""}`)),
+                el("th", null, el("button", { type: "button", className: "cmd-sort-btn", onClick: () => cb.onSortChange(side, "size") }, `${t("cmd.colSize")}${tab.sortBy === "size" ? (tab.sortAsc ? " ↑" : " ↓") : ""}`)),
+                el("th", null, t("cmd.colPerms")),
+                el("th", null, el("button", { type: "button", className: "cmd-sort-btn", onClick: () => cb.onSortChange(side, "modified") }, `${t("cmd.colModified")}${tab.sortBy === "modified" ? (tab.sortAsc ? " ↑" : " ↓") : ""}`)),
+                el("th", null, el("span", { className: "sr-only" }, t("common.actions"))),
+              ),
+            ),
+            el("tbody", null, ...rows),
+          )
+        : el("div", { className: "empty-state", style: "padding:24px 12px;" }, el("strong", null, tab.loading ? t("common.loading") : t("cmd.noFiles")), el("p", null, tab.mode === "remote" && !connected ? t("cmd.connectHint") : t("cmd.dropHint"))),
+    );
+
+    footHost.replaceChildren(
+      el("span", { className: "muted" }, `${entries.length} item${entries.length === 1 ? "" : "s"}${tab.filter ? ` (filtered from ${tab.entries.length})` : ""}`),
+      el("span", { className: "muted" }, tab.selected.length > 0 ? `${tab.selected.length} selected · ${formatShortBytes(selectedSize)}` : t("cmd.selectHint")),
+    );
+  };
+
+  renderRowsAndFooter();
+
   const filterIn = el("input", {
     type: "search",
     className: "input",
     value: tab.filter,
-    placeholder: "Quick filter...",
+    placeholder: t("cmd.filterPlaceholder"),
     "aria-label": `Filter ${side} pane`,
     style: "width:100%;min-height:30px;font-size:12.5px;",
-    onInput: (ev: Event) => cb.onFilterChange(side, (ev.currentTarget as HTMLInputElement).value),
-  });
-
-  const rows = entries.map((entry) => {
-    const isDir = entry.kind === "dir";
-    const isLink = entry.kind === "link";
-    const checked = selectedSet.has(entry.path);
-    const isCursor = tab.cursorPath === entry.path;
-
-    const tr = el(
-      "tr",
-      {
-        className: `${isCursor ? "cmd-row-cursor" : ""} ${checked ? "cmd-row-selected" : ""}`.trim(),
-        draggable: "true",
-        onClick: () => {
-          cb.onFocusSide(side);
-          cb.onSetCursor(side, entry.path);
-        },
-        onDblclick: () => cb.onOpenEntry(side, entry),
-        onDragstart: (ev: DragEvent) => {
-          const dragPaths = selectedSet.has(entry.path) && tab.selected.length > 0 ? tab.selected : [entry.path];
-          ev.dataTransfer?.setData("application/x-sshbay-commander", JSON.stringify({ side, paths: dragPaths }));
-          if (ev.dataTransfer) ev.dataTransfer.effectAllowed = "copy";
-        },
-      },
-      el(
-        "td",
-        { style: "width:30px;padding:6px 6px;" },
-        el("input", {
-          type: "checkbox",
-          checked,
-          "aria-label": `Select ${entry.name}`,
-          onClick: (ev: Event) => ev.stopPropagation(),
-          onChange: () => cb.onToggleSelect(side, entry.path),
-        }),
-      ),
-      el(
-        "td",
-        { style: "padding:6px 8px;" },
-        el(
-          "span",
-          { className: "row-actions", style: "gap:5px;flex-wrap:nowrap;" },
-          el(
-            "button",
-            {
-              type: "button",
-              className: "btn ghost sm cmd-entry-btn",
-              onClick: (ev: Event) => {
-                ev.stopPropagation();
-                cb.onFocusSide(side);
-                cb.onSetCursor(side, entry.path);
-                cb.onOpenEntry(side, entry);
-              },
-            },
-            icon(isDir ? "folder" : "file", 14),
-            el("code", null, entry.name + (isDir ? "/" : isLink ? " ->" : "")),
-          ),
-          isLink ? statusPill("muted", "Link") : null,
-        ),
-      ),
-      el("td", { className: "muted", style: "padding:6px 8px;white-space:nowrap;" }, isDir ? "<DIR>" : formatShortBytes(entry.size)),
-      el("td", { className: "muted", style: "padding:6px 8px;white-space:nowrap;" }, el("code", null, entry.mode || "-")),
-      el("td", { className: "muted", style: "padding:6px 8px;white-space:nowrap;" }, entry.modifiedAt ? formatTimestamp(entry.modifiedAt) : "-"),
-      el(
-        "td",
-        { style: "padding:6px 6px;white-space:nowrap;" },
-        tab.mode === "remote" && entry.kind === "file"
-          ? el("button", {
-              type: "button",
-              className: "btn sm",
-              "aria-label": `Download ${entry.name}`,
-              onClick: (ev: Event) => {
-                ev.stopPropagation();
-                cb.onQuickDownload(entry);
-              },
-            }, t("files.download"))
-          : null,
-      ),
-    );
-    return tr;
+    onInput: (ev: Event) => {
+      const next = (ev.currentTarget as HTMLInputElement).value;
+      tab.filter = next;
+      cb.onFilterChange(side, next);
+      renderRowsAndFooter();
+    },
   });
 
   const paneSection = el(
@@ -297,7 +337,7 @@ export function renderCommanderPane(
     el(
       "div",
       { className: "card-head" },
-      el("div", { className: "row-actions" }, modeSwitch, statusPill(tab.mode === "remote" ? (interactiveShell ? "ok" : "warn") : "muted", tab.mode === "remote" ? (interactiveShell ? "Remote RW" : "Remote RO") : "Local")),
+      el("div", { className: "row-actions" }, modeSwitch, statusPill(tab.mode === "remote" ? (interactiveShell ? "ok" : "warn") : "muted", tab.mode === "remote" ? (interactiveShell ? t("cmd.remoteRw") : t("cmd.remoteRo")) : t("cmd.local"))),
       el("div", { className: "row-actions" }, ...rootsRow),
     ),
     tabBar,
@@ -306,37 +346,8 @@ export function renderCommanderPane(
     filterIn,
     tab.error ? el("div", { className: "banner err", role: "alert" }, tab.error) : null,
     tab.truncated ? el("div", { className: "banner warn", role: "note" }, t("files.truncated")) : null,
-    el(
-      "div",
-      { className: "table-wrap cmd-table-wrap" },
-      entries.length > 0
-        ? el(
-            "table",
-            { className: "data-table cmd-table" },
-            el(
-              "thead",
-              null,
-              el(
-                "tr",
-                null,
-                el("th", { style: "width:30px;" }, el("span", { className: "sr-only" }, "Select")),
-                el("th", null, el("button", { type: "button", className: "cmd-sort-btn", onClick: () => cb.onSortChange(side, "name") }, `Name${tab.sortBy === "name" ? (tab.sortAsc ? " ↑" : " ↓") : ""}`)),
-                el("th", null, el("button", { type: "button", className: "cmd-sort-btn", onClick: () => cb.onSortChange(side, "size") }, `Size${tab.sortBy === "size" ? (tab.sortAsc ? " ↑" : " ↓") : ""}`)),
-                el("th", null, "Perms"),
-                el("th", null, el("button", { type: "button", className: "cmd-sort-btn", onClick: () => cb.onSortChange(side, "modified") }, `Modified${tab.sortBy === "modified" ? (tab.sortAsc ? " ↑" : " ↓") : ""}`)),
-                el("th", null, el("span", { className: "sr-only" }, "Actions")),
-              ),
-            ),
-            el("tbody", null, ...rows),
-          )
-        : el("div", { className: "empty-state", style: "padding:24px 12px;" }, el("strong", null, tab.loading ? t("common.loading") : "No files to show"), el("p", null, tab.mode === "remote" && !connected ? "Connect this server to browse remote files." : "Drop files here or navigate to another directory.")),
-    ),
-    el(
-      "div",
-      { className: "cmd-pane-foot" },
-      el("span", { className: "muted" }, `${entries.length} item${entries.length === 1 ? "" : "s"}${tab.filter ? ` (filtered from ${tab.entries.length})` : ""}`),
-      el("span", { className: "muted" }, tab.selected.length > 0 ? `${tab.selected.length} selected · ${formatShortBytes(selectedSize)}` : "Space/Insert to select"),
-    ),
+    tableHost,
+    footHost,
   );
 
   return paneSection;

@@ -321,6 +321,15 @@ mod tests {
         s.read_to_string(&mut resp).await.unwrap();
         assert!(resp.starts_with("HTTP/1.1 200") && resp.contains(r#""echo":"ping""#));
 
+        for desktop_cmd in ["detach_tool_pane", "focus_detached_pane", "dock_tool_pane"] {
+            let dbody = format!(r#"{{"cmd":"{desktop_cmd}","args":{{}}}}"#);
+            let mut s = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+            s.write_all(format!("POST /api/invoke HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nX-SSHBay-Token: {tok}\r\nContent-Length: {}\r\n\r\n{dbody}", dbody.len()).as_bytes()).await.unwrap();
+            let mut resp = String::new();
+            s.read_to_string(&mut resp).await.unwrap();
+            assert!(resp.starts_with("HTTP/1.1 403") && resp.contains("desktopOnlyCommand"));
+        }
+
         let rotated = mgr.rotate_token().unwrap();
         assert_ne!(rotated.token.unwrap(), tok);
         mgr.stop();

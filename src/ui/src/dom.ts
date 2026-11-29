@@ -245,3 +245,30 @@ export function isFresh(iso: string | null | undefined, maxAgeMs: number, now = 
 export function statusPill(tone: "ok" | "warn" | "err" | "muted" | "accent", label: string): HTMLElement {
   return el("span", { className: `pill pill-${tone}` }, el("span", { className: "dot", "aria-hidden": "true" }), label);
 }
+
+/** Opens a native `<dialog>` modal and restores focus to the triggering element on close or Escape. */
+export function showManagedModal(dialog: HTMLDialogElement): () => void {
+  const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  let closed = false;
+  const close = () => {
+    if (closed) return;
+    closed = true;
+    if (dialog.open) dialog.close();
+    dialog.remove();
+    if (opener && opener.isConnected) opener.focus();
+  };
+  dialog.addEventListener("cancel", (ev) => {
+    ev.preventDefault();
+    close();
+  });
+  dialog.addEventListener("close", () => {
+    if (!closed) {
+      closed = true;
+      dialog.remove();
+      if (opener && opener.isConnected) opener.focus();
+    }
+  });
+  document.body.appendChild(dialog);
+  dialog.showModal();
+  return close;
+}

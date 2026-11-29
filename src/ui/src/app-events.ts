@@ -1,7 +1,7 @@
 import { api, buildPaletteItems, errMsg } from "./app-actions";
 import { handleTransferProgress } from "./commander-ops";
 import type { TransferInfo } from "./commander-types";
-import type { DetachedPaneInfo } from "./detached-pane";
+import { rehydrateLiveLogOp, type DetachedPaneInfo } from "./detached-pane";
 import { openCommandPalette } from "./palette";
 import type { ProStatus, WebAccessStatus } from "./types";
 import { loadProExtras, type RouterContext } from "./view-router";
@@ -34,8 +34,8 @@ export function handleBackendEvent(bridge: EventBridge, event: string, payload: 
     return;
   }
   if (event === "terminal-output" && payload && typeof payload === "object") {
-    const p = payload as { sessionId?: string; data?: string };
-    if (p.sessionId && p.data) bridge.terminalCtrl.writeBase64(p.sessionId, p.data);
+    const p = payload as { sessionId?: string; data?: string; seq?: number };
+    if (p.sessionId && p.data) bridge.terminalCtrl.writeBase64(p.sessionId, p.data, p.seq);
     return;
   }
   if (event === "terminal-closed" && payload && typeof payload === "object") {
@@ -59,9 +59,14 @@ export function handleBackendEvent(bridge: EventBridge, event: string, payload: 
   }
   if (event === "detached-panes-changed" && Array.isArray(payload)) {
     const prevTerm = bridge.ctx.detachedPanes.some((p) => p.pane === "terminal");
+    const prevLogs = bridge.ctx.detachedPanes.some((p) => p.pane === "logs");
     bridge.ctx.detachedPanes = payload as DetachedPaneInfo[];
     const nowTerm = bridge.ctx.detachedPanes.some((p) => p.pane === "terminal");
+    const nowLogs = bridge.ctx.detachedPanes.some((p) => p.pane === "logs");
     if (prevTerm && !nowTerm && bridge.hydrateTerminals) void bridge.hydrateTerminals();
+    if (prevLogs && !nowLogs) {
+      void rehydrateLiveLogOp(bridge.ctx).then(() => bridge.renderBody());
+    }
     bridge.renderBody();
     return;
   }

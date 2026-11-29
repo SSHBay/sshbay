@@ -11,9 +11,12 @@ import {
   type PaneSide,
   type TransferInfo,
 } from "./commander-types";
+import { RpcError } from "./ipc";
 import {
   openDeleteConfirmModal,
   openHotlistModal,
+  openMoveConfirmModal,
+  openOverwriteConfirmModal,
   openPropertiesModal,
   openTextPromptModal,
   openViewerModal,
@@ -82,12 +85,17 @@ export async function loadTab(host: CommanderHost, side: PaneSide, pathOverride?
 
 export async function initCommanderIfNeeded(host: CommanderHost): Promise<void> {
   if (host.state.initializedServerId === host.serverId) return;
-  host.state.initializedServerId = host.serverId;
   host.state.inlinePreview = null;
-  await Promise.all([
-    loadTab(host, "left"),
-    host.connected ? loadTab(host, "right", "/etc") : Promise.resolve(),
-  ]);
+  const needLeft = !activeTab(host.state.left).path;
+  if (host.connected) {
+    host.state.initializedServerId = host.serverId;
+    await Promise.all([
+      needLeft ? loadTab(host, "left") : Promise.resolve(),
+      loadTab(host, "right", "/etc"),
+    ]);
+  } else if (needLeft) {
+    await loadTab(host, "left");
+  }
 }
 
 export function selectedOrCursorEntries(tab: CommanderTab): CommanderEntry[] {
@@ -121,7 +129,6 @@ export async function viewEntryOp(host: CommanderHost, side: PaneSide, entry?: C
       ? await commanderApi.previewLocal(target.path)
       : await commanderApi.previewRemote(host.serverId, target.path);
     host.state.inlinePreview = preview;
-    host.render();
     openViewerModal(
       preview,
       tab.mode === "remote" ? () => { void host.quickDownload(target.path); } : undefined,
@@ -162,6 +169,25 @@ export async function propertiesOp(host: CommanderHost, side: PaneSide): Promise
   }
 }
 
+async function runWithOverwritePrompt<T>(
+  run: (overwrite: boolean) => Promise<T>,
+  itemName: string,
+  destPath: string,
+  dstIsRemote: boolean,
+  isProd: boolean,
+): Promise<T | null> {
+  try {
+    return await run(false);
+  } catch (err) {
+    const isFileExists = err instanceof RpcError && err.code === "fileExists";
+    const isDirConflict = err instanceof Error && err.message.toLowerCase().includes("directory");
+    if (!isFileExists || isDirConflict) throw err;
+    const confirmed = await openOverwriteConfirmModal({ itemName, destPath, dstIsRemote, isProd });
+    if (!confirmed) return null;
+    return run(true);
+  }
+}
+
 export async function transferEntriesOp(
   host: CommanderHost,
   fromSide: PaneSide,
@@ -181,6 +207,17 @@ export async function transferEntriesOp(
   }
   if ((dstTab.mode === "remote" || (move && srcTab.mode === "remote")) && !requireRemoteWrite(host)) return;
 
+  if (move) {
+    const confirmed = await openMoveConfirmModal({
+      srcMode: srcTab.mode,
+      dstMode: dstTab.mode,
+      paths: items.map((e) => e.path),
+      destPath: dstTab.path,
+      isProd: host.isProd,
+    });
+    if (!confirmed) return;
+  }
+
   let doneCount = 0;
   for (const item of items) {
     try {
@@ -189,7 +226,11 @@ export async function transferEntriesOp(
           host.flash("warn", `Skipped folder "${item.name}" (upload regular files or create the remote folder first).`);
           continue;
         }
-        const tr = await commanderApi.upload(host.serverId, item.path, dstTab.path, false);
+        const tr = await runWithOverwritePrompt(
+          (ow) => commanderApi.upload(host.serverId, item.path, dstTab.path, ow),
+          item.name, dstTab.path, true, host.isProd,
+        );
+        if (!tr) continue;
         if (move) await commanderApi.localDelete(item.path);
         doneCount += 1;
         host.flash("ok", `Uploaded ${item.name} (SHA-256 ${tr.sha256?.slice(0, 12) ?? "verified"}).`);
@@ -198,17 +239,27 @@ export async function transferEntriesOp(
           host.flash("warn", `Skipped folder "${item.name}" (download regular files directly).`);
           continue;
         }
-        const tr = await commanderApi.download(host.serverId, item.path, dstTab.path, false);
+        const tr = await runWithOverwritePrompt(
+          (ow) => commanderApi.download(host.serverId, item.path, dstTab.path, ow),
+          item.name, dstTab.path, false, host.isProd,
+        );
+        if (!tr) continue;
         if (move) await commanderApi.remoteDelete(host.serverId, item.path);
         doneCount += 1;
         host.flash("ok", `Downloaded ${item.name} to ${dstTab.path} (SHA-256 ${tr.sha256?.slice(0, 12) ?? "verified"}).`);
       } else if (srcTab.mode === "remote" && dstTab.mode === "remote") {
-        if (move) await commanderApi.remoteMove(host.serverId, item.path, dstTab.path, false);
-        else await commanderApi.remoteCopy(host.serverId, item.path, dstTab.path, false);
+        const res = await runWithOverwritePrompt(
+          (ow) => (move ? commanderApi.remoteMove(host.serverId, item.path, dstTab.path, ow) : commanderApi.remoteCopy(host.serverId, item.path, dstTab.path, ow)),
+          item.name, dstTab.path, true, host.isProd,
+        );
+        if (!res) continue;
         doneCount += 1;
       } else {
-        if (move) await commanderApi.localMove(item.path, dstTab.path, false);
-        else await commanderApi.localCopy(item.path, dstTab.path, false);
+        const res = await runWithOverwritePrompt(
+          (ow) => (move ? commanderApi.localMove(item.path, dstTab.path, ow) : commanderApi.localCopy(item.path, dstTab.path, ow)),
+          item.name, dstTab.path, false, host.isProd,
+        );
+        if (!res) continue;
         doneCount += 1;
       }
     } catch (err) {
@@ -239,7 +290,11 @@ export async function dropExternalFilesOp(host: CommanderHost, toSide: PaneSide,
   for (const file of Array.from(files)) {
     try {
       const b64 = await fileToBase64(file);
-      const tr = await commanderApi.uploadBytes(host.serverId, dstTab.path, file.name, b64, false);
+      const tr = await runWithOverwritePrompt(
+        (ow) => commanderApi.uploadBytes(host.serverId, dstTab.path, file.name, b64, ow),
+        file.name, dstTab.path, true, host.isProd,
+      );
+      if (!tr) continue;
       uploaded += 1;
       host.flash("ok", `Uploaded ${file.name} via drag-and-drop (SHA-256 ${tr.sha256?.slice(0, 12) ?? "verified"}).`);
     } catch (err) {

@@ -114,7 +114,7 @@ export const api = {
     call<ServerChecksDoc>("remove_check_endpoint", { serverId, endpointId }),
   runChecks: (serverId: string) => call<ServerChecksDoc>("run_checks", { serverId }),
   listTerminals: () => call<TerminalSessionInfo[]>("list_terminals"),
-  getTerminalReplay: (sessionId: string) => call<{ sessionId: string; data: string }>("get_terminal_replay", { sessionId }),
+  getTerminalReplay: (sessionId: string) => call<{ sessionId: string; data: string; seq: number }>("get_terminal_replay", { sessionId }),
   openTerminal: (p: ServerProfile, cols: number, rows: number) =>
     call<TerminalSessionInfo>("open_terminal", { serverId: p.id, generation: p.generation, cols, rows }),
   writeTerminal: (sessionId: string, data: string) => call("terminal_write", { sessionId, data }),

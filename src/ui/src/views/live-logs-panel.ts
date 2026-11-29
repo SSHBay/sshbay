@@ -61,23 +61,34 @@ export function renderLiveLogsPanel(state: LiveLogState, cb: LiveLogCallbacks): 
   const info = state.active;
   if (!info) return null;
 
-  const q = state.filter.trim().toLowerCase();
-  const visible = q ? state.lines.filter((l) => l.toLowerCase().includes(q)) : state.lines;
-  const pre = el("pre", { className: "log-box", style: "max-height:360px;" }, visible.length > 0 ? visible.join("\n") : "(Waiting for log output...)");
+  const getVisible = () => {
+    const q = state.filter.trim().toLowerCase();
+    return q ? state.lines.filter((l) => l.toLowerCase().includes(q)) : state.lines;
+  };
 
-  if (state.autoScroll && !state.paused) {
-    requestAnimationFrame(() => {
-      pre.scrollTop = pre.scrollHeight;
-    });
-  }
+  const pre = el("pre", { className: "log-box", style: "max-height:360px;" });
+  const syncPre = () => {
+    const visible = getVisible();
+    pre.textContent = visible.length > 0 ? visible.join("\n") : t("logs.waiting");
+    if (state.autoScroll && !state.paused) {
+      requestAnimationFrame(() => {
+        pre.scrollTop = pre.scrollHeight;
+      });
+    }
+  };
+  syncPre();
 
   const filterIn = el("input", {
     type: "search",
     className: "input input-search",
-    placeholder: "Live filter lines...",
+    placeholder: t("logs.filterPlaceholder"),
     "aria-label": "Filter live log stream",
     value: state.filter,
-    onInput: () => cb.onFilterChange(filterIn.value),
+    onInput: () => {
+      state.filter = filterIn.value;
+      cb.onFilterChange(filterIn.value);
+      syncPre();
+    },
   });
 
   const copyLbl = el("span", null, t("common.copy"));
@@ -90,7 +101,7 @@ export function renderLiveLogsPanel(state: LiveLogState, cb: LiveLogCallbacks): 
     ? statusPill("muted", `Stopped (${state.closedReason})`)
     : state.paused
       ? statusPill("warn", `Paused${state.pausedDropped > 0 ? ` (+${state.pausedDropped})` : ""}`)
-      : statusPill("ok", "Live (-f)");
+      : statusPill("ok", t("logs.liveBadge"));
 
   return el(
     "section",
@@ -101,7 +112,7 @@ export function renderLiveLogsPanel(state: LiveLogState, cb: LiveLogCallbacks): 
       el(
         "div",
         null,
-        el("div", { className: "row-actions" }, el("h3", null, `Live logs: ${info.targetId}`), pill),
+        el("div", { className: "row-actions" }, el("h3", null, `${t("logs.titlePrefix")}: ${info.targetId}`), pill),
         el("div", { className: "muted" }, `${info.kind === "systemd" ? "journalctl -f" : `${info.runtime ?? "docker"} logs -f`} · ${state.lines.length}/${MAX_UI_LOG_LINES} buffered lines`),
       ),
       el(
@@ -116,16 +127,16 @@ export function renderLiveLogsPanel(state: LiveLogState, cb: LiveLogCallbacks): 
             checked: state.autoScroll,
             onChange: (ev: Event) => cb.onToggleAutoScroll((ev.currentTarget as HTMLInputElement).checked),
           }),
-          "Auto-scroll",
+          t("logs.autoScroll"),
         ),
         isRunning
-          ? el("button", { type: "button", className: "btn sm", "aria-pressed": state.paused ? "true" : "false", onClick: cb.onTogglePause }, state.paused ? "Resume" : "Pause")
+          ? el("button", { type: "button", className: "btn sm", "aria-pressed": state.paused ? "true" : "false", onClick: cb.onTogglePause }, state.paused ? t("logs.resume") : t("logs.pause"))
           : null,
-        el("button", { type: "button", className: "btn sm", onClick: cb.onClear }, "Clear"),
-        el("button", { type: "button", className: "btn sm", onClick: () => { void copyTextSafe(visible.join("\n")).then((ok) => { if (ok) copyLbl.textContent = t("common.copied"); }); } }, icon("copy", 13), copyLbl),
+        el("button", { type: "button", className: "btn sm", onClick: cb.onClear }, t("logs.clear")),
+        el("button", { type: "button", className: "btn sm", onClick: () => { void copyTextSafe(getVisible().join("\n")).then((ok) => { if (ok) copyLbl.textContent = t("common.copied"); }); } }, icon("copy", 13), copyLbl),
         popOutBtn,
         isRunning
-          ? el("button", { type: "button", className: "btn danger sm", onClick: () => cb.onStop(info.streamId) }, "Stop stream")
+          ? el("button", { type: "button", className: "btn danger sm", onClick: () => cb.onStop(info.streamId) }, t("logs.stopStream"))
           : el("button", { type: "button", className: "btn ghost sm", onClick: cb.onDismiss }, t("common.close")),
       ),
     ),

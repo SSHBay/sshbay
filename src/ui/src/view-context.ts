@@ -1,4 +1,4 @@
-import { DEFAULT_THRESHOLDS } from "./app-actions";
+import { api, DEFAULT_THRESHOLDS } from "./app-actions";
 import * as appOpsExtra from "./app-ops-extra";
 import type { ThemePref, ViewId } from "./chrome";
 import { createInitialCommanderState, type CommanderState } from "./commander-types";
@@ -216,6 +216,9 @@ export function createInitialContext(theme: ThemePref, timezone: TimezonePref = 
 }
 
 export function resetServerContext(ctx: RouterContext, serverId: string): void {
+  if (ctx.liveLogState.active && ctx.liveLogState.closedReason === null) {
+    void api.stopLogStream(ctx.liveLogState.active.streamId).catch(() => {});
+  }
   ctx.serverId = serverId;
   ctx.detail = null;
   ctx.helperStatus = null;

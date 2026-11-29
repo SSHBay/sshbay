@@ -1,0 +1,117 @@
+/** Chrome rendering and settings/preferences loaders extracted from `main.ts`. */
+
+import { api, errMsg } from "./app-actions";
+import * as appOps from "./app-ops";
+import { renderSidebar, renderTopbar, type ThemePref, type ViewId } from "./chrome";
+import { setTimezonePref } from "./dom";
+import { setLocale } from "./i18n";
+import type { CommandSnippet, LiveServerSnapshot, ServerProfile } from "./types";
+import type { RouterContext } from "./view-context";
+import { openHelpModal } from "./views/help-panel";
+
+export interface ChromeRenderHost {
+  ctx: RouterContext;
+  sidebar: HTMLElement;
+  topbar: HTMLElement;
+  snap: LiveServerSnapshot | null;
+  runtimeMode: "desktop" | "browser";
+  resolvedTheme: "dark" | "light";
+  serverNavOpen: boolean;
+  paused: boolean;
+  ops: appOps.OpsHost;
+  onNavigate: (view: ViewId, serverId?: string) => void;
+  onSelectServer: (id: string) => void;
+  onToggleServerNav: () => void;
+  onOpenPalette: () => void;
+  onSetTheme: (theme: ThemePref) => void;
+  onTogglePause: () => void;
+  onFlash: (tone: "ok" | "err" | "warn", text: string, err?: unknown) => void;
+}
+
+export function renderAppChrome(host: ChromeRenderHost): void {
+  const { ctx } = host;
+  const activeTunnelCount = ctx.serverId
+    ? ctx.tunnels.filter((t) => t.serverId === ctx.serverId).length
+    : 0;
+  const chromeState = {
+    view: ctx.view,
+    serverId: ctx.serverId,
+    fleet: ctx.fleet,
+    snap: host.snap,
+    serverTags: ctx.serverTags,
+    activeTunnelCount,
+    hasPlan: ctx.serverId ? ctx.plans.has(ctx.serverId) : false,
+    webAccess: ctx.webAccess,
+    runtimeMode: host.runtimeMode,
+    theme: ctx.theme,
+    resolvedTheme: host.resolvedTheme,
+    serverNavOpen: host.serverNavOpen,
+    paused: host.paused,
+    busy: ctx.busy,
+  };
+  const chromeCb = {
+    onNavigate: host.onNavigate,
+    onSelectServer: host.onSelectServer,
+    onToggleServerNav: host.onToggleServerNav,
+    onAddServer: () => { void appOps.openAddServerModal(host.ops); },
+    onOpenPalette: host.onOpenPalette,
+    onOpenHelp: () =>
+      openHelpModal(
+        ctx.view === "network" ||
+          ctx.view === "workloads" ||
+          ctx.view === "terminal" ||
+          ctx.view === "files" ||
+          ctx.view === "access" ||
+          ctx.view === "settings"
+          ? ctx.view
+          : "fleet",
+      ),
+    onToggleTheme: () => host.onSetTheme(host.resolvedTheme === "light" ? "dark" : "light"),
+    onTogglePause: host.onTogglePause,
+    onRefresh: (id: string) => {
+      void api
+        .refreshServer(id)
+        .then(() => host.onFlash("ok", "Refresh queued."))
+        .catch((err) => host.onFlash("err", errMsg(err), err));
+    },
+    onConnect: (p: ServerProfile) => { void appOps.connectServerOp(host.ops, p); },
+    onDisconnect: (p: ServerProfile) => { void appOps.disconnectServerOp(host.ops, p); },
+  };
+  renderSidebar(host.sidebar, chromeState, chromeCb);
+  renderTopbar(host.topbar, chromeState, chromeCb);
+}
+
+export async function loadAppSettings(ctx: RouterContext): Promise<void> {
+  const [web, ret, ed, ui, upd] = await Promise.allSettled([
+    api.getWebAccess(),
+    api.getRetention(),
+    api.getEditionInfo(),
+    api.getUiPrefs(),
+    api.getUpdateSettings(),
+  ]);
+  if (web.status === "fulfilled") ctx.webAccess = web.value;
+  if (ret.status === "fulfilled") ctx.retention = ret.value;
+  if (ed.status === "fulfilled") ctx.edition = ed.value;
+  if (ui.status === "fulfilled") {
+    ctx.timezone = ui.value.timezone;
+    setTimezonePref(ui.value.timezone);
+    if (ui.value.locale) ctx.locale = setLocale(ui.value.locale);
+  }
+  if (upd.status === "fulfilled") ctx.updateSettings = upd.value;
+}
+
+export async function loadAppWorkspacePrefs(
+  ctx: RouterContext,
+  onSnippets: (snippets: CommandSnippet[]) => void,
+): Promise<void> {
+  const [snips, thresh, tags, tuns] = await Promise.allSettled([
+    api.listSnippets(),
+    api.getThresholds(),
+    api.listTags(),
+    api.listTunnels(),
+  ]);
+  if (snips.status === "fulfilled") onSnippets(snips.value);
+  if (thresh.status === "fulfilled") ctx.thresholds = thresh.value;
+  if (tags.status === "fulfilled") ctx.serverTags = tags.value;
+  if (tuns.status === "fulfilled") ctx.tunnels = tuns.value;
+}

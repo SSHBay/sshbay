@@ -2,17 +2,21 @@
 //! and local Windows SSH-Agent public-key inspector (`ssh-add -L`, strictly public metadata only) (OS-10).
 
 use crate::collector_scripts::wrap_python;
+use crate::commander_types::verified_fresh_binding;
 use crate::error::{AppError, AppResult};
 use crate::observations::ObservationManager;
 use crate::ssh::{acquire_pinned_known_hosts, run_ssh};
 use crate::storage::Store;
+use crate::system_inspect_script::INSPECT_SCHEDULE_FW_PY;
 use base64::Engine;
 use chrono::Utc;
+use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::OnceLock;
 use std::time::Duration;
 use tokio::process::Command;
 
@@ -80,84 +84,12 @@ pub struct SshAgentInspectResult {
     pub keys: Vec<SshAgentKeyInfo>,
 }
 
-const INSPECT_SCHEDULE_FW_PY: &str = r#"import glob, json, os, re, shutil, subprocess
-def run(args, sec=5):
-    try:
-        p = subprocess.run(['/usr/bin/timeout','--signal=TERM','--kill-after=1s',f'{sec}s'] + args,
-            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-            env={'PATH':'/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin','LC_ALL':'C'})
-        return p.returncode, p.stdout[:131072].decode('utf-8', errors='replace'), p.stderr[:16384].decode('utf-8', errors='replace')
-    except Exception:
-        return 1, '', ''
-
-timers = []
-sc = shutil.which('systemctl')
-if sc:
-    rc, out, _ = run([sc, 'list-timers', '--all', '--no-pager', '--no-legend'])
-    if rc == 0:
-        for line in out.splitlines()[:64]:
-            s = line.strip()
-            if not s: continue
-            parts = re.split(r'\s{2,}', s)
-            if len(parts) >= 5:
-                timers.append({'nextRun': parts[0][:40], 'left': parts[1][:24], 'lastRun': parts[2][:40], 'unit': parts[-2][:80], 'activates': parts[-1][:80]})
-
-cron_jobs = []
-def parse_cron_lines(src, text, has_user):
-    for raw in text.splitlines():
-        line = raw.strip()
-        if not line or line.startswith('#') or ('=' in line and not line.startswith('@') and not line[0].isdigit() and not line[0] == '*'):
-            continue
-        toks = line.split()
-        if line.startswith('@'):
-            if has_user and len(toks) >= 3:
-                cron_jobs.append({'source': src, 'schedule': toks[0][:32], 'user': toks[1][:32], 'command': ' '.join(toks[2:])[:180]})
-            elif not has_user and len(toks) >= 2:
-                cron_jobs.append({'source': src, 'schedule': toks[0][:32], 'user': os.environ.get('USER', 'user'), 'command': ' '.join(toks[1:])[:180]})
-        elif len(toks) >= (7 if has_user else 6):
-            sched = ' '.join(toks[:5])
-            usr = toks[5] if has_user else os.environ.get('USER', 'user')
-            cmd = ' '.join(toks[6:] if has_user else toks[5:])
-            cron_jobs.append({'source': src, 'schedule': sched[:48], 'user': usr[:32], 'command': cmd[:180]})
-        if len(cron_jobs) >= 80:
-            break
-
-ct = shutil.which('crontab')
-if ct:
-    rc, out, _ = run([ct, '-l'])
-    if rc == 0: parse_cron_lines('user crontab', out, False)
-for path in ['/etc/crontab'] + sorted(glob.glob('/etc/cron.d/*'))[:16]:
-    try:
-        if os.path.isfile(path) and os.access(path, os.R_OK):
-            with open(path, 'r', encoding='utf-8', errors='replace') as f:
-                parse_cron_lines(path, f.read(32768), True)
-    except OSError:
-        pass
-
-fw_raw = ''
-fw_backend = 'ufw'
-ufw = shutil.which('ufw')
-if ufw:
-    rc, out, _ = run([ufw, 'status', 'verbose'])
-    if rc == 0 and out.strip():
-        fw_raw = out
-    else:
-        rc2, out2, _ = run([ufw, 'status', 'numbered'])
-        if rc2 == 0 and out2.strip():
-            fw_raw = out2
-if not fw_raw:
-    try:
-        if os.path.isfile('/etc/ufw/ufw.conf') and os.access('/etc/ufw/ufw.conf', os.R_OK):
-            with open('/etc/ufw/ufw.conf', 'r', encoding='utf-8', errors='replace') as f:
-                txt = f.read(4096)
-            fw_raw = 'Status: active' if 'ENABLED=yes' in txt else 'Status: inactive'
-    except OSError:
-        pass
-
-print(json.dumps({'timers': timers, 'cronJobs': cron_jobs[:80], 'firewallBackend': fw_backend, 'firewallRaw': fw_raw[:32768]}, separators=(',', ':')))
-"#;
-
 pub fn parse_ufw_output(backend: &str, raw: &str) -> FirewallPosture {
+    static ACTION_RE: OnceLock<Regex> = OnceLock::new();
+    let action_re = ACTION_RE.get_or_init(|| {
+        Regex::new(r"(?i)\s+(ALLOW|DENY|REJECT|LIMIT)(?:\s+(IN|OUT|FWD))?(?:\s+|$)").unwrap()
+    });
+
     let mut status = "unknown".to_string();
     let mut default_in = "-".to_string();
     let mut default_out = "-".to_string();
@@ -197,19 +129,25 @@ pub fn parse_ufw_output(backend: &str, raw: &str) -> FirewallPosture {
             Some((a, b)) => (a.trim(), b.trim().to_string()),
             None => (cleaned, String::new()),
         };
-        let cols: Vec<&str> = main_part
-            .split("  ")
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .collect();
-        if cols.len() >= 3 {
-            rules.push(FirewallRuleItem {
-                index: rules.len() + 1,
-                to: cols[0].to_string(),
-                action: cols[1].to_string(),
-                from: cols[2..].join(" "),
-                comment,
-            });
+        if let Some(caps) = action_re.captures(main_part) {
+            let m = caps.get(0).unwrap();
+            let to = main_part[..m.start()].trim();
+            let from = main_part[m.end()..].trim();
+            let verb = caps.get(1).map(|c| c.as_str().to_ascii_uppercase()).unwrap_or_default();
+            let dir = caps.get(2).map(|c| c.as_str().to_ascii_uppercase());
+            let action = match dir {
+                Some(d) => format!("{verb} {d}"),
+                None => verb,
+            };
+            if !to.is_empty() {
+                rules.push(FirewallRuleItem {
+                    index: rules.len() + 1,
+                    to: to.to_string(),
+                    action,
+                    from: if from.is_empty() { "Anywhere".into() } else { from.to_string() },
+                    comment,
+                });
+            }
         }
     }
 
@@ -230,12 +168,15 @@ pub async fn inspect_schedule_and_firewall(
 ) -> AppResult<SystemScheduleFirewallReport> {
     let profile = store.get_server(server_id)?;
     if !profile.access.view {
-        return Err(AppError::forbidden("viewDenied", "View access is required to inspect timers, cron, and firewall."));
+        return Err(AppError::forbidden(
+            "viewDenied",
+            "View access is required to inspect timers, cron, and firewall.",
+        ));
     }
-    let (binding, target, _) = observations.verified_binding(server_id)?;
-    let lease = acquire_pinned_known_hosts(data_dir, &binding, &target.host_key)?;
+    let (fresh, target) = verified_fresh_binding(observations, server_id).await?;
+    let lease = acquire_pinned_known_hosts(data_dir, &fresh, &target.host_key)?;
     let out = run_ssh(
-        &binding,
+        &fresh,
         Some(&lease.path),
         &wrap_python(INSPECT_SCHEDULE_FW_PY),
         None,
@@ -335,7 +276,10 @@ pub async fn inspect_local_ssh_agent() -> AppResult<SshAgentInspectResult> {
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .kill_on_drop(true);
+        .kill_on_drop(true)
+        .env_remove("SSH_ASKPASS")
+        .env_remove("SSH_SK_PROVIDER")
+        .env("SSH_ASKPASS_REQUIRE", "never");
     #[cfg(windows)]
     {
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -376,7 +320,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parses_ufw_rules_and_ssh_agent_public_keys_without_private_data() {
+    fn parses_ufw_rules_including_single_space_ipv6_and_sudo_fallback() {
         let ufw = "\
 Status: active
 Logging: on (low)
@@ -386,17 +330,28 @@ To                         Action      From
 --                         ------      ----
 [ 1] 22/tcp                ALLOW IN    Anywhere                   # SSH
 [ 2] 443/tcp               ALLOW IN    Anywhere
+[ 3] 10000:20000/tcp (v6) LIMIT IN 2001:db8::/32 # Long To single space
+25/tcp DENY OUT Anywhere
 ";
         let fw = parse_ufw_output("ufw", ufw);
         assert_eq!(fw.status, "active");
         assert_eq!(fw.default_incoming, "deny");
         assert_eq!(fw.default_outgoing, "allow");
-        assert_eq!(fw.rules.len(), 2);
+        assert_eq!(fw.rules.len(), 4);
         assert_eq!(fw.rules[0].to, "22/tcp");
         assert_eq!(fw.rules[0].action, "ALLOW IN");
         assert_eq!(fw.rules[0].comment, "SSH");
+        assert_eq!(fw.rules[2].to, "10000:20000/tcp (v6)");
+        assert_eq!(fw.rules[2].action, "LIMIT IN");
+        assert_eq!(fw.rules[2].from, "2001:db8::/32");
+        assert_eq!(fw.rules[2].comment, "Long To single space");
+        assert_eq!(fw.rules[3].to, "25/tcp");
+        assert_eq!(fw.rules[3].action, "DENY OUT");
 
-        // Known ssh-ed25519 public key blob (public test data only)
+        let fallback = parse_ufw_output("ufw", "Status: active (rules require sudo)\n");
+        assert_eq!(fallback.status, "active (rules require sudo)");
+        assert!(fallback.rules.is_empty());
+
         let sample_pub = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl ops@workstation\n";
         let keys = parse_ssh_add_public_keys(sample_pub);
         assert_eq!(keys.len(), 1);

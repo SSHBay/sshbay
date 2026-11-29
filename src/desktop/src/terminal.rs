@@ -35,7 +35,7 @@ struct ActiveTerminal {
     master: Box<dyn MasterPty + Send>,
     writer_tx: std::sync::mpsc::SyncSender<Vec<u8>>,
     child: Box<dyn Child + Send + Sync>,
-    replay: Arc<Mutex<VecDeque<u8>>>,
+    replay: Arc<Mutex<(u64, VecDeque<u8>)>>,
     _lease: PinnedKnownHostsLease,
 }
 
@@ -202,7 +202,7 @@ impl TerminalManager {
         };
 
         let (writer_tx, writer_rx) = std::sync::mpsc::sync_channel::<Vec<u8>>(64);
-        let replay = Arc::new(Mutex::new(VecDeque::with_capacity(4096)));
+        let replay = Arc::new(Mutex::new((0u64, VecDeque::with_capacity(4096))));
         {
             let mut guard = self.sessions.lock().unwrap();
             if guard.len() >= MAX_TERMINALS {
@@ -239,13 +239,16 @@ impl TerminalManager {
                 match reader.read(&mut buf) {
                     Ok(0) | Err(_) => break,
                     Ok(n) => {
-                        if let Ok(mut ring) = replay.lock() {
-                            push_replay_bytes(&mut ring, &buf[..n], REPLAY_BUFFER_BYTES);
-                        }
+                        let seq = {
+                            let mut guard = replay.lock().unwrap();
+                            push_replay_bytes(&mut guard.1, &buf[..n], REPLAY_BUFFER_BYTES);
+                            guard.0 = guard.0.saturating_add(1);
+                            guard.0
+                        };
                         let b64 = base64::engine::general_purpose::STANDARD.encode(&buf[..n]);
                         let _ = events_tx.send((
                             "terminal-output".into(),
-                            json!({ "sessionId": sid_thread, "data": b64 }),
+                            json!({ "sessionId": sid_thread, "data": b64, "seq": seq }),
                         ));
                     }
                 }
@@ -319,7 +322,7 @@ impl TerminalManager {
         }
     }
 
-    pub fn read_replay_base64(&self, session_id: &str) -> AppResult<String> {
+    pub fn read_replay_base64(&self, session_id: &str) -> AppResult<(String, u64)> {
         let replay = {
             let guard = self.sessions.lock().unwrap();
             guard
@@ -327,8 +330,10 @@ impl TerminalManager {
                 .map(|s| s.replay.clone())
                 .ok_or_else(|| AppError::not_found("terminalNotFound", "Terminal session is closed."))?
         };
-        let bytes: Vec<u8> = replay.lock().unwrap().iter().copied().collect();
-        Ok(base64::engine::general_purpose::STANDARD.encode(bytes))
+        let guard = replay.lock().unwrap();
+        let seq = guard.0;
+        let bytes: Vec<u8> = guard.1.iter().copied().collect();
+        Ok((base64::engine::general_purpose::STANDARD.encode(bytes), seq))
     }
 
     pub fn close_all(&self) {

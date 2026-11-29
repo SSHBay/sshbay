@@ -281,7 +281,7 @@ export function buildLiveLogCallbacks(
       host.renderBody();
     },
     onToggleAutoScroll: (next) => { host.ctx.liveLogState.autoScroll = next; host.renderBody(); },
-    onFilterChange: (q) => { host.ctx.liveLogState.filter = q; host.renderBody(); },
+    onFilterChange: (q) => { host.ctx.liveLogState.filter = q; },
     onClear: () => { host.ctx.liveLogState.lines = []; host.ctx.liveLogState.pausedDropped = 0; host.renderBody(); },
     onDismiss: () => { host.ctx.liveLogState = createInitialLiveLogState(); host.renderBody(); },
     onDetach,

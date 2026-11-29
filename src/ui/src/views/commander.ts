@@ -23,98 +23,83 @@ import { t } from "../i18n";
 import { renderCommanderPane, visibleEntries } from "./commander-pane";
 import { renderInlineHelp } from "./help-panel";
 
-let activeKeydownHandler: ((ev: KeyboardEvent) => void) | null = null;
+function handleCommanderGridKeydown(host: CommanderHost, ev: KeyboardEvent): void {
+  if (document.querySelector("dialog[open]")) return;
+  const tgt = ev.target as HTMLElement | null;
+  if (tgt && (tgt.tagName === "INPUT" || tgt.tagName === "TEXTAREA" || tgt.tagName === "SELECT")) return;
+  // Never trap Tab / Shift+Tab keyboard focus navigation (WCAG 2.2 SC 2.1.2).
+  if (ev.key === "Tab") return;
 
-function bindCommanderKeys(host: CommanderHost): void {
-  if (activeKeydownHandler) {
-    window.removeEventListener("keydown", activeKeydownHandler);
-    activeKeydownHandler = null;
+  const side = host.state.activeSide;
+  const tab = activeTab(getPane(host.state, side));
+  const vis = visibleEntries(tab);
+
+  if (ev.key === "F9" || (ev.altKey && (ev.key === "ArrowLeft" || ev.key === "ArrowRight"))) {
+    ev.preventDefault();
+    host.state.activeSide = ev.key === "ArrowLeft" ? "left" : ev.key === "ArrowRight" ? "right" : otherSide(side);
+    host.render();
+    return;
   }
-  const handler = (ev: KeyboardEvent) => {
-    if (!document.querySelector(".cmd-workspace")) {
-      window.removeEventListener("keydown", handler);
-      if (activeKeydownHandler === handler) activeKeydownHandler = null;
-      return;
-    }
-    if (document.querySelector("dialog[open]")) return;
-    const tgt = ev.target as HTMLElement | null;
-    if (tgt && (tgt.tagName === "INPUT" || tgt.tagName === "TEXTAREA" || tgt.tagName === "SELECT")) return;
-
-    const side = host.state.activeSide;
-    const tab = activeTab(getPane(host.state, side));
-    const vis = visibleEntries(tab);
-
-    if (ev.key === "Tab") {
+  if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === "t") {
+    ev.preventDefault();
+    addTabOp(host, side);
+    return;
+  }
+  if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === "w") {
+    ev.preventDefault();
+    closeTabOp(host, side);
+    return;
+  }
+  if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === "d") {
+    ev.preventDefault();
+    openHotlistOp(host, side);
+    return;
+  }
+  if (ev.altKey && ev.key === "Enter") {
+    ev.preventDefault();
+    void propertiesOp(host, side);
+    return;
+  }
+  if (ev.key === "ArrowDown" || ev.key === "ArrowUp") {
+    if (vis.length === 0) return;
+    ev.preventDefault();
+    const idx = Math.max(0, vis.findIndex((e) => e.path === tab.cursorPath));
+    const next = ev.key === "ArrowDown" ? Math.min(vis.length - 1, idx + 1) : Math.max(0, idx - 1);
+    tab.cursorPath = vis[next]!.path;
+    host.render();
+    return;
+  }
+  if (ev.key === " " || ev.key === "Insert") {
+    if (!tab.cursorPath || (tgt && tgt.tagName === "BUTTON")) return;
+    ev.preventDefault();
+    tab.selected = tab.selected.includes(tab.cursorPath)
+      ? tab.selected.filter((p) => p !== tab.cursorPath)
+      : [...tab.selected, tab.cursorPath];
+    host.render();
+    return;
+  }
+  if (ev.key === "Enter" && !ev.altKey && !ev.ctrlKey && !(tgt && tgt.tagName === "BUTTON")) {
+    const entry = vis.find((e) => e.path === tab.cursorPath);
+    if (entry) {
       ev.preventDefault();
-      host.state.activeSide = otherSide(side);
-      host.render();
-      return;
+      void viewEntryOp(host, side, entry);
     }
-    if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === "t") {
-      ev.preventDefault();
-      addTabOp(host, side);
-      return;
-    }
-    if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === "w") {
-      ev.preventDefault();
-      closeTabOp(host, side);
-      return;
-    }
-    if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === "d") {
-      ev.preventDefault();
-      openHotlistOp(host, side);
-      return;
-    }
-    if (ev.altKey && ev.key === "Enter") {
-      ev.preventDefault();
-      void propertiesOp(host, side);
-      return;
-    }
-    if (ev.key === "ArrowDown" || ev.key === "ArrowUp") {
-      if (vis.length === 0) return;
-      ev.preventDefault();
-      const idx = Math.max(0, vis.findIndex((e) => e.path === tab.cursorPath));
-      const next = ev.key === "ArrowDown" ? Math.min(vis.length - 1, idx + 1) : Math.max(0, idx - 1);
-      tab.cursorPath = vis[next]!.path;
-      host.render();
-      return;
-    }
-    if (ev.key === " " || ev.key === "Insert") {
-      if (!tab.cursorPath) return;
-      ev.preventDefault();
-      tab.selected = tab.selected.includes(tab.cursorPath)
-        ? tab.selected.filter((p) => p !== tab.cursorPath)
-        : [...tab.selected, tab.cursorPath];
-      host.render();
-      return;
-    }
-    if (ev.key === "Enter" && !ev.altKey && !ev.ctrlKey) {
-      const entry = vis.find((e) => e.path === tab.cursorPath);
-      if (entry) {
-        ev.preventDefault();
-        void viewEntryOp(host, side, entry);
-      }
-      return;
-    }
-    if (ev.key === "Backspace" && tab.parent) {
-      ev.preventDefault();
-      void loadTab(host, side, tab.parent);
-      return;
-    }
-    if (ev.key === "F3") { ev.preventDefault(); void viewEntryOp(host, side); return; }
-    if (ev.key === "F2" || (ev.shiftKey && ev.key === "F6")) { ev.preventDefault(); renameOp(host, side); return; }
-    if (ev.key === "F5") { ev.preventDefault(); void transferEntriesOp(host, side, otherSide(side), false); return; }
-    if (ev.key === "F6") { ev.preventDefault(); void transferEntriesOp(host, side, otherSide(side), true); return; }
-    if (ev.key === "F7") { ev.preventDefault(); mkdirOp(host, side); return; }
-    if (ev.key === "F8") { ev.preventDefault(); deleteOp(host, side); return; }
-  };
-  activeKeydownHandler = handler;
-  window.addEventListener("keydown", handler);
+    return;
+  }
+  if (ev.key === "Backspace" && tab.parent) {
+    ev.preventDefault();
+    void loadTab(host, side, tab.parent);
+    return;
+  }
+  if (ev.key === "F3") { ev.preventDefault(); void viewEntryOp(host, side); return; }
+  if (ev.key === "F2" || (ev.shiftKey && ev.key === "F6")) { ev.preventDefault(); renameOp(host, side); return; }
+  if (ev.key === "F5") { ev.preventDefault(); void transferEntriesOp(host, side, otherSide(side), false); return; }
+  if (ev.key === "F6") { ev.preventDefault(); void transferEntriesOp(host, side, otherSide(side), true); return; }
+  if (ev.key === "F7") { ev.preventDefault(); mkdirOp(host, side); return; }
+  if (ev.key === "F8") { ev.preventDefault(); deleteOp(host, side); }
 }
 
 export function renderCommanderView(host: CommanderHost, extraActions?: HTMLElement | null): HTMLElement {
-  bindCommanderKeys(host);
-
   const activeTransfers = Object.values(host.state.transfers);
   const transferBanner = activeTransfers.length > 0
     ? el(
@@ -158,7 +143,6 @@ export function renderCommanderView(host: CommanderHost, extraActions?: HTMLElem
     onRefresh: (side: "left" | "right") => { void loadTab(host, side); },
     onFilterChange: (side: "left" | "right", filter: string) => {
       activeTab(getPane(host.state, side)).filter = filter;
-      host.render();
     },
     onSortChange: (side: "left" | "right", col: "name" | "size" | "modified") => {
       const tb = activeTab(getPane(host.state, side));
@@ -198,15 +182,15 @@ export function renderCommanderView(host: CommanderHost, extraActions?: HTMLElem
   const fnBar = el(
     "div",
     { className: "cmd-fn-bar", role: "toolbar", "aria-label": "Commander function keys" },
-    fnBtn("F3", "View", () => { void viewEntryOp(host, activeSide); }, false),
-    fnBtn("F5", "Copy", () => { void transferEntriesOp(host, activeSide, otherSide(activeSide), false); }, oppTab.mode === "remote" && remoteWriteLocked),
-    fnBtn("F6", "Move", () => { void transferEntriesOp(host, activeSide, otherSide(activeSide), true); }, (activePaneTab.mode === "remote" || oppTab.mode === "remote") && remoteWriteLocked),
-    fnBtn("F7", "Mkdir", () => mkdirOp(host, activeSide), activePaneTab.mode === "remote" && remoteWriteLocked),
-    fnBtn("F8", "Delete", () => deleteOp(host, activeSide), activePaneTab.mode === "remote" && remoteWriteLocked),
-    fnBtn("F2", "Rename", () => renameOp(host, activeSide), activePaneTab.mode === "remote" && remoteWriteLocked),
-    fnBtn("Alt+Enter", "Properties", () => { void propertiesOp(host, activeSide); }, false),
-    fnBtn("Ctrl+D", "Hotlist", () => openHotlistOp(host, activeSide), false),
-    fnBtn("Tab", "Switch pane", () => { host.state.activeSide = otherSide(activeSide); host.render(); }, false),
+    fnBtn("F3", t("cmd.fnView"), () => { void viewEntryOp(host, activeSide); }, false),
+    fnBtn("F5", t("cmd.fnCopy"), () => { void transferEntriesOp(host, activeSide, otherSide(activeSide), false); }, oppTab.mode === "remote" && remoteWriteLocked),
+    fnBtn("F6", t("cmd.fnMove"), () => { void transferEntriesOp(host, activeSide, otherSide(activeSide), true); }, (activePaneTab.mode === "remote" || oppTab.mode === "remote") && remoteWriteLocked),
+    fnBtn("F7", t("cmd.fnMkdir"), () => mkdirOp(host, activeSide), activePaneTab.mode === "remote" && remoteWriteLocked),
+    fnBtn("F8", t("cmd.fnDelete"), () => deleteOp(host, activeSide), activePaneTab.mode === "remote" && remoteWriteLocked),
+    fnBtn("F2", t("cmd.fnRename"), () => renameOp(host, activeSide), activePaneTab.mode === "remote" && remoteWriteLocked),
+    fnBtn("Alt+Enter", t("cmd.fnProps"), () => { void propertiesOp(host, activeSide); }, false),
+    fnBtn("Ctrl+D", t("cmd.fnHotlist"), () => openHotlistOp(host, activeSide), false),
+    fnBtn("F9", t("cmd.fnSwitchPane"), () => { host.state.activeSide = otherSide(activeSide); host.render(); }, false),
   );
 
   const preview = host.state.inlinePreview;
@@ -234,6 +218,18 @@ export function renderCommanderView(host: CommanderHost, extraActions?: HTMLElem
       )
     : null;
 
+  const grid = el(
+    "div",
+    {
+      className: "cmd-grid",
+      tabIndex: 0,
+      "aria-label": "Dual-pane file list",
+      onKeydown: (ev: KeyboardEvent) => handleCommanderGridKeydown(host, ev),
+    },
+    renderCommanderPane("left", host.state.left, activeSide === "left", host.connected, host.interactiveShell, paneCb),
+    renderCommanderPane("right", host.state.right, activeSide === "right", host.connected, host.interactiveShell, paneCb),
+  );
+
   return el(
     "div",
     { className: "main-inner cmd-workspace", style: "max-width:1440px;" },
@@ -247,28 +243,23 @@ export function renderCommanderView(host: CommanderHost, extraActions?: HTMLElem
           "div",
           null,
           el("h2", null, t("files.commanderTitle")),
-          el("div", { className: "muted" }, "Dual-pane Local <-> Remote and Remote <-> Remote manager over pinned native OpenSSH with SHA-256 verification and drag-and-drop."),
+          el("div", { className: "muted" }, t("cmd.subtitle")),
         ),
         el(
           "div",
           { className: "row-actions" },
           host.isProd ? statusPill("warn", t("topbar.prodBadge")) : null,
-          statusPill(host.interactiveShell ? "ok" : "warn", host.interactiveShell ? "Read/Write (Interactive shell)" : "Read-Only (View)"),
+          statusPill(host.interactiveShell ? "ok" : "warn", host.interactiveShell ? t("cmd.modeRw") : t("cmd.modeRo")),
           extraActions ?? null,
         ),
       ),
       remoteWriteLocked
-        ? el("div", { className: "banner warn", role: "note" }, "Read-only mode: browsing, F3 Viewer, and downloads work under View. Enable Interactive shell in Access & checks for uploads (F5), move (F6), mkdir (F7), delete (F8), and chmod.")
+        ? el("div", { className: "banner warn", role: "note" }, t("cmd.roBanner"))
         : null,
     ),
     renderInlineHelp("files"),
     transferBanner,
-    el(
-      "div",
-      { className: "cmd-grid" },
-      renderCommanderPane("left", host.state.left, activeSide === "left", host.connected, host.interactiveShell, paneCb),
-      renderCommanderPane("right", host.state.right, activeSide === "right", host.connected, host.interactiveShell, paneCb),
-    ),
+    grid,
     fnBar,
     previewCard,
   );

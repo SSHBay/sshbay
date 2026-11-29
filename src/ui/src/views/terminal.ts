@@ -2,12 +2,17 @@ import "@xterm/xterm/css/xterm.css";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { el, icon, isProductionTag, statusPill } from "../dom";
-import { renderDetachButton } from "../detached-pane";
 import { t } from "../i18n";
 import type { CommandSnippet, LiveServerSnapshot, TerminalSessionInfo } from "../types";
 import { renderInlineHelp } from "./help-panel";
+import { attachTerminalFileDrop, installGlobalDropGuard } from "./terminal-drop";
 import { renderTerminalSnippets, type SnippetDraftState } from "./terminal-snippets";
-import { createSearchStrip, exportTerminalTranscript } from "./terminal-toolbar";
+import {
+  createSearchStrip,
+  exportTerminalTranscript,
+  renderTerminalHeaderCard,
+  TerminalReplayGate,
+} from "./terminal-toolbar";
 
 interface MountedTerminal {
   info: TerminalSessionInfo;
@@ -30,12 +35,15 @@ export interface TerminalControllerCallbacks {
   onEnableShell: () => Promise<void>;
   onOpenAccess: () => void;
   onDetach?: () => void;
+  onFlash?: (tone: "ok" | "err" | "warn", text: string, err?: unknown) => void;
+  canUpload?: (serverId: string) => boolean;
 }
 
 /** Persistent xterm.js controller so terminal buffers survive view switches cleanly. */
 export class TerminalController {
   private readonly mounted = new Map<string, MountedTerminal>();
   private readonly pendingOutput = new Map<string, string[]>();
+  private readonly replayGate = new TerminalReplayGate();
   private readonly earlyClosed = new Set<string>();
   private serverTags: Record<string, string> = {};
   private activeId: string | null = null;
@@ -60,6 +68,7 @@ export class TerminalController {
   );
 
   constructor(private readonly cb: TerminalControllerCallbacks) {
+    installGlobalDropGuard();
     this.container.append(this.headerSlot, this.tabsSlot, this.toolsSlot, this.broadcastSlot, this.searchStrip.element, this.stageSlot, this.emptySlot, this.snippetsSlot, this.helpSlot);
   }
 
@@ -81,70 +90,14 @@ export class TerminalController {
   updateHeader(snap: LiveServerSnapshot | null, busy: boolean, isProd = false): void {
     this.headerSlot.replaceChildren();
     if (!snap) return;
-    const shellEnabled = snap.profile.access.interactiveShell;
-    const canOpen = snap.connection.state === "connected" && snap.profile.access.view && shellEnabled;
-    const notice = !shellEnabled
-      ? `Interactive shell is disabled for ${snap.profile.displayName}. Enable it right here or manage permissions in Access & checks.`
-      : snap.connection.state !== "connected"
-        ? `Connect ${snap.profile.displayName} before opening a terminal.`
-        : "Interactive shells inherit the actual permissions and sudo rules of your SSH account.";
-
-    const actionEl = !shellEnabled
-      ? el(
-          "div",
-          { className: "row-actions" },
-          el(
-            "button",
-            {
-              type: "button",
-              className: "btn primary",
-              disabled: busy,
-              onClick: () => { void this.cb.onEnableShell(); },
-            },
-            icon("terminal", 15),
-            busy ? "Enabling..." : "Enable interactive shell",
-          ),
-          el(
-            "button",
-            {
-              type: "button",
-              className: "btn",
-              disabled: busy,
-              onClick: () => { this.cb.onOpenAccess(); },
-            },
-            "Access & checks",
-          ),
-        )
-      : el(
-          "button",
-          {
-            type: "button",
-            className: "btn primary",
-            disabled: !canOpen || busy,
-            onClick: async () => {
-              const info = await this.cb.onOpen(110, 32);
-              if (info) this.attach(info);
-            },
-          },
-          icon("terminal", 15),
-          busy ? "Opening..." : `Open SSH terminal for ${snap.profile.displayName}`,
-        );
-
-    const popOutBtn = this.cb.onDetach
-      ? renderDetachButton(`Pop out Terminal for ${snap.profile.displayName}`, this.cb.onDetach)
-      : null;
-
     this.headerSlot.appendChild(
-      el(
-        "section",
-        { className: isProd ? "card env-prod" : "card" },
-        el(
-          "div",
-          { className: "card-head" },
-          el("div", null, el("div", { className: "row-actions" }, el("h2", null, t("terminal.title")), isProd ? statusPill("warn", t("topbar.prodBadge")) : null), el("div", { className: "muted" }, notice)),
-          el("div", { className: "row-actions" }, actionEl, popOutBtn),
-        ),
-      ),
+      renderTerminalHeaderCard(snap, busy, isProd, {
+        onEnableShell: () => { void this.cb.onEnableShell(); },
+        onOpenAccess: () => { this.cb.onOpenAccess(); },
+        onOpenTerminal: () => this.cb.onOpen(110, 32),
+        onAttached: (info) => this.attach(info),
+        onDetach: this.cb.onDetach,
+      }),
     );
   }
 
@@ -196,6 +149,11 @@ export class TerminalController {
       ),
     );
     const shell = el("div", { className: isProd ? "terminal-shell env-prod" : "terminal-shell" }, termBar, viewport);
+    attachTerminalFileDrop(shell, info, {
+      isProd: (sid) => isProductionTag(this.serverTags[sid]),
+      canUpload: (sid) => (this.cb.canUpload ? this.cb.canUpload(sid) : true),
+      onFlash: (tone, msg, err) => { this.cb.onFlash?.(tone, msg, err); },
+    });
 
     this.stageSlot.appendChild(shell);
     term.open(viewport);
@@ -235,7 +193,7 @@ export class TerminalController {
     const queued = this.pendingOutput.get(info.sessionId);
     if (queued) {
       this.pendingOutput.delete(info.sessionId);
-      for (const b64 of queued) this.writeBase64(info.sessionId, b64);
+      for (const b64 of queued) this.writeRawBase64(entry, b64);
     }
     if (this.earlyClosed.delete(info.sessionId)) {
       this.remove(info.sessionId);
@@ -248,7 +206,21 @@ export class TerminalController {
     });
   }
 
-  writeBase64(sessionId: string, base64: string): void {
+  beginReplay(sessionId: string): void {
+    this.replayGate.begin(sessionId);
+  }
+
+  applyReplay(sessionId: string, base64: string, seq: number): void {
+    const chunks = this.replayGate.finish(sessionId, base64, seq);
+    for (const chunk of chunks) this.deliverBase64(sessionId, chunk);
+  }
+
+  writeBase64(sessionId: string, base64: string, seq?: number): void {
+    if (!this.replayGate.acceptLive(sessionId, base64, seq)) return;
+    this.deliverBase64(sessionId, base64);
+  }
+
+  private deliverBase64(sessionId: string, base64: string): void {
     const entry = this.mounted.get(sessionId);
     if (!entry) {
       const list = this.pendingOutput.get(sessionId) ?? [];
@@ -258,6 +230,10 @@ export class TerminalController {
       }
       return;
     }
+    this.writeRawBase64(entry, base64);
+  }
+
+  private writeRawBase64(entry: MountedTerminal, base64: string): void {
     const bin = atob(base64);
     const bytes = new Uint8Array(bin.length);
     for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
@@ -265,6 +241,7 @@ export class TerminalController {
   }
 
   remove(sessionId: string): void {
+    this.replayGate.clear(sessionId);
     const entry = this.mounted.get(sessionId);
     if (!entry) {
       this.pendingOutput.delete(sessionId);
@@ -449,22 +426,21 @@ export class TerminalController {
             className: this.broadcastMode ? "btn danger sm" : "btn sm",
             "aria-pressed": this.broadcastMode ? "true" : "false",
             onClick: () => { this.broadcastMode = !this.broadcastMode; this.syncVisibility(); },
-          }, this.broadcastMode ? "Broadcast input: ON" : "Broadcast input"),
+          }, this.broadcastMode ? t("term.broadcastOn") : t("term.broadcastOff")),
         );
       }
       if (isSplit && this.broadcastMode && secondaryId) {
         const pProd = Boolean(cur && isProductionTag(this.serverTags[cur.info.serverId]));
         const sEntry = this.mounted.get(secondaryId);
         const sProd = Boolean(sEntry && isProductionTag(this.serverTags[sEntry.info.serverId]));
-        const msg = pProd || sProd
-          ? "PRODUCTION WARNING: Broadcast input is ON and includes a Production server! Every keystroke and snippet is sent to BOTH visible panes simultaneously."
-          : "Broadcast input is ON: every keystroke and snippet is sent to BOTH visible panes simultaneously.";
+        const hasProd = pProd || sProd;
+        const msg = hasProd ? t("term.broadcastProdWarn") : t("term.broadcastWarn");
         this.broadcastSlot.appendChild(
           el(
             "div",
-            { className: "broadcast-banner", role: "status" },
+            { className: "broadcast-banner", role: hasProd ? "alert" : "status" },
             el("strong", null, msg),
-            el("button", { type: "button", className: "btn sm", onClick: () => this.resetBroadcast() }, "Turn off broadcast"),
+            el("button", { type: "button", className: "btn sm", onClick: () => this.resetBroadcast() }, t("term.broadcastTurnOff")),
           ),
         );
       }

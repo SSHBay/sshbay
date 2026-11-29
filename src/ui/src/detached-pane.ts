@@ -59,7 +59,7 @@ export function findDetachedPane(
   serverId: string | null,
   targetId?: string,
 ): DetachedPaneInfo | undefined {
-  if (!serverId || !Array.isArray(panes)) return undefined;
+  if (!isDesktopRuntime() || !serverId || !Array.isArray(panes)) return undefined;
   return panes.find(
     (p) => p.pane === pane && p.serverId === serverId && (!targetId || p.targetId === targetId),
   );
@@ -117,10 +117,28 @@ export interface DetachHost {
 }
 
 export async function loadDetachedPanesOp(ctx: RouterContext): Promise<void> {
+  if (!isDesktopRuntime()) {
+    ctx.detachedPanes = [];
+    return;
+  }
   try {
     const list = await api.listDetachedPanes();
     ctx.detachedPanes = Array.isArray(list) ? list : [];
   } catch { ctx.detachedPanes = []; }
+}
+
+export async function rehydrateLiveLogOp(ctx: RouterContext): Promise<void> {
+  if (!ctx.serverId) return;
+  try {
+    const streams = await api.listLogStreams();
+    const match = Array.isArray(streams)
+      ? streams.find((s) => s.serverId === ctx.serverId)
+      : undefined;
+    if (match && ctx.liveLogState.active?.streamId !== match.streamId) {
+      ctx.liveLogState.active = match;
+      ctx.liveLogState.closedReason = null;
+    }
+  } catch { /* ignore */ }
 }
 
 export async function detachPaneOp(
@@ -152,6 +170,7 @@ export async function dockDetachedPaneOp(host: DetachHost, label: string): Promi
     await api.dockToolPane(label);
     host.ctx.detachedPanes = host.ctx.detachedPanes.filter((p) => p.label !== label);
     if (label.startsWith("pane-terminal-")) await host.hydrateTerminals();
+    if (label.startsWith("pane-logs-")) await rehydrateLiveLogOp(host.ctx);
     host.renderBody();
   } catch (err) { host.flash("err", errMsg(err), err); }
 }

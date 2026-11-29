@@ -312,6 +312,18 @@ pub async fn handle_connection(
         if req.cmd.len() > 128 {
             return write_json(&mut stream, 400, r#"{"code":"invalidCommand"}"#, port).await;
         }
+        if matches!(
+            req.cmd.as_str(),
+            "detach_tool_pane" | "focus_detached_pane" | "dock_tool_pane"
+        ) {
+            return write_json(
+                &mut stream,
+                403,
+                r#"{"code":"desktopOnlyCommand","message":"Detached window controls are only available in the SSHBay desktop app."}"#,
+                port,
+            )
+            .await;
+        }
         return match dispatch(req.cmd, req.args).await {
             Ok(val) => write_json(&mut stream, 200, &serde_json::to_string(&val).unwrap_or_else(|_| "null".into()), port).await,
             Err(err) => {

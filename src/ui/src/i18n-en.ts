@@ -1,3 +1,5 @@
+import { EN_WAVE2_STRINGS } from "./i18n-en-wave2";
+
 export interface LocalePack {
   code: string;
   name: string;
@@ -134,7 +136,7 @@ export const EN_STRINGS: Record<string, string> = {
   "err.hostKey.why": "The server's SSH host key is missing from ~/.ssh/known_hosts or changed since it was pinned.",
   "err.hostKey.what": "Verify the fingerprint via native OpenSSH and run Test SSH & agent before reconnecting.",
   "err.sshAuth.why": "OpenSSH public-key authentication failed or the SSH connection timed out.",
-  "err.sshAuth.what": "Unlock your key in Windows ssh-agent, check host reachability, and run Test SSH & agent.",
+  "err.sshAuth.what": "Load your key in Windows ssh-agent, check host reachability, and run Test SSH & agent.",
   "err.tunnel.why": "The requested tunnel port is already in use locally or the tunnel parameters are outside the loopback rules.",
   "err.tunnel.what": "Choose a free local port (1024-65535) or review the Tunnel guide for -L, -R, and -D rules.",
   "err.act.openHelper": "Open helper setup",
@@ -148,4 +150,5 @@ export const EN_STRINGS: Record<string, string> = {
   "pane.popOut": "Pop out",
   "pane.focusWindow": "Focus window",
   "pane.dockBack": "Dock back",
+  ...EN_WAVE2_STRINGS,
 };

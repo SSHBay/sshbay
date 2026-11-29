@@ -19,34 +19,34 @@ export function renderScheduleFirewallCard(
     el(
       "div",
       null,
-      el("h2", null, "Firewall rules, systemd timers & cron (read-only)"),
+      el("h2", null, t("insp.title")),
       el(
         "div",
         { className: "muted" },
         report
           ? `Observed ${formatAge(report.observedAt)} · UFW ${report.firewall.status} · ${report.timers.length} timer(s) · ${report.cronJobs.length} cron job(s)`
-          : "Inspect structured UFW rules, scheduled systemd timers, and crontab entries without modifying the host.",
+          : t("insp.subtitle"),
       ),
     ),
     el(
       "button",
       { type: "button", className: "btn sm", disabled: !connected || loading, onClick: onRefresh },
       icon("refresh", 14),
-      loading ? "Inspecting..." : "Inspect timers, cron & UFW",
+      loading ? t("insp.inspecting") : t("insp.inspectBtn"),
     ),
   );
 
   if (!connected) {
-    return el("section", { className: "card" }, header, el("p", { className: "muted" }, "Connect this server to inspect firewall rules, systemd timers, and cron jobs."));
+    return el("section", { className: "card" }, header, el("p", { className: "muted" }, t("insp.connectHint")));
   }
   if (!report) {
-    return el("section", { className: "card" }, header, el("p", { className: "muted" }, loading ? "Collecting timers, cron, and UFW posture..." : "Click Inspect timers, cron & UFW to load a read-only snapshot."));
+    return el("section", { className: "card" }, header, el("p", { className: "muted" }, loading ? "Collecting timers, cron, and UFW posture..." : t("insp.emptyHint")));
   }
 
   const tabs: [ScheduleInspectorTab, string, number][] = [
-    ["firewall", "UFW / Firewall", report.firewall.rules.length],
-    ["timers", "Systemd timers", report.timers.length],
-    ["cron", "Cron jobs", report.cronJobs.length],
+    ["firewall", t("insp.tabFirewall"), report.firewall.rules.length],
+    ["timers", t("insp.tabTimers"), report.timers.length],
+    ["cron", t("insp.tabCron"), report.cronJobs.length],
   ];
   const tabRow = el(
     "div",
@@ -99,7 +99,7 @@ export function renderScheduleFirewallCard(
               ),
             ),
           )
-        : el("p", { className: "muted" }, "No explicit UFW rules returned (or sudo is required for verbose rules on this host)."),
+        : el("p", { className: "muted" }, t("insp.noUfwRules")),
     );
   } else if (activeTab === "timers") {
     body = report.timers.length > 0
@@ -127,7 +127,7 @@ export function renderScheduleFirewallCard(
             ),
           ),
         )
-      : el("p", { className: "muted" }, "No systemd timers returned.");
+      : el("p", { className: "muted" }, t("insp.noTimers"));
   } else {
     body = report.cronJobs.length > 0
       ? el(
@@ -153,7 +153,7 @@ export function renderScheduleFirewallCard(
             ),
           ),
         )
-      : el("p", { className: "muted" }, "No readable user or /etc/cron.d jobs found.");
+      : el("p", { className: "muted" }, t("insp.noCron"));
   }
 
   return el("section", { className: "card" }, header, tabRow, body);
@@ -176,14 +176,14 @@ export function renderSshAgentInspectorCard(
       el(
         "div",
         null,
-        el("div", { className: "row-actions" }, el("h2", null, "Local Windows SSH-Agent Key Inspector"), statusPill(tone, badge)),
-        el("div", { className: "muted" }, "Read-only ssh-add -L inspection showing public-key types, SHA-256 fingerprints, and comments only. Private keys are never read."),
+        el("div", { className: "row-actions" }, el("h2", null, t("insp.agentTitle")), statusPill(tone, badge)),
+        el("div", { className: "muted" }, t("insp.agentSubtitle")),
       ),
       el(
         "button",
         { type: "button", className: "btn sm", disabled: loading, onClick: onInspect },
         icon("refresh", 14),
-        loading ? "Checking..." : "Inspect ssh-agent keys",
+        loading ? t("insp.agentChecking") : t("insp.agentBtn"),
       ),
     ),
     report ? el("p", { className: "muted" }, report.detail) : null,

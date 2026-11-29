@@ -20,7 +20,7 @@ pub async fn dispatch_wave2(state: Arc<AppState>, cmd: &str, args: Value) -> Opt
                 state
                     .terminals
                     .read_replay_base64(&input.session_id)
-                    .map(|data| json!({ "sessionId": input.session_id, "data": data })),
+                    .map(|(data, seq)| json!({ "sessionId": input.session_id, "data": data, "seq": seq })),
             )
         }
         "list_detached_panes" => {

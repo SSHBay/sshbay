@@ -1,12 +1,13 @@
 //! Cancellable live log streaming (`journalctl -f` / `docker|podman logs -f`) over pinned OpenSSH (OS-09).
-//! Enforces strict target validation, runtime cap (30 min), host-key verification, and cleanup on disconnect/lock.
+//! Enforces strict target validation, runtime cap (30 min), bounded line reading, batched flushing,
+//! early host-key verification before emitting data, and cleanup on disconnect/close/lock.
 
+use crate::commander_types::verified_fresh_binding;
 use crate::containers::{validate_container_id, validate_runtime};
 use crate::error::{AppError, AppResult};
 use crate::observations::ObservationManager;
 use crate::ssh::{
-    acquire_pinned_known_hosts, resolve_binding, ssh_executable, verified_fingerprint_from_stderr,
-    REQUIRED_OPTIONS,
+    acquire_pinned_known_hosts, ssh_executable, verified_fingerprint_from_stderr, REQUIRED_OPTIONS,
 };
 use crate::storage::Store;
 use regex::Regex;
@@ -16,7 +17,8 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::{Arc, Mutex, OnceLock};
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
+use std::time::Duration;
+use tokio::io::AsyncReadExt;
 use tokio::process::Command;
 use tokio::sync::{broadcast, oneshot};
 use uuid::Uuid;
@@ -24,6 +26,10 @@ use uuid::Uuid;
 const MAX_LOG_STREAMS: usize = 6;
 const MAX_STREAM_SECS: u64 = 1800;
 const MAX_LINE_CHARS: usize = 512;
+const MAX_RAW_LINE_BYTES: usize = 4096;
+const BATCH_FLUSH_LINES: usize = 64;
+const BATCH_FLUSH_MS: u64 = 75;
+const PRE_VERIFY_BUFFER_CAP: usize = 256;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -98,6 +104,64 @@ pub fn sanitize_log_line(raw: &str) -> String {
         .collect()
 }
 
+/// O(1)-memory incremental line splitter capping each raw line at `max_bytes`
+/// and splitting on both `\n` and `\r` (coalescing `\r\n`).
+pub(crate) struct BoundedLineSplitter {
+    buf: Vec<u8>,
+    max_bytes: usize,
+    discarding: bool,
+    last_was_cr: bool,
+}
+
+impl BoundedLineSplitter {
+    pub(crate) fn new(max_bytes: usize) -> Self {
+        Self {
+            buf: Vec::with_capacity(256),
+            max_bytes,
+            discarding: false,
+            last_was_cr: false,
+        }
+    }
+
+    pub(crate) fn push(&mut self, chunk: &[u8]) -> Vec<String> {
+        let mut lines = Vec::new();
+        for &b in chunk {
+            if b == b'\n' && self.last_was_cr {
+                self.last_was_cr = false;
+                continue;
+            }
+            self.last_was_cr = b == b'\r';
+            if b == b'\n' || b == b'\r' {
+                let text = String::from_utf8_lossy(&self.buf);
+                lines.push(sanitize_log_line(&text));
+                self.buf.clear();
+                self.discarding = false;
+                continue;
+            }
+            if !self.discarding {
+                if self.buf.len() < self.max_bytes {
+                    self.buf.push(b);
+                } else {
+                    self.discarding = true;
+                }
+            }
+        }
+        lines
+    }
+
+    pub(crate) fn flush(&mut self) -> Option<String> {
+        if self.buf.is_empty() {
+            return None;
+        }
+        let text = String::from_utf8_lossy(&self.buf);
+        let out = sanitize_log_line(&text);
+        self.buf.clear();
+        self.discarding = false;
+        self.last_was_cr = false;
+        Some(out)
+    }
+}
+
 impl LogStreamManager {
     pub fn new(
         data_dir: PathBuf,
@@ -134,11 +198,7 @@ impl LogStreamManager {
         if self.streams.lock().unwrap().len() >= MAX_LOG_STREAMS {
             return Err(AppError::conflict("logStreamQuota", "Maximum concurrent live log streams reached (6)."));
         }
-        let (binding, target, _) = self.observations.verified_binding(server_id)?;
-        let fresh = resolve_binding(&binding).await?;
-        if fresh.account != target.account || fresh.endpoint() != target.endpoint {
-            return Err(AppError::conflict("configurationDrift", "OpenSSH alias configuration changed."));
-        }
+        let (fresh, target) = verified_fresh_binding(&self.observations, server_id).await?;
         let lease = acquire_pinned_known_hosts(&self.data_dir, &fresh, &target.host_key)?;
         let ssh = ssh_executable()?;
 
@@ -175,7 +235,7 @@ impl LogStreamManager {
         let mut child = cmd
             .spawn()
             .map_err(|_| AppError::unavailable("nativeClientUnavailable", "Could not start OpenSSH log stream."))?;
-        let stdout = child.stdout.take().unwrap();
+        let mut stdout = child.stdout.take().unwrap();
         let mut stderr = child.stderr.take().unwrap();
 
         let stream_id = Uuid::new_v4().to_string();
@@ -203,27 +263,50 @@ impl LogStreamManager {
 
         tokio::spawn(async move {
             let _lease = lease;
+            let (hk_tx, mut hk_rx) = oneshot::channel::<bool>();
+            let expected_hk_task = expected_hk.clone();
             let stderr_task = tokio::spawn(async move {
                 let mut acc = Vec::new();
                 let mut buf = [0u8; 2048];
-                while acc.len() < 32 * 1024 {
+                let mut tx_opt = Some(hk_tx);
+                loop {
                     match stderr.read(&mut buf).await {
                         Ok(0) | Err(_) => break,
-                        Ok(n) => acc.extend_from_slice(&buf[..n]),
+                        Ok(n) => {
+                            if acc.len() < 32 * 1024 {
+                                let take = (32 * 1024 - acc.len()).min(n);
+                                acc.extend_from_slice(&buf[..take]);
+                                if let Some(tx) = tx_opt.take() {
+                                    let text = String::from_utf8_lossy(&acc);
+                                    if let Some(fp) = verified_fingerprint_from_stderr(&text) {
+                                        let _ = tx.send(fp == expected_hk_task);
+                                    } else {
+                                        tx_opt = Some(tx);
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
-                String::from_utf8_lossy(&acc).into_owned()
+                if let Some(tx) = tx_opt.take() {
+                    let text = String::from_utf8_lossy(&acc);
+                    let ok = verified_fingerprint_from_stderr(&text).as_deref() == Some(expected_hk_task.as_str());
+                    let _ = tx.send(ok);
+                }
             });
 
-            let mut reader = BufReader::new(stdout);
-            let mut line = String::new();
+            let mut splitter = BoundedLineSplitter::new(MAX_RAW_LINE_BYTES);
+            let mut chunk_buf = [0u8; 4096];
             let mut batch: Vec<String> = Vec::new();
+            let mut pre_verify_buf: Vec<String> = Vec::new();
+            let mut host_key_verified = false;
             let mut reason = "ended".to_string();
-            let deadline = tokio::time::sleep(std::time::Duration::from_secs(MAX_STREAM_SECS));
+            let deadline = tokio::time::sleep(Duration::from_secs(MAX_STREAM_SECS));
             tokio::pin!(deadline);
+            let mut flush_tick = tokio::time::interval(Duration::from_millis(BATCH_FLUSH_MS));
+            flush_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
             loop {
-                line.clear();
                 tokio::select! {
                     _ = &mut stop_rx => {
                         reason = "stopped".into();
@@ -235,29 +318,76 @@ impl LogStreamManager {
                         let _ = child.kill().await;
                         break;
                     }
-                    res = reader.read_line(&mut line) => {
+                    hk_res = &mut hk_rx, if !host_key_verified => {
+                        if matches!(hk_res, Ok(true)) {
+                            host_key_verified = true;
+                            batch.append(&mut pre_verify_buf);
+                            if batch.len() >= BATCH_FLUSH_LINES {
+                                let _ = events_tx.send((
+                                    "log-stream-data".into(),
+                                    json!({ "streamId": sid, "lines": std::mem::take(&mut batch) }),
+                                ));
+                            }
+                        } else {
+                            reason = "host-key-unverified".into();
+                            pre_verify_buf.clear();
+                            let _ = child.kill().await;
+                            break;
+                        }
+                    }
+                    _ = flush_tick.tick() => {
+                        if host_key_verified && !batch.is_empty() {
+                            let _ = events_tx.send((
+                                "log-stream-data".into(),
+                                json!({ "streamId": sid, "lines": std::mem::take(&mut batch) }),
+                            ));
+                        }
+                    }
+                    res = stdout.read(&mut chunk_buf) => {
                         match res {
                             Ok(0) | Err(_) => break,
-                            Ok(_) => {
-                                batch.push(sanitize_log_line(&line));
-                                if batch.len() >= 16 || !line.is_empty() {
-                                    let _ = events_tx.send((
-                                        "log-stream-data".into(),
-                                        json!({ "streamId": sid, "lines": std::mem::take(&mut batch) }),
-                                    ));
+                            Ok(n) => {
+                                for ln in splitter.push(&chunk_buf[..n]) {
+                                    if host_key_verified {
+                                        batch.push(ln);
+                                        if batch.len() >= BATCH_FLUSH_LINES {
+                                            let _ = events_tx.send((
+                                                "log-stream-data".into(),
+                                                json!({ "streamId": sid, "lines": std::mem::take(&mut batch) }),
+                                            ));
+                                        }
+                                    } else if pre_verify_buf.len() < PRE_VERIFY_BUFFER_CAP {
+                                        pre_verify_buf.push(ln);
+                                    }
                                 }
                             }
                         }
                     }
                 }
             }
-            if !batch.is_empty() {
-                let _ = events_tx.send(("log-stream-data".into(), json!({ "streamId": sid, "lines": batch })));
+            if let Some(tail_line) = splitter.flush() {
+                if host_key_verified {
+                    batch.push(tail_line);
+                } else if pre_verify_buf.len() < PRE_VERIFY_BUFFER_CAP {
+                    pre_verify_buf.push(tail_line);
+                }
             }
             let _ = child.wait().await;
-            let stderr_str = stderr_task.await.unwrap_or_default();
-            if reason == "ended" && !stderr_str.is_empty() && verified_fingerprint_from_stderr(&stderr_str).as_deref() != Some(expected_hk.as_str()) {
-                reason = "host-key-unverified".into();
+            let _ = stderr_task.await;
+            if !host_key_verified && reason == "ended" {
+                match hk_rx.try_recv() {
+                    Ok(true) => {
+                        host_key_verified = true;
+                        batch.append(&mut pre_verify_buf);
+                    }
+                    _ => {
+                        reason = "host-key-unverified".into();
+                        pre_verify_buf.clear();
+                    }
+                }
+            }
+            if host_key_verified && !batch.is_empty() {
+                let _ = events_tx.send(("log-stream-data".into(), json!({ "streamId": sid, "lines": batch })));
             }
             streams_ref.lock().unwrap().remove(&sid);
             let _ = events_tx.send(("log-stream-closed".into(), json!({ "streamId": sid, "reason": reason })));
@@ -277,12 +407,19 @@ impl LogStreamManager {
     }
 
     pub fn stop_for_server(&self, server_id: &str) {
+        self.stop_matching(server_id, None);
+    }
+
+    pub fn stop_matching(&self, server_id: &str, target_id: Option<&str>) {
         let ids: Vec<String> = self
             .streams
             .lock()
             .unwrap()
             .values()
-            .filter(|s| s.info.server_id == server_id)
+            .filter(|s| {
+                s.info.server_id == server_id
+                    && target_id.map(|tid| s.info.target_id == tid).unwrap_or(true)
+            })
             .map(|s| s.info.stream_id.clone())
             .collect();
         for id in ids {
@@ -319,5 +456,17 @@ mod tests {
         assert!(build_follow_remote_cmd("container", "bad;id", Some("docker"), 50).is_err());
         assert!(build_follow_remote_cmd("custom", "x", None, 50).is_err());
         assert_eq!(sanitize_log_line("hello\x07\x1bworld\r\n"), "helloworld");
+    }
+
+    #[test]
+    fn bounded_line_splitter_caps_overlong_lines_and_splits_cr_lf() {
+        let mut sp = BoundedLineSplitter::new(4096);
+        let mut payload = vec![b'X'; 20_000];
+        payload.extend_from_slice(b"\r\nsecond\rthird");
+        let lines = sp.push(&payload);
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[0].len(), MAX_LINE_CHARS);
+        assert_eq!(lines[1], "second");
+        assert_eq!(sp.flush().as_deref(), Some("third"));
     }
 }

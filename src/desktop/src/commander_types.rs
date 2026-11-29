@@ -1,8 +1,10 @@
 //! Shared types, streaming SSH spawner, and hex-dump formatter for SSHBay Commander.
 
-use crate::collector_scripts::wrap_python;
+use crate::collector_scripts::wrap_python_timeout;
 use crate::error::{AppError, AppResult};
-use crate::ssh::{ssh_executable, PinnedKnownHostsLease, SshAliasBinding, REQUIRED_OPTIONS};
+use crate::observations::ObservationManager;
+use crate::ssh::{resolve_binding, ssh_executable, PinnedKnownHostsLease, SshAliasBinding, REQUIRED_OPTIONS};
+use crate::storage::VerifiedTarget;
 use serde::{Deserialize, Serialize};
 use std::path::{Component, PathBuf};
 use std::process::Stdio;
@@ -118,7 +120,8 @@ pub fn format_hex_dump(bytes: &[u8]) -> String {
     out
 }
 
-pub const REMOTE_UPLOAD_PY: &str = r#"import hashlib, json, os, secrets, sys
+pub const REMOTE_UPLOAD_PY: &str = r#"import hashlib, json, os, secrets, signal, sys
+signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))
 hdr_raw = sys.stdin.buffer.readline()
 if not hdr_raw:
     print(json.dumps({'ok': False, 'code': 'invalidStream', 'message': 'Missing upload header.'}))
@@ -136,12 +139,17 @@ if not os.path.isdir(real_dir):
     print(json.dumps({'ok': False, 'code': 'notADirectory', 'message': 'Destination directory does not exist.'}))
     sys.exit(0)
 final_path = os.path.join(real_dir, name)
-if os.path.lexists(final_path) and not overwrite:
-    print(json.dumps({'ok': False, 'code': 'fileExists', 'message': 'Destination file already exists.'}))
-    sys.exit(0)
+if os.path.lexists(final_path):
+    if not overwrite:
+        print(json.dumps({'ok': False, 'code': 'fileExists', 'message': 'Destination file already exists.'}))
+        sys.exit(0)
+    if os.path.isdir(final_path) and not os.path.islink(final_path):
+        print(json.dumps({'ok': False, 'code': 'fileExists', 'message': 'Cannot overwrite an existing directory.'}))
+        sys.exit(0)
 tmp_path = os.path.join(real_dir, f'.sshbay-up-{os.getpid()}-{secrets.token_hex(6)}.tmp')
 h = hashlib.sha256()
 written = 0
+moved = False
 try:
     with open(tmp_path, 'wb') as f:
         while written < expected:
@@ -155,14 +163,20 @@ try:
         raise IOError(f'Incomplete upload: {written}/{expected} bytes.')
     if os.path.lexists(final_path) and not overwrite:
         raise FileExistsError('Destination file already exists.')
+    if os.path.lexists(final_path) and os.path.isdir(final_path) and not os.path.islink(final_path):
+        raise FileExistsError('Cannot overwrite an existing directory.')
     os.replace(tmp_path, final_path)
+    moved = True
     print(json.dumps({'ok': True, 'path': final_path, 'size': written, 'sha256': h.hexdigest()}, separators=(',', ':')))
 except Exception as e:
-    try:
-        if os.path.exists(tmp_path): os.unlink(tmp_path)
-    except OSError:
-        pass
-    print(json.dumps({'ok': False, 'code': 'uploadFailed', 'message': str(e)}, separators=(',', ':')))
+    code = 'fileExists' if isinstance(e, FileExistsError) else 'uploadFailed'
+    print(json.dumps({'ok': False, 'code': code, 'message': str(e)}, separators=(',', ':')))
+finally:
+    if not moved:
+        try:
+            if os.path.exists(tmp_path): os.unlink(tmp_path)
+        except OSError:
+            pass
 "#;
 
 pub const REMOTE_DOWNLOAD_PY: &str = r#"import hashlib, json, os, stat, sys
@@ -212,10 +226,12 @@ pub fn spawn_streaming_ssh(binding: &SshAliasBinding, lease: &PinnedKnownHostsLe
     args.extend([
         "-o".into(), "GlobalKnownHostsFile=none".into(),
         "-o".into(), format!("UserKnownHostsFile=\"{kh}\""),
+        "-o".into(), "ServerAliveInterval=15".into(),
+        "-o".into(), "ServerAliveCountMax=2".into(),
         "-v".into(), "-o".into(), "LogLevel=DEBUG1".into(),
     ]);
     binding.push_target_args(&mut args);
-    args.push(wrap_python(py_script));
+    args.push(wrap_python_timeout(py_script, 3600));
 
     let mut cmd = Command::new(ssh);
     cmd.args(&args)
@@ -236,7 +252,7 @@ pub fn spawn_streaming_ssh(binding: &SshAliasBinding, lease: &PinnedKnownHostsLe
         .map_err(|_| AppError::unavailable("nativeClientUnavailable", "Could not start native OpenSSH streaming process."))
 }
 
-pub fn validate_local_transfer_path(raw: &str) -> AppResult<PathBuf> {
+pub fn validate_local_disk_path(raw: &str) -> AppResult<PathBuf> {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed.len() > 1024 || trimmed.chars().any(|c| c.is_control() || c == '\0') {
         return Err(AppError::bad_request("invalidPath", "Enter a valid local path."));
@@ -245,7 +261,40 @@ pub fn validate_local_transfer_path(raw: &str) -> AppResult<PathBuf> {
     if !p.is_absolute() || p.components().any(|c| matches!(c, Component::ParentDir)) {
         return Err(AppError::bad_request("invalidPath", "Local path must be absolute and without '..'."));
     }
+    #[cfg(windows)]
+    {
+        use std::path::Prefix;
+        match p.components().next() {
+            Some(Component::Prefix(pref))
+                if matches!(pref.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_)) => {}
+            _ => {
+                return Err(AppError::bad_request(
+                    "invalidPath",
+                    "Only local drive paths are allowed (UNC and device paths are blocked).",
+                ));
+            }
+        }
+    }
     Ok(p)
+}
+
+pub fn validate_local_transfer_path(raw: &str) -> AppResult<PathBuf> {
+    validate_local_disk_path(raw)
+}
+
+pub async fn verified_fresh_binding(
+    observations: &ObservationManager,
+    server_id: &str,
+) -> AppResult<(SshAliasBinding, VerifiedTarget)> {
+    let (binding, target, _) = observations.verified_binding(server_id)?;
+    let fresh = resolve_binding(&binding).await?;
+    if fresh.account != target.account || fresh.endpoint() != target.endpoint {
+        return Err(AppError::conflict(
+            "configurationDrift",
+            "OpenSSH alias configuration changed.",
+        ));
+    }
+    Ok((fresh, target))
 }
 
 pub fn verify_sha256_match(remote_sha: &str, local_sha: &str, context: &str) -> AppResult<()> {

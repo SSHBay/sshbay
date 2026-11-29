@@ -1,8 +1,16 @@
 import { copyTextSafe } from "../app-actions";
-import type { CommanderFilePreview, CommanderFileStat, HotlistBookmark, PaneMode } from "../commander-types";
+import type { CommanderFilePreview, CommanderFileStat, PaneMode } from "../commander-types";
 import { formatShortBytes } from "../commander-types";
-import { el, formatTimestamp, icon, statusPill } from "../dom";
+import { el, formatTimestamp, icon, showManagedModal, statusPill } from "../dom";
 import { t } from "../i18n";
+
+export {
+  openDeleteConfirmModal,
+  openHotlistModal,
+  openMoveConfirmModal,
+  openOverwriteConfirmModal,
+  openTextPromptModal,
+} from "./commander-dialogs";
 
 export function openViewerModal(
   preview: CommanderFilePreview,
@@ -15,17 +23,17 @@ export function openViewerModal(
   const searchIn = el("input", {
     type: "search",
     className: "input",
-    placeholder: "Search inside file (Ctrl+F)...",
+    placeholder: t("cmd.viewerSearch"),
     "aria-label": "Search viewer content",
     style: "flex:1;min-width:180px;",
   });
   const matchInfo = el("span", { className: "muted" }, "");
   const codeBox = el("pre", { className: "log-box", style: "max-height:58vh;white-space:pre;overflow:auto;" });
-  const textBtn = el("button", { type: "button", className: "tab-btn", disabled: preview.binary, onClick: () => { mode = "text"; renderBody(); } }, "Text");
-  const hexBtn = el("button", { type: "button", className: "tab-btn", onClick: () => { mode = "hex"; renderBody(); } }, "Hex");
+  const textBtn = el("button", { type: "button", className: "tab-btn", disabled: preview.binary, onClick: () => { mode = "text"; renderBody(); } }, t("cmd.viewerText"));
+  const hexBtn = el("button", { type: "button", className: "tab-btn", onClick: () => { mode = "hex"; renderBody(); } }, t("cmd.viewerHex"));
   const copyLbl = el("span", null, t("common.copy"));
 
-  const close = () => { dialog.close(); dialog.remove(); };
+  let closeModal = () => {};
 
   function renderBody(): void {
     textBtn.setAttribute("aria-pressed", mode === "text" ? "true" : "false");
@@ -71,7 +79,7 @@ export function openViewerModal(
       "div",
       { className: "modal-head" },
       el("div", null, el("h3", null, `F3 Viewer - ${preview.path}`), el("div", { className: "muted" }, `${formatShortBytes(preview.size)}${preview.truncated ? " (capped at 128 KiB)" : ""}${preview.binary ? " · Binary" : ""}`)),
-      el("button", { type: "button", className: "icon-btn", "aria-label": t("common.close"), onClick: close }, icon("close", 16)),
+      el("button", { type: "button", className: "icon-btn", "aria-label": t("common.close"), onClick: () => closeModal() }, icon("close", 16)),
     ),
     el(
       "div",
@@ -81,8 +89,8 @@ export function openViewerModal(
         { className: "row-actions" },
         el("div", { className: "tabs" }, textBtn, hexBtn),
         searchIn,
-        el("button", { type: "button", className: "btn sm", onClick: () => { matchIdx -= 1; renderBody(); } }, "Prev"),
-        el("button", { type: "button", className: "btn sm", onClick: () => { matchIdx += 1; renderBody(); } }, "Next"),
+        el("button", { type: "button", className: "btn sm", onClick: () => { matchIdx -= 1; renderBody(); } }, t("cmd.viewerPrev")),
+        el("button", { type: "button", className: "btn sm", onClick: () => { matchIdx += 1; renderBody(); } }, t("cmd.viewerNext")),
         matchInfo,
       ),
       codeBox,
@@ -93,8 +101,8 @@ export function openViewerModal(
       !preview.binary
         ? el("button", { type: "button", className: "btn sm", onClick: () => { void copyTextSafe(preview.content).then((ok) => { if (ok) copyLbl.textContent = t("common.copied"); }); } }, icon("copy", 13), copyLbl)
         : null,
-      onDownload ? el("button", { type: "button", className: "btn sm", onClick: () => { close(); onDownload(); } }, "Download verified") : null,
-      el("button", { type: "button", className: "btn primary sm", onClick: close }, t("common.close")),
+      onDownload ? el("button", { type: "button", className: "btn sm", onClick: () => { closeModal(); onDownload(); } }, t("cmd.viewerDownload")) : null,
+      el("button", { type: "button", className: "btn primary sm", onClick: () => closeModal() }, t("common.close")),
     ),
   );
   dialog.addEventListener("keydown", (ev) => {
@@ -104,10 +112,8 @@ export function openViewerModal(
       searchIn.select();
     }
   });
-  dialog.addEventListener("cancel", () => dialog.remove());
-  document.body.appendChild(dialog);
   renderBody();
-  dialog.showModal();
+  closeModal = showManagedModal(dialog);
 }
 
 export function openPropertiesModal(opts: {
@@ -119,11 +125,11 @@ export function openPropertiesModal(opts: {
   onApplyChmod?: (modeOctal: string) => Promise<void>;
 }): void {
   let current = opts.stat;
-  const close = () => { dialog.close(); dialog.remove(); };
+  let closeModal = () => {};
   const errBox = el("div", { className: "banner err", role: "alert", hidden: true });
   const shaVal = el("code", null, current.sha256 ?? "Not computed yet");
   const shaBtn = current.kind !== "dir"
-    ? el("button", { type: "button", className: "btn sm" }, "Compute SHA-256")
+    ? el("button", { type: "button", className: "btn sm" }, t("cmd.propsComputeSha"))
     : null;
 
   if (shaBtn) {
@@ -147,15 +153,16 @@ export function openPropertiesModal(opts: {
   let modeBits = parseInt(current.modeOctal ?? "0644", 8);
   if (!Number.isFinite(modeBits)) modeBits = 0o644;
   const octalOut = el("code", { className: "topbar-chip" }, formatOctal(modeBits));
-  const chmodEditable = opts.side === "remote" && opts.canWriteRemote && Boolean(opts.onApplyChmod);
+  const isSymlink = current.kind === "link";
+  const chmodEditable = opts.side === "remote" && opts.canWriteRemote && Boolean(opts.onApplyChmod) && !isSymlink;
 
   const chmodGrid = opts.side === "remote"
     ? el(
         "div",
         { className: "card", style: "padding:12px;background:var(--surface-subtle);" },
-        el("div", { className: "card-head" }, el("strong", null, "Permissions (chmod)"), octalOut),
+        el("div", { className: "card-head" }, el("strong", null, t("cmd.propsChmodTitle")), octalOut),
         opts.isProd && chmodEditable
-          ? el("div", { className: "banner warn" }, "Production server: verify permissions carefully before applying chmod.")
+          ? el("div", { className: "banner warn" }, t("cmd.propsChmodProdWarn"))
           : null,
         el(
           "table",
@@ -204,7 +211,7 @@ export function openPropertiesModal(opts: {
                   errBox.hidden = true;
                   try {
                     await opts.onApplyChmod!(formatOctal(modeBits));
-                    close();
+                    closeModal();
                   } catch (err) {
                     errBox.textContent = err instanceof Error ? err.message : String(err);
                     errBox.hidden = false;
@@ -212,9 +219,9 @@ export function openPropertiesModal(opts: {
                     btn.disabled = false;
                   }
                 },
-              }, opts.isProd ? "Apply chmod on Production" : "Apply chmod"),
+              }, opts.isProd ? t("cmd.propsApplyChmodProd") : t("cmd.propsApplyChmod")),
             )
-          : el("p", { className: "muted" }, "Enable Interactive shell in Access & checks to modify remote permissions."),
+          : el("p", { className: "muted" }, isSymlink ? t("cmd.propsChmodSymlinkBlocked") : t("cmd.propsChmodShellHint")),
       )
     : null;
 
@@ -224,8 +231,8 @@ export function openPropertiesModal(opts: {
     el(
       "div",
       { className: "modal-head" },
-      el("div", { className: "row-actions" }, el("h3", null, `Properties: ${current.name}`), statusPill("muted", opts.side === "remote" ? "Remote" : "Local")),
-      el("button", { type: "button", className: "icon-btn", "aria-label": t("common.close"), onClick: close }, icon("close", 16)),
+      el("div", { className: "row-actions" }, el("h3", null, `Properties: ${current.name}`), statusPill("muted", opts.side === "remote" ? t("cmd.remote") : t("cmd.local"))),
+      el("button", { type: "button", className: "icon-btn", "aria-label": t("common.close"), onClick: () => closeModal() }, icon("close", 16)),
     ),
     el(
       "div",
@@ -247,186 +254,9 @@ export function openPropertiesModal(opts: {
       chmodGrid,
       errBox,
     ),
-    el("div", { className: "modal-foot" }, el("button", { type: "button", className: "btn sm", onClick: close }, t("common.close"))),
+    el("div", { className: "modal-foot" }, el("button", { type: "button", className: "btn sm", onClick: () => closeModal() }, t("common.close"))),
   );
-  dialog.addEventListener("cancel", () => dialog.remove());
-  document.body.appendChild(dialog);
-  dialog.showModal();
-}
-
-export function openTextPromptModal(opts: {
-  title: string;
-  label: string;
-  initialValue?: string;
-  confirmLabel: string;
-  onConfirm: (value: string) => Promise<void>;
-}): void {
-  const close = () => { dialog.close(); dialog.remove(); };
-  const input = el("input", { className: "input", value: opts.initialValue ?? "", "aria-label": opts.label, required: true });
-  const errBox = el("div", { className: "banner err", role: "alert", hidden: true });
-  const submitBtn = el("button", { type: "submit", className: "btn primary sm" }, opts.confirmLabel);
-  const form = el(
-    "form",
-    {
-      onSubmit: async (ev: Event) => {
-        ev.preventDefault();
-        const val = input.value.trim();
-        if (!val) return;
-        submitBtn.disabled = true;
-        errBox.hidden = true;
-        try {
-          await opts.onConfirm(val);
-          close();
-        } catch (err) {
-          errBox.textContent = err instanceof Error ? err.message : String(err);
-          errBox.hidden = false;
-        } finally {
-          submitBtn.disabled = false;
-        }
-      },
-    },
-    el("div", { className: "modal-body" }, el("label", { className: "field" }, opts.label, input), errBox),
-    el("div", { className: "modal-foot" }, el("button", { type: "button", className: "btn sm", onClick: close }, t("common.cancel")), submitBtn),
-  );
-  const dialog = el(
-    "dialog",
-    { className: "modal", "aria-label": opts.title },
-    el("div", { className: "modal-head" }, el("h3", null, opts.title), el("button", { type: "button", className: "icon-btn", "aria-label": t("common.close"), onClick: close }, icon("close", 16))),
-    form,
-  );
-  dialog.addEventListener("cancel", () => dialog.remove());
-  document.body.appendChild(dialog);
-  dialog.showModal();
-  input.focus();
-  input.select();
-}
-
-export function openDeleteConfirmModal(opts: {
-  side: PaneMode;
-  paths: string[];
-  isProd: boolean;
-  onConfirm: () => Promise<void>;
-}): void {
-  const close = () => { dialog.close(); dialog.remove(); };
-  const isProdRemote = opts.side === "remote" && opts.isProd;
-  const confirmIn = isProdRemote
-    ? el("input", { className: "input", placeholder: "Type DELETE to confirm on Production", "aria-label": "Confirm Production delete" })
-    : null;
-  const errBox = el("div", { className: "banner err", role: "alert", hidden: true });
-  const delBtn = el("button", { type: "button", className: "btn danger sm", disabled: Boolean(confirmIn) }, isProdRemote ? "Delete on Production" : "Delete permanently");
-  if (confirmIn) {
-    confirmIn.addEventListener("input", () => { delBtn.disabled = confirmIn.value.trim() !== "DELETE"; });
-  }
-  delBtn.addEventListener("click", async () => {
-    delBtn.disabled = true;
-    errBox.hidden = true;
-    try {
-      await opts.onConfirm();
-      close();
-    } catch (err) {
-      errBox.textContent = err instanceof Error ? err.message : String(err);
-      errBox.hidden = false;
-      delBtn.disabled = false;
-    }
-  });
-  const dialog = el(
-    "dialog",
-    { className: "modal", "aria-label": "Confirm delete" },
-    el("div", { className: "modal-head" }, el("h3", null, `F8 Delete (${opts.paths.length} item${opts.paths.length === 1 ? "" : "s"})`), el("button", { type: "button", className: "icon-btn", "aria-label": t("common.close"), onClick: close }, icon("close", 16))),
-    el(
-      "div",
-      { className: "modal-body" },
-      isProdRemote ? el("div", { className: "banner warn" }, "Production server: deletion is permanent and bypasses trash. Type DELETE below to confirm.") : null,
-      el("p", { className: "muted" }, `Target (${opts.side}):`),
-      el("pre", { className: "command-box" }, opts.paths.slice(0, 12).join("\n") + (opts.paths.length > 12 ? `\n... +${opts.paths.length - 12} more` : "")),
-      confirmIn ? el("label", { className: "field" }, "Production safety check", confirmIn) : null,
-      errBox,
-    ),
-    el("div", { className: "modal-foot" }, el("button", { type: "button", className: "btn sm", onClick: close }, t("common.cancel")), delBtn),
-  );
-  dialog.addEventListener("cancel", () => dialog.remove());
-  document.body.appendChild(dialog);
-  dialog.showModal();
-  if (confirmIn) confirmIn.focus();
-}
-
-export function openHotlistModal(opts: {
-  hotlist: HotlistBookmark[];
-  currentSide: PaneMode;
-  currentPath: string;
-  onJump: (bm: HotlistBookmark) => void;
-  onAdd: (label: string, side: PaneMode, path: string) => void;
-  onRemove: (id: string) => void;
-}): void {
-  const close = () => { dialog.close(); dialog.remove(); };
-  const labelIn = el("input", { className: "input", value: opts.currentPath, placeholder: "Bookmark label", "aria-label": "Bookmark label", style: "flex:1;" });
-  const listHost = el("div", { className: "discovery-list" });
-  let items = [...opts.hotlist];
-
-  const renderList = () => {
-    if (items.length === 0) {
-      listHost.replaceChildren(el("p", { className: "muted" }, "No bookmarked directories yet."));
-      return;
-    }
-    listHost.replaceChildren(
-      ...items.map((bm) =>
-        el(
-          "div",
-          { className: "discovery-row" },
-          el(
-            "button",
-            { type: "button", className: "btn ghost sm", onClick: () => { close(); opts.onJump(bm); } },
-            statusPill(bm.side === "remote" ? "accent" : "muted", bm.side),
-            el("strong", null, bm.label),
-            el("code", { className: "muted" }, bm.path),
-          ),
-          el("button", {
-            type: "button",
-            className: "btn ghost sm",
-            "aria-label": `Remove bookmark ${bm.label}`,
-            onClick: () => {
-              items = items.filter((x) => x.id !== bm.id);
-              opts.onRemove(bm.id);
-              renderList();
-            },
-          }, icon("trash", 14)),
-        ),
-      ),
-    );
-  };
-
-  const dialog = el(
-    "dialog",
-    { className: "modal modal-wide", "aria-label": "Directory Hotlist" },
-    el("div", { className: "modal-head" }, el("h3", null, "Directory Hotlist (Ctrl+D)"), el("button", { type: "button", className: "icon-btn", "aria-label": t("common.close"), onClick: close }, icon("close", 16))),
-    el(
-      "div",
-      { className: "modal-body" },
-      opts.currentPath
-        ? el(
-            "div",
-            { className: "row-actions" },
-            labelIn,
-            el("button", {
-              type: "button",
-              className: "btn primary sm",
-              onClick: () => {
-                const lbl = labelIn.value.trim() || opts.currentPath;
-                opts.onAdd(lbl, opts.currentSide, opts.currentPath);
-                items = [...items, { id: `hl-${Date.now()}`, label: lbl, side: opts.currentSide, path: opts.currentPath }];
-                renderList();
-              },
-            }, icon("plus", 14), `Add current (${opts.currentSide})`),
-          )
-        : null,
-      listHost,
-    ),
-    el("div", { className: "modal-foot" }, el("button", { type: "button", className: "btn sm", onClick: close }, t("common.close"))),
-  );
-  dialog.addEventListener("cancel", () => dialog.remove());
-  document.body.appendChild(dialog);
-  renderList();
-  dialog.showModal();
+  closeModal = showManagedModal(dialog);
 }
 
 function formatOctal(val: number): string {

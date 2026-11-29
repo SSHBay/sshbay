@@ -285,7 +285,7 @@ export function renderUpdatesView(
                 "div",
                 { className: "row-actions" },
                 el("button", { type: "button", className: "btn primary", onClick: cb.onOpenAccess }, t("updates.setupHelper")),
-                el("span", { className: "muted" }, "Install the remote action helper first to unlock package list refresh and dry-run upgrades."),
+                el("span", { className: "muted" }, t("updates.installHelperFirst")),
               )
             : null,
       ),

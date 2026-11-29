@@ -1,8 +1,9 @@
 //! Single-host Docker & Podman Compose stack actions (`up`, `restart`, `down`) for OS-09.
 //! Validates project name, optional working directory, and action strictly; passes inputs over JSON stdin.
 
-use crate::collector_scripts::wrap_python;
+use crate::collector_scripts::wrap_python_timeout;
 use crate::commander_remote::validate_remote_commander_path;
+use crate::commander_types::verified_fresh_binding;
 use crate::containers::validate_runtime;
 use crate::error::{AppError, AppResult};
 use crate::observations::ObservationManager;
@@ -136,8 +137,8 @@ pub async fn run_compose_action(
         .map(validate_remote_commander_path)
         .transpose()?;
 
-    let (binding, target, _) = observations.verified_binding(server_id)?;
-    let lease = acquire_pinned_known_hosts(data_dir, &binding, &target.host_key)?;
+    let (fresh, target) = verified_fresh_binding(observations, server_id).await?;
+    let lease = acquire_pinned_known_hosts(data_dir, &fresh, &target.host_key)?;
     let stdin = serde_json::to_vec(&json!({
         "runtime": rt,
         "project": proj,
@@ -147,11 +148,11 @@ pub async fn run_compose_action(
     .map_err(|e| AppError::internal(e.to_string()))?;
 
     let out = run_ssh(
-        &binding,
+        &fresh,
         Some(&lease.path),
-        &wrap_python(COMPOSE_ACTION_PY),
+        &wrap_python_timeout(COMPOSE_ACTION_PY, 48),
         Some(&stdin),
-        Duration::from_secs(50),
+        Duration::from_secs(52),
         128 * 1024,
     )
     .await?;

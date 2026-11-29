@@ -1,9 +1,12 @@
 //! Safe remote file operations for SSHBay Commander over native OpenSSH.
 //! All arguments travel as JSON on stdin to a static Python runner (zero shell interpolation).
-//! Enforces View vs Interactive-shell permissions, pinned host keys, traversal checks, and root/$HOME delete guards.
+//! Enforces View vs Interactive-shell permissions, pinned host keys, drift checks, traversal checks,
+//! and root/$HOME delete guards on both source and destination paths.
 
-use crate::collector_scripts::wrap_python;
+use crate::collector_scripts::wrap_python_timeout;
 use crate::commander_local::{format_hex_dump, CommanderEntry, CommanderFilePreview, CommanderFileStat};
+use crate::commander_remote_script::REMOTE_COMMANDER_PY;
+use crate::commander_types::verified_fresh_binding;
 use crate::error::{AppError, AppResult};
 use crate::observations::ObservationManager;
 use crate::ssh::{acquire_pinned_known_hosts, run_ssh};
@@ -74,16 +77,44 @@ pub fn validate_remote_segment(raw: &str) -> AppResult<String> {
 pub fn ensure_safe_remote_delete_path(path: &str, home_dir: Option<&str>) -> AppResult<()> {
     let clean = validate_remote_commander_path(path)?;
     if PROTECTED_REMOTE_ROOTS.contains(&clean.as_str()) {
-        return Err(AppError::forbidden("protectedPath", "Refusing to delete a protected root or system directory."));
+        return Err(AppError::forbidden("protectedPath", "Refusing to modify or delete a protected root or system directory."));
     }
     if let Some(home) = home_dir {
         if let Ok(clean_home) = validate_remote_commander_path(home) {
             if clean == clean_home {
-                return Err(AppError::forbidden("protectedPath", "Refusing to delete the remote $HOME directory."));
+                return Err(AppError::forbidden("protectedPath", "Refusing to modify or delete the remote $HOME directory."));
             }
         }
     }
     Ok(())
+}
+
+fn is_same_or_subpath_unix(candidate: &str, root: &str) -> bool {
+    if candidate == root {
+        return true;
+    }
+    let prefix = if root == "/" { "/".to_string() } else { format!("{root}/") };
+    candidate.starts_with(&prefix)
+}
+
+pub fn validate_remote_copy_move_paths(
+    src: &str,
+    dest_dir: &str,
+    home_dir: Option<&str>,
+) -> AppResult<(String, String, String)> {
+    let s = validate_remote_commander_path(src)?;
+    let d = validate_remote_commander_path(dest_dir)?;
+    let base = s.rsplit('/').next().unwrap_or("");
+    let safe_base = validate_remote_segment(base)?;
+    let dst = if d == "/" { format!("/{safe_base}") } else { format!("{d}/{safe_base}") };
+    if is_same_or_subpath_unix(&dst, &s) || is_same_or_subpath_unix(&d, &s) {
+        return Err(AppError::bad_request(
+            "invalidPath",
+            "Cannot copy or move an item onto itself or into its own subdirectory.",
+        ));
+    }
+    ensure_safe_remote_delete_path(&dst, home_dir)?;
+    Ok((s, d, dst))
 }
 
 pub fn parse_chmod_octal(raw: &str) -> AppResult<u32> {
@@ -98,150 +129,6 @@ pub fn parse_chmod_octal(raw: &str) -> AppResult<u32> {
     }
     Ok(val)
 }
-
-const REMOTE_COMMANDER_PY: &str = r#"import base64, grp, hashlib, json, os, pwd, shutil, stat, sys
-req = json.loads(sys.stdin.read())
-op = req['op']
-home = os.path.realpath(os.path.expanduser('~'))
-protected = {'/', '/bin', '/boot', '/dev', '/etc', '/home', '/lib', '/lib64', '/opt', '/proc', '/root', '/run', '/sbin', '/srv', '/sys', '/tmp', '/usr', '/var', home}
-
-def fail(code, msg):
-    print(json.dumps({'ok': False, 'code': code, 'message': msg}, separators=(',', ':')))
-    sys.exit(0)
-
-def owner_name(uid):
-    try: return pwd.getpwuid(uid).pw_name
-    except Exception: return str(uid)
-
-def group_name(gid):
-    try: return grp.getgrgid(gid).gr_name
-    except Exception: return str(gid)
-
-def check_clean(p):
-    if not isinstance(p, str) or not p.startswith('/') or '\x00' in p or '..' in p.split('/'):
-        fail('invalidPath', 'Invalid remote path.')
-    return os.path.normpath(p)
-
-try:
-    if op == 'list':
-        target = os.path.realpath(check_clean(req['path']))
-        entries, truncated = [], False
-        with os.scandir(target) as it:
-            for e in it:
-                if len(entries) >= 512:
-                    truncated = True
-                    break
-                try:
-                    st = e.stat(follow_symlinks=False)
-                    is_link = stat.S_ISLNK(st.st_mode)
-                    is_dir = stat.S_ISDIR(st.st_mode) or (is_link and e.is_dir(follow_symlinks=True))
-                    kind = 'dir' if is_dir else ('link' if is_link else 'file')
-                    link_to = os.readlink(e.path) if is_link else None
-                    entries.append({
-                        'name': e.name, 'path': os.path.join(target, e.name), 'kind': kind,
-                        'size': 0 if is_dir else int(st.st_size), 'mode': stat.filemode(st.st_mode),
-                        'modeOctal': f'{stat.S_IMODE(st.st_mode):04o}',
-                        'owner': owner_name(st.st_uid), 'group': group_name(st.st_gid),
-                        'mtime': int(st.st_mtime), 'symlinkTarget': link_to
-                    })
-                except OSError:
-                    pass
-        entries.sort(key=lambda x: (0 if x['kind'] == 'dir' else 1, x['name'].lower()))
-        parent = os.path.dirname(target) if target != '/' else None
-        print(json.dumps({'ok': True, 'path': target, 'parent': parent, 'homeDir': home, 'truncated': truncated, 'entries': entries}, separators=(',', ':')))
-    elif op == 'preview':
-        target = os.path.realpath(check_clean(req['path']))
-        st = os.stat(target)
-        if not stat.S_ISREG(st.st_mode): fail('notAFile', 'Target is not a regular file.')
-        cap = 131072
-        with open(target, 'rb') as f: raw = f.read(cap + 1)
-        data = raw[:cap]
-        print(json.dumps({'ok': True, 'path': target, 'size': int(st.st_size), 'truncated': len(raw) > cap, 'b64': base64.b64encode(data).decode('ascii')}, separators=(',', ':')))
-    elif op == 'stat':
-        raw_p = check_clean(req['path'])
-        st = os.lstat(raw_p)
-        is_link = stat.S_ISLNK(st.st_mode)
-        is_dir = stat.S_ISDIR(st.st_mode) or (is_link and os.path.isdir(raw_p))
-        kind = 'dir' if is_dir else ('link' if is_link else 'file')
-        link_to = os.readlink(raw_p) if is_link else None
-        digest = None
-        if req.get('sha256') and not is_dir:
-            real_f = os.path.realpath(raw_p)
-            fst = os.stat(real_f)
-            if stat.S_ISREG(fst.st_mode) and fst.st_size <= 268435456:
-                h = hashlib.sha256()
-                with open(real_f, 'rb') as f:
-                    while True:
-                        b = f.read(65536)
-                        if not b: break
-                        h.update(b)
-                digest = h.hexdigest()
-        print(json.dumps({'ok': True, 'path': raw_p, 'name': os.path.basename(raw_p) or '/', 'kind': kind, 'size': int(st.st_size), 'mode': stat.filemode(st.st_mode), 'modeOctal': f'{stat.S_IMODE(st.st_mode):04o}', 'owner': owner_name(st.st_uid), 'group': group_name(st.st_gid), 'mtime': int(st.st_mtime), 'symlinkTarget': link_to, 'sha256': digest}, separators=(',', ':')))
-    elif op == 'mkdir':
-        parent = os.path.realpath(check_clean(req['parent']))
-        name = req['name']
-        if '/' in name or name in ('', '.', '..'): fail('invalidName', 'Invalid folder name.')
-        dst = os.path.join(parent, name)
-        os.mkdir(dst)
-        print(json.dumps({'ok': True, 'path': dst}, separators=(',', ':')))
-    elif op == 'rename':
-        src = check_clean(req['path'])
-        if os.path.realpath(src) in protected: fail('protectedPath', 'Cannot rename a protected directory.')
-        name = req['newName']
-        if '/' in name or name in ('', '.', '..'): fail('invalidName', 'Invalid target name.')
-        dst = os.path.join(os.path.dirname(src), name)
-        if os.path.lexists(dst): fail('fileExists', 'Target already exists.')
-        os.rename(src, dst)
-        print(json.dumps({'ok': True, 'path': dst}, separators=(',', ':')))
-    elif op == 'copy':
-        src = check_clean(req['src'])
-        dst_dir = os.path.realpath(check_clean(req['destDir']))
-        dst = os.path.join(dst_dir, os.path.basename(src))
-        if os.path.lexists(dst) and not req.get('overwrite'): fail('fileExists', 'Destination already exists.')
-        if os.path.isdir(src) and not os.path.islink(src):
-            shutil.copytree(src, dst, symlinks=True, dirs_exist_ok=bool(req.get('overwrite')))
-        else:
-            shutil.copy2(src, dst, follow_symlinks=False)
-        print(json.dumps({'ok': True, 'path': dst}, separators=(',', ':')))
-    elif op == 'move':
-        src = check_clean(req['src'])
-        if os.path.realpath(src) in protected: fail('protectedPath', 'Cannot move a protected directory.')
-        dst_dir = os.path.realpath(check_clean(req['destDir']))
-        dst = os.path.join(dst_dir, os.path.basename(src))
-        if os.path.lexists(dst) and not req.get('overwrite'): fail('fileExists', 'Destination already exists.')
-        if os.path.lexists(dst) and req.get('overwrite'):
-            if os.path.isdir(dst) and not os.path.islink(dst): shutil.rmtree(dst)
-            else: os.unlink(dst)
-        shutil.move(src, dst)
-        print(json.dumps({'ok': True, 'path': dst}, separators=(',', ':')))
-    elif op == 'delete':
-        target = check_clean(req['path'])
-        real = os.path.realpath(target)
-        if target in protected or real in protected:
-            fail('protectedPath', 'Refusing to delete / or $HOME or a core system directory.')
-        st = os.lstat(target)
-        if stat.S_ISDIR(st.st_mode): shutil.rmtree(target)
-        else: os.unlink(target)
-        print(json.dumps({'ok': True, 'deleted': target}, separators=(',', ':')))
-    elif op == 'chmod':
-        target = check_clean(req['path'])
-        if os.path.realpath(target) in protected: fail('protectedPath', 'Cannot chmod protected root directory.')
-        mode = int(req['mode'])
-        if mode < 0 or mode > 0o7777: fail('invalidMode', 'Mode out of bounds.')
-        os.chmod(target, mode)
-        st = os.lstat(target)
-        print(json.dumps({'ok': True, 'path': target, 'mode': stat.filemode(st.st_mode), 'modeOctal': f'{stat.S_IMODE(st.st_mode):04o}'}, separators=(',', ':')))
-    else:
-        fail('invalidOp', 'Unsupported commander op.')
-except PermissionError as e:
-    fail('permissionDenied', str(e))
-except FileNotFoundError as e:
-    fail('notFound', str(e))
-except FileExistsError as e:
-    fail('fileExists', str(e))
-except Exception as e:
-    fail('remoteFileOpFailed', str(e))
-"#;
 
 #[allow(clippy::too_many_arguments)]
 async fn exec_remote_op(
@@ -264,15 +151,15 @@ async fn exec_remote_op(
             "Interactive shell access is required for remote file modifications.",
         ));
     }
-    let (binding, target, _) = observations.verified_binding(server_id)?;
-    let lease = acquire_pinned_known_hosts(data_dir, &binding, &target.host_key)?;
+    let (fresh, target) = verified_fresh_binding(observations, server_id).await?;
+    let lease = acquire_pinned_known_hosts(data_dir, &fresh, &target.host_key)?;
     let stdin = serde_json::to_vec(&payload).map_err(|e| AppError::internal(e.to_string()))?;
     let out = run_ssh(
-        &binding,
+        &fresh,
         Some(&lease.path),
-        &wrap_python(REMOTE_COMMANDER_PY),
+        &wrap_python_timeout(REMOTE_COMMANDER_PY, timeout_secs),
         Some(&stdin),
-        Duration::from_secs(timeout_secs),
+        Duration::from_secs(timeout_secs.saturating_add(5)),
         max_bytes,
     )
     .await?;
@@ -396,8 +283,7 @@ pub async fn remote_rename(
 pub async fn remote_copy(
     data_dir: &Path, store: &Store, observations: &ObservationManager, server_id: &str, src: &str, dest_dir: &str, overwrite: bool,
 ) -> AppResult<String> {
-    let s = validate_remote_commander_path(src)?;
-    let d = validate_remote_commander_path(dest_dir)?;
+    let (s, d, _) = validate_remote_copy_move_paths(src, dest_dir, None)?;
     let root = exec_remote_op(data_dir, store, observations, server_id, true, json!({ "op": "copy", "src": s, "destDir": d, "overwrite": overwrite }), 45, 64 * 1024).await?;
     Ok(root.get("path").and_then(Value::as_str).unwrap_or("").into())
 }
@@ -405,9 +291,8 @@ pub async fn remote_copy(
 pub async fn remote_move(
     data_dir: &Path, store: &Store, observations: &ObservationManager, server_id: &str, src: &str, dest_dir: &str, overwrite: bool,
 ) -> AppResult<String> {
-    let s = validate_remote_commander_path(src)?;
+    let (s, d, _) = validate_remote_copy_move_paths(src, dest_dir, None)?;
     ensure_safe_remote_delete_path(&s, None)?;
-    let d = validate_remote_commander_path(dest_dir)?;
     let root = exec_remote_op(data_dir, store, observations, server_id, true, json!({ "op": "move", "src": s, "destDir": d, "overwrite": overwrite }), 45, 64 * 1024).await?;
     Ok(root.get("path").and_then(Value::as_str).unwrap_or("").into())
 }
@@ -448,5 +333,32 @@ mod tests {
         assert_eq!(parse_chmod_octal("755").unwrap(), 0o755);
         assert!(parse_chmod_octal("0999").is_err());
         assert!(parse_chmod_octal("; rm -rf /").is_err());
+    }
+
+    #[test]
+    fn copy_move_guards_block_self_subdir_and_protected_destinations() {
+        assert_eq!(
+            validate_remote_copy_move_paths("/srv/app", "/srv", Some("/home/ops")).unwrap_err().code,
+            "invalidPath"
+        );
+        assert_eq!(
+            validate_remote_copy_move_paths("/srv/app", "/srv/app/sub", Some("/home/ops")).unwrap_err().code,
+            "invalidPath"
+        );
+        assert_eq!(
+            validate_remote_copy_move_paths("/tmp/ops", "/home", Some("/home/ops")).unwrap_err().code,
+            "protectedPath"
+        );
+        assert_eq!(
+            validate_remote_copy_move_paths("/tmp/etc", "/", Some("/home/ops")).unwrap_err().code,
+            "protectedPath"
+        );
+        assert!(validate_remote_copy_move_paths("/srv/app/file.txt", "/tmp", Some("/home/ops")).is_ok());
+        assert!(REMOTE_COMMANDER_PY.contains("is_same_or_subpath"));
+        assert!(REMOTE_COMMANDER_PY.contains("Cannot overwrite an existing directory."));
+        let wrapped = wrap_python_timeout("print(1)", 45);
+        assert!(wrapped.contains("45s /usr/bin/python3 -I -c"));
+        let wrapped_stream = wrap_python_timeout("print(1)", 3600);
+        assert!(wrapped_stream.contains("3600s /usr/bin/python3 -I -c"));
     }
 }

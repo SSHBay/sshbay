@@ -245,7 +245,12 @@ result['updates']=u
 finish()
 "#;
 
-pub fn wrap_python(script: &str) -> String {
+pub fn wrap_python_timeout(script: &str, secs: u64) -> String {
     let escaped = script.replace('\'', "'\\''");
-    format!("/usr/bin/timeout --signal=TERM --kill-after=1s 18s /usr/bin/python3 -I -c '{escaped}'")
+    let effective = secs.clamp(1, 3600);
+    format!("/usr/bin/timeout --signal=TERM --kill-after=1s {effective}s /usr/bin/python3 -I -c '{escaped}'")
+}
+
+pub fn wrap_python(script: &str) -> String {
+    wrap_python_timeout(script, 18)
 }

@@ -1,5 +1,8 @@
 import type { Terminal } from "@xterm/xterm";
-import { el } from "../dom";
+import { renderDetachButton } from "../detached-pane";
+import { el, icon, statusPill } from "../dom";
+import { t } from "../i18n";
+import type { LiveServerSnapshot, TerminalSessionInfo } from "../types";
 
 export interface SearchStripHandle {
   element: HTMLElement;
@@ -126,4 +129,138 @@ export function createSearchStrip(getTarget: () => Terminal | null): SearchStrip
   }
 
   return { element: strip, toggle, close };
+}
+
+interface SequencedChunk {
+  data: string;
+  seq?: number;
+}
+
+/** Coordinates 64-KiB terminal replay snapshots with live sequenced output events (HIGH-06). */
+export class TerminalReplayGate {
+  private readonly replaying = new Set<string>();
+  private readonly queue = new Map<string, SequencedChunk[]>();
+  private readonly lastSeq = new Map<string, number>();
+
+  begin(sessionId: string): void {
+    this.replaying.add(sessionId);
+    this.queue.set(sessionId, []);
+  }
+
+  /** Accepts live output; returns false if buffered during replay or dropped as duplicate/stale. */
+  acceptLive(sessionId: string, data: string, seq?: number): boolean {
+    if (this.replaying.has(sessionId)) {
+      const q = this.queue.get(sessionId) ?? [];
+      if (q.length < 256) {
+        q.push({ data, seq });
+        this.queue.set(sessionId, q);
+      }
+      return false;
+    }
+    if (seq !== undefined) {
+      const prev = this.lastSeq.get(sessionId) ?? 0;
+      if (seq <= prev) return false;
+      this.lastSeq.set(sessionId, seq);
+    }
+    return true;
+  }
+
+  /** Finishes replay and returns ordered chunks to write: `[replayData?, ...newerLiveChunks]`. */
+  finish(sessionId: string, replayData: string, replaySeq: number): string[] {
+    this.replaying.delete(sessionId);
+    const out: string[] = [];
+    const prev = this.lastSeq.get(sessionId) ?? 0;
+    const effectiveSeq = Math.max(prev, replaySeq);
+    if (replayData) out.push(replayData);
+    this.lastSeq.set(sessionId, effectiveSeq);
+    const queued = this.queue.get(sessionId) ?? [];
+    this.queue.delete(sessionId);
+    for (const item of queued) {
+      if (item.seq !== undefined) {
+        const cur = this.lastSeq.get(sessionId) ?? 0;
+        if (item.seq <= cur) continue;
+        this.lastSeq.set(sessionId, item.seq);
+      }
+      out.push(item.data);
+    }
+    return out;
+  }
+
+  clear(sessionId: string): void {
+    this.replaying.delete(sessionId);
+    this.queue.delete(sessionId);
+    this.lastSeq.delete(sessionId);
+  }
+}
+
+export function renderTerminalHeaderCard(
+  snap: LiveServerSnapshot,
+  busy: boolean,
+  isProd: boolean,
+  handlers: {
+    onEnableShell: () => void;
+    onOpenAccess: () => void;
+    onOpenTerminal: () => Promise<TerminalSessionInfo | null>;
+    onAttached: (info: TerminalSessionInfo) => void;
+    onDetach?: () => void;
+  },
+): HTMLElement {
+  const shellEnabled = snap.profile.access.interactiveShell;
+  const canOpen = snap.connection.state === "connected" && snap.profile.access.view && shellEnabled;
+  const notice = !shellEnabled
+    ? `Interactive shell is disabled for ${snap.profile.displayName}. Enable it right here or manage permissions in Access & checks.`
+    : snap.connection.state !== "connected"
+      ? `Connect ${snap.profile.displayName} before opening a terminal.`
+      : "Interactive shells inherit the actual permissions and sudo rules of your SSH account.";
+
+  const actionEl = !shellEnabled
+    ? el(
+        "div",
+        { className: "row-actions" },
+        el(
+          "button",
+          { type: "button", className: "btn primary", disabled: busy, onClick: handlers.onEnableShell },
+          icon("terminal", 15),
+          busy ? "Enabling..." : t("terminal.enableShell"),
+        ),
+        el(
+          "button",
+          { type: "button", className: "btn", disabled: busy, onClick: handlers.onOpenAccess },
+          "Access & checks",
+        ),
+      )
+    : el(
+        "button",
+        {
+          type: "button",
+          className: "btn primary",
+          disabled: !canOpen || busy,
+          onClick: async () => {
+            const info = await handlers.onOpenTerminal();
+            if (info) handlers.onAttached(info);
+          },
+        },
+        icon("terminal", 15),
+        busy ? "Opening..." : `Open SSH terminal for ${snap.profile.displayName}`,
+      );
+
+  const popOutBtn = handlers.onDetach
+    ? renderDetachButton(`Pop out Terminal for ${snap.profile.displayName}`, handlers.onDetach)
+    : null;
+
+  return el(
+    "section",
+    { className: isProd ? "card env-prod" : "card" },
+    el(
+      "div",
+      { className: "card-head" },
+      el(
+        "div",
+        null,
+        el("div", { className: "row-actions" }, el("h2", null, t("terminal.title")), isProd ? statusPill("warn", t("topbar.prodBadge")) : null),
+        el("div", { className: "muted" }, notice),
+      ),
+      el("div", { className: "row-actions" }, actionEl, popOutBtn),
+    ),
+  );
 }

@@ -1,9 +1,10 @@
 //! Native local filesystem backend for SSHBay Commander (`std::fs`).
 //! Supports Windows drive enumeration, Home/Downloads shortcuts, bounded previews (text + hex),
-//! properties with SHA-256, and guarded local file mutations.
+//! properties with SHA-256, UNC path rejection, and guarded local file mutations.
 
 pub use crate::commander_types::{
-    format_hex_dump, CommanderEntry, CommanderFilePreview, CommanderFileStat, LocalDirListing, LocalRootInfo,
+    format_hex_dump, validate_local_disk_path, CommanderEntry, CommanderFilePreview,
+    CommanderFileStat, LocalDirListing, LocalRootInfo,
 };
 use crate::error::{AppError, AppResult};
 use crate::file_transfer::sanitize_filename_segment;
@@ -11,7 +12,7 @@ use chrono::{DateTime, Utc};
 use sha2::{Digest, Sha256};
 use std::fs;
 use std::io::Read;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 const MAX_LOCAL_ENTRIES: usize = 1000;
 const MAX_PREVIEW_BYTES: usize = 128 * 1024;
@@ -77,29 +78,21 @@ pub fn validate_local_entry_name(raw: &str) -> AppResult<String> {
     Ok(trimmed.to_string())
 }
 
-fn validate_local_path(raw: &str) -> AppResult<PathBuf> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() || trimmed.len() > 1024 || trimmed.chars().any(|c| c.is_control() || c == '\0') {
-        return Err(AppError::bad_request("invalidPath", "Enter a valid local path."));
-    }
-    let p = PathBuf::from(trimmed);
-    if !p.is_absolute() {
-        return Err(AppError::bad_request("invalidPath", "Local path must be absolute."));
-    }
-    if p.components().any(|c| matches!(c, Component::ParentDir)) {
-        return Err(AppError::bad_request("invalidPath", "Path traversal ('..') is not allowed."));
-    }
-    Ok(p)
-}
-
 fn normalize_for_compare(p: &Path) -> String {
-    let raw = fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let raw = fs::canonicalize(p).unwrap_or_else(|_| {
+        if let (Some(parent), Some(name)) = (p.parent(), p.file_name()) {
+            if let Ok(canon_parent) = fs::canonicalize(parent) {
+                return canon_parent.join(name);
+            }
+        }
+        p.to_path_buf()
+    });
     let s = raw.to_string_lossy();
     let stripped = s.strip_prefix(r"\\?\").unwrap_or(&s);
     let trimmed = stripped.trim_end_matches(['\\', '/']);
     #[cfg(windows)]
     {
-        trimmed.to_ascii_lowercase()
+        trimmed.replace('/', "\\").to_ascii_lowercase()
     }
     #[cfg(not(windows))]
     {
@@ -107,25 +100,61 @@ fn normalize_for_compare(p: &Path) -> String {
     }
 }
 
-pub fn ensure_safe_local_delete(target: &Path) -> AppResult<()> {
-    if target.parent().is_none() {
-        return Err(AppError::forbidden("protectedPath", "Refusing to delete a filesystem root."));
+fn is_same_or_subpath_local(candidate_norm: &str, root_norm: &str) -> bool {
+    if candidate_norm == root_norm {
+        return true;
     }
-    let norm = normalize_for_compare(target);
-    if norm.is_empty() || norm == "/" || (norm.len() == 2 && norm.ends_with(':')) {
-        return Err(AppError::forbidden("protectedPath", "Refusing to delete a drive or root directory."));
-    }
+    let sep = if cfg!(windows) { '\\' } else { '/' };
+    let prefix = if root_norm == "/" { "/".to_string() } else { format!("{root_norm}{sep}") };
+    candidate_norm.starts_with(&prefix)
+}
+
+fn collect_protected_local_paths() -> Vec<PathBuf> {
+    let mut list = Vec::new();
     if let Some(home) = dirs::home_dir() {
-        if norm == normalize_for_compare(&home) {
-            return Err(AppError::forbidden("protectedPath", "Refusing to delete your home directory."));
+        list.push(home.clone());
+        list.push(home.join(".ssh"));
+        if let Some(parent) = home.parent() {
+            if parent.parent().is_some() {
+                list.push(parent.to_path_buf());
+            }
         }
+    }
+    if let Some(local_app) = dirs::data_local_dir() {
+        list.push(local_app.join("SSHBay"));
     }
     #[cfg(windows)]
     {
-        for protected in ["c:\\windows", "c:\\users", "c:\\program files", "c:\\program files (x86)", "c:\\programdata"] {
-            if norm == protected {
-                return Err(AppError::forbidden("protectedPath", "Refusing to delete a protected Windows system folder."));
+        for key in ["SystemRoot", "ProgramFiles", "ProgramFiles(x86)", "ProgramData", "USERPROFILE"] {
+            if let Ok(val) = std::env::var(key) {
+                let p = PathBuf::from(&val);
+                if p.is_absolute() {
+                    if key == "USERPROFILE" {
+                        list.push(p.join(".ssh"));
+                    }
+                    list.push(p);
+                }
             }
+        }
+        for fallback in [r"C:\Windows", r"C:\Users", r"C:\Program Files", r"C:\Program Files (x86)", r"C:\ProgramData"] {
+            list.push(PathBuf::from(fallback));
+        }
+    }
+    list
+}
+
+pub fn ensure_safe_local_delete(target: &Path) -> AppResult<()> {
+    if target.parent().is_none() {
+        return Err(AppError::forbidden("protectedPath", "Refusing to modify or delete a filesystem root."));
+    }
+    let norm = normalize_for_compare(target);
+    if norm.is_empty() || norm == "/" || (norm.len() == 2 && norm.ends_with(':')) {
+        return Err(AppError::forbidden("protectedPath", "Refusing to modify or delete a drive or root directory."));
+    }
+    for protected in collect_protected_local_paths() {
+        let pnorm = normalize_for_compare(&protected);
+        if !pnorm.is_empty() && norm == pnorm {
+            return Err(AppError::forbidden("protectedPath", "Refusing to modify or delete a protected system or user directory."));
         }
     }
     Ok(())
@@ -136,23 +165,13 @@ fn format_mtime(meta: &fs::Metadata) -> Option<String> {
 }
 
 fn format_local_mode(meta: &fs::Metadata) -> String {
-    let prefix = if meta.file_type().is_symlink() {
-        'l'
-    } else if meta.is_dir() {
-        'd'
-    } else {
-        '-'
-    };
-    if meta.permissions().readonly() {
-        format!("{prefix}r--r--r--")
-    } else {
-        format!("{prefix}rw-r--r--")
-    }
+    let prefix = if meta.file_type().is_symlink() { 'l' } else if meta.is_dir() { 'd' } else { '-' };
+    if meta.permissions().readonly() { format!("{prefix}r--r--r--") } else { format!("{prefix}rw-r--r--") }
 }
 
 pub fn list_local_dir(raw_path: Option<&str>) -> AppResult<LocalDirListing> {
     let target = match raw_path.map(str::trim).filter(|s| !s.is_empty()) {
-        Some(p) => validate_local_path(p)?,
+        Some(p) => validate_local_disk_path(p)?,
         None => dirs::home_dir()
             .or_else(dirs::download_dir)
             .unwrap_or_else(|| PathBuf::from(if cfg!(windows) { r"C:\" } else { "/" })),
@@ -177,11 +196,7 @@ pub fn list_local_dir(raw_path: Option<&str>) -> AppResult<LocalDirListing> {
         let is_link = lmeta.file_type().is_symlink();
         let is_dir = lmeta.is_dir() || (is_link && fs::metadata(&path).map(|m| m.is_dir()).unwrap_or(false));
         let kind = if is_dir { "dir" } else if is_link { "link" } else { "file" };
-        let symlink_target = if is_link {
-            fs::read_link(&path).ok().map(|p| p.to_string_lossy().into_owned())
-        } else {
-            None
-        };
+        let symlink_target = if is_link { fs::read_link(&path).ok().map(|p| p.to_string_lossy().into_owned()) } else { None };
         entries.push(CommanderEntry {
             name: entry.file_name().to_string_lossy().into_owned(),
             path: path.to_string_lossy().into_owned(),
@@ -211,7 +226,7 @@ pub fn list_local_dir(raw_path: Option<&str>) -> AppResult<LocalDirListing> {
 }
 
 pub fn preview_local_file(raw_path: &str) -> AppResult<CommanderFilePreview> {
-    let target = validate_local_path(raw_path)?;
+    let target = validate_local_disk_path(raw_path)?;
     let meta = fs::metadata(&target)
         .map_err(|e| AppError::unavailable("localReadFailed", format!("Could not stat local file: {e}")))?;
     if !meta.is_file() {
@@ -223,9 +238,7 @@ pub fn preview_local_file(raw_path: &str) -> AppResult<CommanderFilePreview> {
     let mut total = 0usize;
     while total < buf.len() {
         let n = f.read(&mut buf[total..])?;
-        if n == 0 {
-            break;
-        }
+        if n == 0 { break; }
         total += n;
     }
     let truncated = total > MAX_PREVIEW_BYTES;
@@ -243,17 +256,13 @@ pub fn preview_local_file(raw_path: &str) -> AppResult<CommanderFilePreview> {
 }
 
 pub fn stat_local_entry(raw_path: &str, include_sha256: bool) -> AppResult<CommanderFileStat> {
-    let target = validate_local_path(raw_path)?;
+    let target = validate_local_disk_path(raw_path)?;
     let lmeta = fs::symlink_metadata(&target)
         .map_err(|e| AppError::unavailable("localReadFailed", format!("Could not stat path: {e}")))?;
     let is_link = lmeta.file_type().is_symlink();
     let is_dir = lmeta.is_dir() || (is_link && fs::metadata(&target).map(|m| m.is_dir()).unwrap_or(false));
     let kind = if is_dir { "dir" } else if is_link { "link" } else { "file" };
-    let symlink_target = if is_link {
-        fs::read_link(&target).ok().map(|p| p.to_string_lossy().into_owned())
-    } else {
-        None
-    };
+    let symlink_target = if is_link { fs::read_link(&target).ok().map(|p| p.to_string_lossy().into_owned()) } else { None };
     let sha256 = if include_sha256 && lmeta.is_file() {
         if lmeta.len() > MAX_HASH_BYTES {
             return Err(AppError::bad_request("fileTooLarge", "File exceeds 256 MiB checksum cap."));
@@ -263,9 +272,7 @@ pub fn stat_local_entry(raw_path: &str, include_sha256: bool) -> AppResult<Comma
         let mut chunk = [0u8; 65536];
         loop {
             let n = f.read(&mut chunk)?;
-            if n == 0 {
-                break;
-            }
+            if n == 0 { break; }
             hasher.update(&chunk[..n]);
         }
         Some(hex::encode(hasher.finalize()))
@@ -288,7 +295,7 @@ pub fn stat_local_entry(raw_path: &str, include_sha256: bool) -> AppResult<Comma
 }
 
 pub fn local_mkdir(parent_dir: &str, name: &str) -> AppResult<String> {
-    let parent = validate_local_path(parent_dir)?;
+    let parent = validate_local_disk_path(parent_dir)?;
     let safe = validate_local_entry_name(name)?;
     let next = parent.join(safe);
     fs::create_dir(&next)
@@ -297,11 +304,12 @@ pub fn local_mkdir(parent_dir: &str, name: &str) -> AppResult<String> {
 }
 
 pub fn local_rename(src_path: &str, new_name: &str) -> AppResult<String> {
-    let src = validate_local_path(src_path)?;
+    let src = validate_local_disk_path(src_path)?;
     ensure_safe_local_delete(&src)?;
     let parent = src.parent().ok_or_else(|| AppError::bad_request("invalidPath", "Cannot rename root."))?;
     let safe = validate_local_entry_name(new_name)?;
     let dst = parent.join(safe);
+    ensure_safe_local_delete(&dst)?;
     if dst.exists() {
         return Err(AppError::conflict("fileExists", "A file or folder with that name already exists."));
     }
@@ -330,27 +338,57 @@ fn copy_recursive(src: &Path, dst: &Path, depth: u8) -> AppResult<()> {
     Ok(())
 }
 
+fn check_local_copy_move_target(src: &Path, dst_dir: &Path, dst: &Path, overwrite: bool) -> AppResult<()> {
+    let src_meta = fs::symlink_metadata(src)
+        .map_err(|e| AppError::not_found("notFound", format!("Source path not found: {e}")))?;
+    let src_norm = normalize_for_compare(src);
+    let dst_dir_norm = normalize_for_compare(dst_dir);
+    let dst_norm = normalize_for_compare(dst);
+    if is_same_or_subpath_local(&dst_norm, &src_norm) || is_same_or_subpath_local(&dst_dir_norm, &src_norm) {
+        return Err(AppError::bad_request(
+            "invalidPath",
+            "Cannot copy or move an item onto itself or into its own subdirectory.",
+        ));
+    }
+    ensure_safe_local_delete(dst)?;
+    if let Ok(dst_meta) = fs::symlink_metadata(dst) {
+        if !overwrite {
+            return Err(AppError::conflict("fileExists", "Destination already exists."));
+        }
+        if dst_meta.is_dir() && !dst_meta.file_type().is_symlink() {
+            return Err(AppError::conflict("fileExists", "Cannot overwrite an existing directory."));
+        }
+        if src_meta.is_dir() && !src_meta.file_type().is_symlink() {
+            return Err(AppError::conflict("fileExists", "Cannot overwrite an existing entry with a directory."));
+        }
+    }
+    Ok(())
+}
+
 pub fn local_copy(src_path: &str, dest_dir: &str, overwrite: bool) -> AppResult<String> {
-    let src = validate_local_path(src_path)?;
-    let dst_dir = validate_local_path(dest_dir)?;
+    let src = validate_local_disk_path(src_path)?;
+    let dst_dir = validate_local_disk_path(dest_dir)?;
     let name = src.file_name().and_then(|s| s.to_str()).ok_or_else(|| AppError::bad_request("invalidPath", "Missing filename."))?;
     let safe_name = sanitize_filename_segment(name, "item");
     let dst = dst_dir.join(safe_name);
-    if dst.exists() && !overwrite {
-        return Err(AppError::conflict("fileExists", "Destination already exists."));
-    }
+    check_local_copy_move_target(&src, &dst_dir, &dst, overwrite)?;
     copy_recursive(&src, &dst, 0)?;
     Ok(dst.to_string_lossy().into_owned())
 }
 
 pub fn local_move(src_path: &str, dest_dir: &str, overwrite: bool) -> AppResult<String> {
-    let src = validate_local_path(src_path)?;
+    let src = validate_local_disk_path(src_path)?;
     ensure_safe_local_delete(&src)?;
-    let dst_dir = validate_local_path(dest_dir)?;
+    let dst_dir = validate_local_disk_path(dest_dir)?;
     let name = src.file_name().and_then(|s| s.to_str()).ok_or_else(|| AppError::bad_request("invalidPath", "Missing filename."))?;
     let dst = dst_dir.join(validate_local_entry_name(name)?);
-    if dst.exists() && !overwrite {
-        return Err(AppError::conflict("fileExists", "Destination already exists."));
+    check_local_copy_move_target(&src, &dst_dir, &dst, overwrite)?;
+    if overwrite {
+        if let Ok(dm) = fs::symlink_metadata(&dst) {
+            if !dm.is_dir() || dm.file_type().is_symlink() {
+                let _ = fs::remove_file(&dst);
+            }
+        }
     }
     if fs::rename(&src, &dst).is_err() {
         copy_recursive(&src, &dst, 0)?;
@@ -360,7 +398,7 @@ pub fn local_move(src_path: &str, dest_dir: &str, overwrite: bool) -> AppResult<
 }
 
 pub fn local_delete(raw_path: &str) -> AppResult<()> {
-    let target = validate_local_path(raw_path)?;
+    let target = validate_local_disk_path(raw_path)?;
     ensure_safe_local_delete(&target)?;
     let lmeta = fs::symlink_metadata(&target)
         .map_err(|e| AppError::not_found("notFound", format!("Path not found: {e}")))?;
@@ -379,21 +417,48 @@ mod tests {
     use super::*;
 
     #[test]
-    fn local_validation_blocks_traversal_and_roots() {
+    fn local_validation_blocks_traversal_unc_and_protected_dirs() {
         assert!(validate_local_entry_name("../evil").is_err());
         assert!(validate_local_entry_name("a/b").is_err());
         assert!(validate_local_entry_name("CON.txt").is_err());
         assert!(validate_local_entry_name("notes.txt").is_ok());
-        assert!(validate_local_path("relative/path").is_err());
-        if cfg!(windows) {
+        assert!(validate_local_disk_path("relative/path").is_err());
+        #[cfg(windows)]
+        {
+            assert_eq!(validate_local_disk_path(r"\\evil-server\share\secret").unwrap_err().code, "invalidPath");
+            assert_eq!(validate_local_disk_path(r"\\?\UNC\evil-server\share").unwrap_err().code, "invalidPath");
+            assert_eq!(validate_local_disk_path(r"\\.\PhysicalDrive0").unwrap_err().code, "invalidPath");
             assert!(ensure_safe_local_delete(Path::new(r"C:\")).is_err());
-            assert!(ensure_safe_local_delete(Path::new(r"C:\Windows")).is_err());
-        } else {
-            assert!(ensure_safe_local_delete(Path::new("/")).is_err());
+            if let Ok(sr) = std::env::var("SystemRoot") {
+                assert!(ensure_safe_local_delete(Path::new(&sr)).is_err());
+            }
         }
         if let Some(home) = dirs::home_dir() {
             assert!(ensure_safe_local_delete(&home).is_err());
+            assert!(ensure_safe_local_delete(&home.join(".ssh")).is_err());
         }
+        if let Some(local_app) = dirs::data_local_dir() {
+            assert!(ensure_safe_local_delete(&local_app.join("SSHBay")).is_err());
+        }
+    }
+
+    #[test]
+    fn local_copy_move_blocks_self_subdir_and_dir_overwrite() {
+        let tmp = tempfile::tempdir().unwrap();
+        let folder = PathBuf::from(local_mkdir(&tmp.path().to_string_lossy(), "app").unwrap());
+        let sub = PathBuf::from(local_mkdir(&folder.to_string_lossy(), "sub").unwrap());
+        let file = folder.join("keep.txt");
+        fs::write(&file, b"important").unwrap();
+        let target_dir = PathBuf::from(local_mkdir(&tmp.path().to_string_lossy(), "dest").unwrap());
+        let existing_sub = PathBuf::from(local_mkdir(&target_dir.to_string_lossy(), "app").unwrap());
+        fs::write(existing_sub.join("existing.txt"), b"stay").unwrap();
+
+        assert_eq!(local_move(&folder.to_string_lossy(), &tmp.path().to_string_lossy(), true).unwrap_err().code, "invalidPath");
+        assert!(file.is_file());
+        assert_eq!(local_copy(&folder.to_string_lossy(), &sub.to_string_lossy(), true).unwrap_err().code, "invalidPath");
+        assert_eq!(local_move(&folder.to_string_lossy(), &sub.to_string_lossy(), true).unwrap_err().code, "invalidPath");
+        assert_eq!(local_move(&folder.to_string_lossy(), &target_dir.to_string_lossy(), true).unwrap_err().code, "fileExists");
+        assert!(existing_sub.join("existing.txt").is_file());
     }
 
     #[test]

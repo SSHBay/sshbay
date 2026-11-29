@@ -1,5 +1,5 @@
 import { api, errMsg } from "./app-actions";
-import { el, icon } from "./dom";
+import { el, icon, showManagedModal } from "./dom";
 import { t } from "./i18n";
 import { RpcError } from "./ipc";
 import type { DirectSshConfig } from "./types";
@@ -46,7 +46,16 @@ interface GuidanceRule {
 
 const RULES: readonly GuidanceRule[] = [
   {
-    codes: ["actionHelperUnavailable", "invalidActionResponse", "actionRejected", "probeNotAllowlisted"],
+    codes: [
+      "actionHelperUnavailable",
+      "invalidActionResponse",
+      "actionRejected",
+      "probeNotAllowlisted",
+      "helperSourcesUnavailable",
+      "planBlocked",
+      "planExpired",
+      "manifestMismatch",
+    ],
     whyKey: "err.helper.why",
     whatKey: "err.helper.what",
     actions: [
@@ -55,19 +64,19 @@ const RULES: readonly GuidanceRule[] = [
     ],
   },
   {
-    codes: ["guidedDenied", "guidedAccessDenied", "shellDenied", "viewDenied"],
+    codes: ["guidedAccessDenied", "shellDenied", "viewDenied"],
     whyKey: "err.access.why",
     whatKey: "err.access.what",
     actions: [{ kind: "open-access", labelKey: "err.act.openAccess" }],
   },
   {
     codes: [
-      "hostKeyMissing",
-      "hostKeyMismatch",
       "remoteIdentityChanged",
       "remoteIdentityMismatch",
       "hostTrustRequired",
       "hostIdentityUnavailable",
+      "identityChangedReconnectRequired",
+      "configurationDrift",
     ],
     whyKey: "err.hostKey.why",
     whatKey: "err.hostKey.what",
@@ -77,13 +86,34 @@ const RULES: readonly GuidanceRule[] = [
     ],
   },
   {
-    codes: ["sshAuthFailed", "nativeAuthenticationRequired", "timeout", "nativeReadTimeout"],
+    codes: [
+      "nativeAuthenticationRequired",
+      "timeout",
+      "nativeReadTimeout",
+      "nativeResolutionFailed",
+      "invalidNativeResolution",
+      "nativeReadFailed",
+      "nativeClientUnavailable",
+      "invalidProxyJump",
+      "invalidDirectHost",
+      "invalidDirectPort",
+    ],
     whyKey: "err.sshAuth.why",
     whatKey: "err.sshAuth.what",
     actions: [{ kind: "test-ssh", labelKey: "err.act.testSsh" }],
   },
   {
-    codes: ["portBusy", "portInUse", "invalidTunnel", "invalidTunnelMode", "invalidPort", "unsafeTunnelTarget"],
+    codes: [
+      "portBusy",
+      "portInUse",
+      "invalidTunnelMode",
+      "invalidPort",
+      "invalidHost",
+      "unsafeTunnelTarget",
+      "tunnelFailed",
+      "tunnelQuota",
+      "duplicatePresetPort",
+    ],
     whyKey: "err.tunnel.why",
     whatKey: "err.tunnel.what",
     actions: [{ kind: "guide-tunnel", labelKey: "err.act.tunnelGuide" }],
@@ -182,8 +212,8 @@ export function openQuickSshTestModal(
   target: { displayName: string; alias: string; direct?: DirectSshConfig | null },
   onOpenAccess?: () => void,
 ): void {
-  const body = el("div", { className: "modal-body" }, el("p", { className: "muted", role: "status" }, "Testing OpenSSH handshake, known_hosts pinning, and Windows ssh-agent..."));
-  const close = () => { dialog.close(); dialog.remove(); };
+  const body = el("div", { className: "modal-body" }, el("p", { className: "muted", role: "status" }, t("sshTest.running")));
+  let closeModal = () => {};
   const dialog = el(
     "dialog",
     { className: "modal modal-wide", "aria-label": `SSH & agent test for ${target.displayName}` },
@@ -191,21 +221,19 @@ export function openQuickSshTestModal(
       "div",
       { className: "modal-head" },
       el("div", { className: "row-actions" }, icon("overview", 16), el("h3", null, `SSH & agent test (${target.displayName})`)),
-      el("button", { type: "button", className: "icon-btn", "aria-label": t("common.close"), onClick: close }, icon("close", 16)),
+      el("button", { type: "button", className: "icon-btn", "aria-label": t("common.close"), onClick: () => closeModal() }, icon("close", 16)),
     ),
     body,
     el(
       "div",
       { className: "modal-foot" },
       onOpenAccess
-        ? el("button", { type: "button", className: "btn sm", onClick: () => { close(); onOpenAccess(); } }, t("err.act.openAccess"))
+        ? el("button", { type: "button", className: "btn sm", onClick: () => { closeModal(); onOpenAccess(); } }, t("err.act.openAccess"))
         : null,
-      el("button", { type: "button", className: "btn primary sm", onClick: close }, t("common.close")),
+      el("button", { type: "button", className: "btn primary sm", onClick: () => closeModal() }, t("common.close")),
     ),
   );
-  dialog.addEventListener("cancel", () => dialog.remove());
-  document.body.appendChild(dialog);
-  dialog.showModal();
+  closeModal = showManagedModal(dialog);
 
   void api
     .testSshConnection(target.alias, target.direct)

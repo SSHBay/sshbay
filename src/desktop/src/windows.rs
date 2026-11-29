@@ -126,14 +126,15 @@ impl WindowManager {
         ));
     }
 
-    pub fn on_window_destroyed(&self, label: &str) {
+    pub fn on_window_destroyed(&self, label: &str) -> Option<DetachedPaneInfo> {
         if !label.starts_with("pane-") {
-            return;
+            return None;
         }
-        let removed = self.panes.lock().unwrap().remove(label).is_some();
-        if removed {
+        let removed = self.panes.lock().unwrap().remove(label);
+        if removed.is_some() {
             self.emit_changed();
         }
+        removed
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -279,5 +280,11 @@ mod tests {
         let url = build_detached_url(&info);
         assert!(url.contains("detached=1"));
         assert!(url.contains("targetId=nginx.service"));
+
+        let (tx, _rx) = broadcast::channel(8);
+        let mgr = WindowManager::new(tx);
+        mgr.panes.lock().unwrap().insert(lbl.clone(), info);
+        assert_eq!(mgr.on_window_destroyed(&lbl).unwrap().pane, "logs");
+        assert!(mgr.on_window_destroyed(&lbl).is_none());
     }
 }

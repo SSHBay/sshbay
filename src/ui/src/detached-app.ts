@@ -3,11 +3,12 @@ import { handleTransferProgress, initCommanderIfNeeded, type CommanderHost } fro
 import { createInitialCommanderState, type TransferInfo } from "./commander-types";
 import { parseDetachedParams, type DetachedWindowParams } from "./detached-pane";
 import { brandMark, el, isProductionTag, setTimezonePref, statusPill } from "./dom";
-import { createNotice, renderNoticeBanner, type NoticeState } from "./error-guidance";
+import { createNotice, renderNoticeBanner, runErrorGuidanceAction, type NoticeState } from "./error-guidance";
 import { loadStoredLocale, setLocale, t } from "./i18n";
 import { initTransport, subscribeEvents } from "./ipc";
 import type { HostDiagnostics, ServerDetailPayload, TunnelInfo, TunnelPreset } from "./types";
 import { renderFilesView } from "./views/files";
+import { openHelpModal } from "./views/help-panel";
 import {
   appendLogLines,
   createInitialLiveLogState,
@@ -65,7 +66,14 @@ export async function startDetachedApp(root: HTMLElement): Promise<void> {
     noticeSlot.appendChild(
       renderNoticeBanner(notice, {
         onDismiss: () => { notice = null; renderNotice(); },
-        onAction: () => { void api.dockToolPane(params.label).catch(() => {}); },
+        onAction: (kind) => runErrorGuidanceAction(kind, {
+          navigate: () => { void api.dockToolPane(params.label).catch(() => {}); },
+          openHelp: (topic) => openHelpModal(topic),
+          currentTarget: () => {
+            const p = detail?.snapshot.profile;
+            return p ? { displayName: p.displayName, alias: p.alias, direct: p.direct } : null;
+          },
+        }),
       }),
     );
   };
@@ -89,6 +97,8 @@ export async function startDetachedApp(root: HTMLElement): Promise<void> {
       await loadAll();
     },
     onOpenAccess: () => { void api.dockToolPane(params.label).catch(() => {}); },
+    onFlash: flash,
+    canUpload: () => Boolean(detail && detail.snapshot.connection.state === "connected" && detail.snapshot.profile.access.interactiveShell),
   });
 
   const bodyWrap = el("main", { className: "detached-body", id: "main" }, noticeSlot, bodySlot, params.pane === "terminal" ? termCtrl.element() : null);
@@ -168,10 +178,22 @@ export async function startDetachedApp(root: HTMLElement): Promise<void> {
           procState,
           {
             onRefreshDiag: () => { void loadDiag(); },
-            onSavePreset: async (lp, rh, rp, label, mode) => { await api.saveTunnelPreset(snap.profile.id, lp, rh, rp, label, mode); presets = await api.listTunnelPresets(); renderBody(); },
-            onDeletePreset: async (id) => { await api.deleteTunnelPreset(id); presets = await api.listTunnelPresets(); renderBody(); },
-            onStartTunnel: async (lp, rh, rp, label, mode) => { await api.startTunnel(snap.profile.id, lp, rh, rp, label, mode); tunnels = await api.listTunnels(); renderBody(); },
-            onStopTunnel: async (id) => { await api.stopTunnel(id); tunnels = await api.listTunnels(); renderBody(); },
+            onSavePreset: async (lp, rh, rp, label, mode) => {
+              try { await api.saveTunnelPreset(snap.profile.id, lp, rh, rp, label, mode); presets = await api.listTunnelPresets(); renderBody(); }
+              catch (err) { flash("err", errMsg(err), err); throw err; }
+            },
+            onDeletePreset: async (id) => {
+              try { await api.deleteTunnelPreset(id); presets = await api.listTunnelPresets(); renderBody(); }
+              catch (err) { flash("err", errMsg(err), err); throw err; }
+            },
+            onStartTunnel: async (lp, rh, rp, label, mode) => {
+              try { await api.startTunnel(snap.profile.id, lp, rh, rp, label, mode); tunnels = await api.listTunnels(); renderBody(); }
+              catch (err) { flash("err", errMsg(err), err); throw err; }
+            },
+            onStopTunnel: async (id) => {
+              try { await api.stopTunnel(id); tunnels = await api.listTunnels(); renderBody(); }
+              catch (err) { flash("err", errMsg(err), err); }
+            },
           },
           {
             isProd: isProductionTag(serverTags[snap.profile.id]),
@@ -179,7 +201,10 @@ export async function startDetachedApp(root: HTMLElement): Promise<void> {
             onSortChange: (s) => { procState.sort = s; },
             onInspect: (pid) => { void api.inspectProcess(snap.profile.id, pid).then((d) => { procState.detail = d; procState.inspectingPid = pid; renderBody(); }).catch((e) => flash("err", errMsg(e), e)); },
             onCloseInspect: () => { procState.detail = null; procState.inspectingPid = null; renderBody(); },
-            onSignal: async (pid, action, nice) => { await api.signalProcess(snap.profile.id, pid, action, nice, snap.profile.generation); await loadDiag(); },
+            onSignal: async (pid, action, nice) => {
+              try { await api.signalProcess(snap.profile.id, pid, action, nice, snap.profile.generation); await loadDiag(); }
+              catch (err) { flash("err", errMsg(err), err); throw err; }
+            },
             onConfirmKillPid: (pid) => { procState.confirmKillPid = pid; renderBody(); },
           },
         ),
@@ -190,7 +215,7 @@ export async function startDetachedApp(root: HTMLElement): Promise<void> {
       onStop: (sid) => { void api.stopLogStream(sid).catch(() => {}); liveLogState.closedReason = "stopped"; renderBody(); },
       onTogglePause: () => { liveLogState.paused = !liveLogState.paused; if (!liveLogState.paused) liveLogState.pausedDropped = 0; renderBody(); },
       onToggleAutoScroll: (next) => { liveLogState.autoScroll = next; renderBody(); },
-      onFilterChange: (q) => { liveLogState.filter = q; renderBody(); },
+      onFilterChange: (q) => { liveLogState.filter = q; },
       onClear: () => { liveLogState.lines = []; liveLogState.pausedDropped = 0; renderBody(); },
       onDismiss: () => { liveLogState = createInitialLiveLogState(); renderBody(); },
     });
@@ -209,8 +234,9 @@ export async function startDetachedApp(root: HTMLElement): Promise<void> {
     const existing = await api.listTerminals().catch(() => []);
     for (const info of existing.filter((s) => s.serverId === params.serverId)) {
       termCtrl.attach(info);
+      termCtrl.beginReplay(info.sessionId);
       const rep = await api.getTerminalReplay(info.sessionId).catch(() => null);
-      if (rep?.data) termCtrl.writeBase64(info.sessionId, rep.data);
+      termCtrl.applyReplay(info.sessionId, rep?.data ?? "", rep?.seq ?? 0);
     }
     termCtrl.onShow();
   };
@@ -269,8 +295,8 @@ export async function startDetachedApp(root: HTMLElement): Promise<void> {
 
   subscribeEvents((event, payload) => {
     if (event === "terminal-output" && payload && typeof payload === "object") {
-      const p = payload as { sessionId?: string; data?: string };
-      if (p.sessionId && p.data) termCtrl.writeBase64(p.sessionId, p.data);
+      const p = payload as { sessionId?: string; data?: string; seq?: number };
+      if (p.sessionId && p.data) termCtrl.writeBase64(p.sessionId, p.data, p.seq);
     } else if (event === "terminal-closed" && payload && typeof payload === "object") {
       const p = payload as { sessionId?: string };
       if (p.sessionId) termCtrl.remove(p.sessionId);
@@ -290,8 +316,12 @@ export async function startDetachedApp(root: HTMLElement): Promise<void> {
       if (liveLogState.active) liveLogState.closedReason = "power-locked";
       flash("warn", "Active SSH sessions were closed because Windows locked or suspended.");
       void loadAll();
-    } else if (event === "snapshot-changed") {
-      void api.getServerDetail(params.serverId).then((next) => { detail = next; renderBody(); }).catch(() => {});
+    } else if (event === "snapshot-changed" || event === "fleet-changed") {
+      void Promise.allSettled([api.getServerDetail(params.serverId), api.listTags()]).then(([d, tg]) => {
+        if (d.status === "fulfilled") detail = d.value;
+        if (tg.status === "fulfilled") serverTags = tg.value;
+        renderBody();
+      });
     }
   });
 

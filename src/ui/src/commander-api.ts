@@ -1,4 +1,4 @@
-import { call } from "./ipc";
+import { call, RpcError } from "./ipc";
 import type {
   CommanderFilePreview,
   CommanderFileStat,
@@ -30,7 +30,9 @@ export const commanderApi = {
     try {
       const res = await call<CommanderRemoteDirListing>("commander_list_remote", { serverId, path });
       if (res && Array.isArray(res.entries)) return res;
-    } catch { /* fallback to legacy list_remote_dir in older mocks */ }
+    } catch (err) {
+      if (!(err instanceof RpcError && err.code === "unknownCommand")) throw err;
+    }
     const legacy = await call<RemoteDirListing>("list_remote_dir", { serverId, path });
     return {
       path: legacy.path,
@@ -44,7 +46,9 @@ export const commanderApi = {
     try {
       const res = await call<CommanderFilePreview>("commander_preview_remote", { serverId, path });
       if (res && typeof res.path === "string") return res;
-    } catch { /* fallback to legacy preview_remote_file */ }
+    } catch (err) {
+      if (!(err instanceof RpcError && err.code === "unknownCommand")) throw err;
+    }
     const legacy = await call<RemoteFilePreview>("preview_remote_file", { serverId, path });
     return { ...legacy, hexPreview: toClientHex(legacy.content) };
   },

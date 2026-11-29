@@ -1,11 +1,12 @@
 import "./styles.css";
 import "./styles-wave2.css";
 import { api, errMsg } from "./app-actions";
+import { loadAppSettings, loadAppWorkspacePrefs, renderAppChrome } from "./app-chrome-host";
 import { handleBackendEvent, openPaletteFromBridge, type EventBridge } from "./app-events";
 import * as appOps from "./app-ops";
 import * as appOpsExtra from "./app-ops-extra";
 import { checkUpdateOp } from "./app-tools";
-import { renderSidebar, renderTopbar, type ThemePref, type ViewId } from "./chrome";
+import type { ThemePref, ViewId } from "./chrome";
 import { initCommanderIfNeeded, loadTab } from "./commander-ops";
 import { startDetachedApp } from "./detached-app";
 import {
@@ -19,9 +20,9 @@ import {
 } from "./detached-pane";
 import { el, isProductionTag, setTimezonePref } from "./dom";
 import { createNotice, renderNoticeBanner, runErrorGuidanceAction, type NoticeState } from "./error-guidance";
-import { loadStoredLocale, setLocale } from "./i18n";
+import { loadStoredLocale } from "./i18n";
 import { initTransport, subscribeEvents } from "./ipc";
-import type { CommandSnippet, LiveServerSnapshot, ServerProfile } from "./types";
+import type { CommandSnippet, LiveServerSnapshot } from "./types";
 import { createInitialContext, loadMetricHistory, loadProExtras, loadTunnelPresets, renderActiveView, resetServerContext, type RouterContext } from "./view-router";
 import { openHelpModal } from "./views/help-panel";
 import { TerminalController } from "./views/terminal";
@@ -69,6 +70,13 @@ class App {
       onEnableShell: () => appOps.enableInteractiveShellOp(this.opsHost()),
       onOpenAccess: () => this.navigate("access"),
       onDetach: () => { if (this.ctx.serverId) void detachPaneOp(this.detachHost(), "terminal", this.ctx.serverId); },
+      onFlash: (t, m, e) => this.flash(t, m, e),
+      canUpload: (sid) => {
+        const snap = this.ctx.detail?.snapshot.profile.id === sid
+          ? this.ctx.detail.snapshot
+          : this.ctx.fleet.find((s) => s.profile.id === sid);
+        return Boolean(snap && snap.connection.state === "connected" && snap.profile.access.interactiveShell);
+      },
     });
   }
 
@@ -86,7 +94,7 @@ class App {
       this.root.replaceChildren(
         el("div", { className: "empty-state", style: "margin-top:18vh;" },
           el("strong", null, "Authentication token required"),
-          el("p", null, "Open the secret link from SSHBay Desktop → Settings → Web access."),
+          el("p", null, "Open the secret link from SSHBay Desktop > Settings > Web access."),
         ),
       );
       return;
@@ -133,8 +141,9 @@ class App {
         const had = this.terminalCtrl.hasSession(info.sessionId);
         this.terminalCtrl.attach(info);
         if (!had) {
+          this.terminalCtrl.beginReplay(info.sessionId);
           const rep = await api.getTerminalReplay(info.sessionId).catch(() => null);
-          if (rep?.data) this.terminalCtrl.writeBase64(info.sessionId, rep.data);
+          this.terminalCtrl.applyReplay(info.sessionId, rep?.data ?? "", rep?.seq ?? 0);
         }
       }
     } catch { /* ignore */ }
@@ -203,20 +212,11 @@ class App {
     } catch (err) { this.flash("err", errMsg(err), err); }
   }
 
-  private async loadWorkspacePrefs(): Promise<void> {
-    const [snips, thresh, tags, tuns] = await Promise.allSettled([
-      api.listSnippets(),
-      api.getThresholds(),
-      api.listTags(),
-      api.listTunnels(),
-    ]);
-    if (snips.status === "fulfilled") {
-      this.snippets = snips.value;
+  private loadWorkspacePrefs(): Promise<void> {
+    return loadAppWorkspacePrefs(this.ctx, (snips) => {
+      this.snippets = snips;
       this.terminalCtrl.updateSnippets(this.snippets);
-    }
-    if (thresh.status === "fulfilled") this.ctx.thresholds = thresh.value;
-    if (tags.status === "fulfilled") this.ctx.serverTags = tags.value;
-    if (tuns.status === "fulfilled") this.ctx.tunnels = tuns.value;
+    });
   }
 
   private async loadTunnels(): Promise<void> {
@@ -257,7 +257,7 @@ class App {
   private downloadRemoteFile(id: string, path: string): Promise<void> {
     return this.withLoading("filesLoading", async () => {
       const res = await api.downloadRemoteFile(id, path);
-      this.flash("ok", `Downloaded ${res.savedPath} (SHA-256 ${res.sha256.slice(0, 12)}…)`);
+      this.flash("ok", `Downloaded ${res.savedPath} (SHA-256 ${res.sha256.slice(0, 12)}...).`);
     });
   }
 
@@ -265,23 +265,12 @@ class App {
     return appOps.loadAccessExtrasOp(this.opsHost(), id, refreshHelper);
   }
 
-  private async loadSettings(): Promise<void> {
-    const [web, ret, ed, ui, upd] = await Promise.allSettled([
-      api.getWebAccess(), api.getRetention(), api.getEditionInfo(), api.getUiPrefs(), api.getUpdateSettings(),
-    ]);
-    if (web.status === "fulfilled") this.ctx.webAccess = web.value;
-    if (ret.status === "fulfilled") this.ctx.retention = ret.value;
-    if (ed.status === "fulfilled") this.ctx.edition = ed.value;
-    if (ui.status === "fulfilled") { this.ctx.timezone = ui.value.timezone; setTimezonePref(ui.value.timezone); if (ui.value.locale) this.ctx.locale = setLocale(ui.value.locale); }
-    if (upd.status === "fulfilled") this.ctx.updateSettings = upd.value;
+  private loadSettings(): Promise<void> {
+    return loadAppSettings(this.ctx);
   }
 
   private async openProUrl(): Promise<void> {
-    try {
-      await api.openExternalLink("pro");
-    } catch (err) {
-      this.flash("err", errMsg(err), err);
-    }
+    try { await api.openExternalLink("pro"); } catch (err) { this.flash("err", errMsg(err), err); }
   }
 
   private navigate(view: ViewId, serverId?: string): void {
@@ -361,50 +350,28 @@ class App {
 
   private renderHeaderAndChrome(): void {
     const snap = this.currentSnapshot();
-    const activeTunnelCount = this.ctx.serverId ? this.ctx.tunnels.filter((t) => t.serverId === this.ctx.serverId).length : 0;
-    const chromeState = {
-      view: this.ctx.view,
-      serverId: this.ctx.serverId,
-      fleet: this.ctx.fleet,
+    renderAppChrome({
+      ctx: this.ctx,
+      sidebar: this.sidebar,
+      topbar: this.topbar,
       snap,
-      serverTags: this.ctx.serverTags,
-      activeTunnelCount,
-      hasPlan: this.ctx.serverId ? this.ctx.plans.has(this.ctx.serverId) : false,
-      webAccess: this.ctx.webAccess,
       runtimeMode: this.runtimeMode,
-      theme: this.ctx.theme,
       resolvedTheme: this.resolvedTheme(),
       serverNavOpen: this.serverNavOpen,
       paused: this.paused,
-      busy: this.ctx.busy,
-    };
-    const ops = this.opsHost();
-    const chromeCb = {
-      onNavigate: (v: ViewId, id?: string) => this.navigate(v, id),
-      onSelectServer: (id: string) => {
+      ops: this.opsHost(),
+      onNavigate: (v, id) => this.navigate(v, id),
+      onSelectServer: (id) => {
         this.serverNavOpen = true;
         const targetView: ViewId = this.ctx.view === "fleet" || this.ctx.view === "settings" || this.ctx.view === "pro" ? "overview" : this.ctx.view;
         this.navigate(targetView, id);
       },
-      onToggleServerNav: () => {
-        this.serverNavOpen = !this.serverNavOpen;
-        this.renderHeaderAndChrome();
-      },
-      onAddServer: () => { void appOps.openAddServerModal(ops); },
+      onToggleServerNav: () => { this.serverNavOpen = !this.serverNavOpen; this.renderHeaderAndChrome(); },
       onOpenPalette: () => this.openPalette(),
-      onOpenHelp: () => openHelpModal((this.ctx.view === "network" || this.ctx.view === "workloads" || this.ctx.view === "terminal" || this.ctx.view === "files" || this.ctx.view === "access" || this.ctx.view === "settings") ? this.ctx.view : "fleet"),
-      onToggleTheme: () => this.setTheme(this.resolvedTheme() === "light" ? "dark" : "light"),
+      onSetTheme: (t) => this.setTheme(t),
       onTogglePause: () => { this.paused = !this.paused; this.renderHeaderAndChrome(); },
-      onRefresh: (id: string) => {
-        void api.refreshServer(id)
-          .then(() => this.flash("ok", "Refresh queued."))
-          .catch((err) => this.flash("err", errMsg(err), err));
-      },
-      onConnect: (p: ServerProfile) => { void appOps.connectServerOp(ops, p); },
-      onDisconnect: (p: ServerProfile) => { void appOps.disconnectServerOp(ops, p); },
-    };
-    renderSidebar(this.sidebar, chromeState, chromeCb);
-    renderTopbar(this.topbar, chromeState, chromeCb);
+      onFlash: (t, m, e) => this.flash(t, m, e),
+    });
     this.terminalCtrl.setServerTags(this.ctx.serverTags);
     this.terminalCtrl.updateHeader(snap, this.ctx.busy, isProductionTag(snap ? this.ctx.serverTags[snap.profile.id] : ""));
   }

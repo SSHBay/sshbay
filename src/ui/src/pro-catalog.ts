@@ -31,7 +31,7 @@ export const PRO_HIGHLIGHTS: ProHighlight[] = [
     id: "bulk-rollouts",
     title: "Fleet bulk operations & staged rollouts",
     summary: "Run allowlisted APT updates and service restarts across tag groups with canary-host verification before rolling out further.",
-    practicalValue: "Replaces repetitive per-server clicks during routine maintenance across 5–50+ VPS.",
+    practicalValue: "Replaces repetitive per-server clicks during routine maintenance across 5-50+ VPS.",
     status: "planned",
   },
   {
@@ -93,14 +93,14 @@ export const EDITION_COMPARISON: ComparisonRow[] = [
   },
   {
     area: "Health checks & alerting",
-    openSource: "On-demand public HTTPS checks (private/loopback targets blocked) & visual threshold pills",
+    openSource: "On-demand public HTTPS checks, helper loopback HTTP probes (OS-05) & visual threshold pills",
     pro: "Scheduled background probes, TLS expiry monitoring & Windows/webhook/email alerts",
     proStatus: "planned",
   },
   {
-    area: "Guided operations & automation",
-    openSource: "Per-server allowlisted restarts & version-pinned APT upgrades with dry-run SHA-256 previews",
-    pro: "Fleet bulk operations, canary staged rollouts & scheduled maintenance windows",
+    area: "Guided operations, containers & automation",
+    openSource: "Per-server allowlisted restarts, version-pinned APT upgrades with dry-run previews, single-host Docker/Podman containers & Compose actions (Up/Restart/Down)",
+    pro: "Fleet bulk operations, canary staged rollouts, multi-host Compose/GitOps & scheduled maintenance windows",
     proStatus: "planned",
   },
   {
@@ -111,8 +111,14 @@ export const EDITION_COMPARISON: ComparisonRow[] = [
   },
   {
     area: "Terminal, files & tunnels",
-    openSource: "Native ConPTY terminal with split-broadcast, saved snippets, -L/-R/-D tunnels, dual-pane SSHBay Commander, live logs (-f) & detachable tool panes",
+    openSource: "Native ConPTY terminal with split-broadcast & drag-and-drop upload, saved snippets, -L/-R/-D tunnels, dual-pane SSHBay Commander, live logs (-f) & detachable tool panes",
     pro: "Pro Commander Power-Tools (sync, multi-rename, server-to-server, F4 diff edit, queues, archives, FTP/FTPS) & validated remote config editing",
+    proStatus: "planned",
+  },
+  {
+    area: "Remote desktop & hybrid Windows fleets",
+    openSource: "Planned: Native RDP launcher & 1-click RDP-over-SSH tunnel (-L) with strict NLA and zero stored passwords (OS-13)",
+    pro: "Embedded multi-session IronRDP workspace (tabs/split-view, SSPI auth, RD Gateway, session audit) & agentless Windows Server telemetry over native OpenSSH (PRO-16)",
     proStatus: "planned",
   },
   {

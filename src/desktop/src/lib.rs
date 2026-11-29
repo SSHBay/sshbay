@@ -7,6 +7,8 @@ pub mod collector_scripts;
 pub mod collectors;
 pub mod commander_local;
 pub mod commander_remote;
+pub mod commander_remote_script;
+pub mod commander_stream;
 pub mod commander_transfer;
 pub mod commander_types;
 pub mod commands;
@@ -39,6 +41,7 @@ pub mod storage;
 pub mod storage_schema;
 pub mod storage_v3;
 pub mod system_inspect;
+pub mod system_inspect_script;
 pub mod terminal;
 pub mod tunnels;
 pub mod updater;
@@ -165,8 +168,12 @@ pub fn run_with_context(
                     window.state::<power::PowerWatcher>().stop();
                     state.teardown_all_sessions();
                     state.web_access.stop();
-                } else {
-                    state.windows.on_window_destroyed(window.label());
+                } else if let Some(info) = state.windows.on_window_destroyed(window.label()) {
+                    if info.pane == "logs" {
+                        state
+                            .log_streams
+                            .stop_matching(&info.server_id, info.target_id.as_deref());
+                    }
                 }
             }
         })
