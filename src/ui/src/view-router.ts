@@ -5,6 +5,7 @@ import * as appTools from "./app-tools";
 import type { ViewId } from "./chrome";
 import { findDetachedPane, renderDetachButton, renderDetachedPlaceholder } from "./detached-pane";
 import { el, isProductionTag } from "./dom";
+import { buildRdpPanelCallbacks, loadRdpStateOp } from "./rdp-ops";
 import type { LiveServerSnapshot, MetricHistoryResponse, MetricRange } from "./types";
 import {
   toExtraHost,
@@ -19,6 +20,7 @@ import { renderScheduleFirewallCard } from "./views/inspectors-panel";
 import { renderNetworkView } from "./views/network";
 import { renderOverviewView } from "./views/overview";
 import { renderProView } from "./views/pro";
+import { renderRdpWorkspaceCard } from "./views/rdp-panel";
 import { renderActivityView, renderReviewView } from "./views/review-activity";
 import { renderSettingsView } from "./views/settings";
 import { renderUpdatesView, type PackageGroup } from "./views/updates";
@@ -39,7 +41,10 @@ export async function loadMetricHistory(ctx: RouterContext, serverId: string, ra
 }
 
 export async function loadTunnelPresets(ctx: RouterContext, onDone: () => void): Promise<void> {
-  try { ctx.tunnelPresets = await api.listTunnelPresets(); } catch { return; }
+  try {
+    const [presets] = await Promise.all([api.listTunnelPresets(), loadRdpStateOp(ctx)]);
+    ctx.tunnelPresets = Array.isArray(presets) ? presets : [];
+  } catch { return; }
   if (ctx.view === "network") onDone();
 }
 
@@ -67,6 +72,25 @@ export async function loadProExtras(ctx: RouterContext, onDone: () => void): Pro
 }
 
 export function renderActiveView(ctx: RouterContext, act: RouterActions): HTMLElement {
+  const buildRdpCard = (scopedServerId?: string | null) =>
+    renderRdpWorkspaceCard({
+      profiles: ctx.rdpProfiles,
+      sessions: ctx.rdpSessions,
+      fleet: ctx.fleet,
+      serverTags: ctx.serverTags,
+      scopedServerId,
+      formOpen: ctx.rdpFormOpen,
+      editingId: ctx.rdpEditingId,
+      cb: buildRdpPanelCallbacks({
+        ctx,
+        flash: act.flash,
+        renderBody: act.renderBody,
+        loadTunnels: act.loadTunnels,
+        loadFleet: act.loadFleet,
+        loadDetail: act.loadDetail,
+      }),
+    });
+
   if (ctx.view === "fleet") {
     return renderFleetView(
       ctx.fleet,
@@ -85,6 +109,7 @@ export function renderActiveView(ctx: RouterContext, act: RouterActions): HTMLEl
         onConnect: act.connect,
         onDisconnect: act.disconnect,
       },
+      buildRdpCard(null),
     );
   }
 
@@ -305,7 +330,7 @@ export function renderActiveView(ctx: RouterContext, act: RouterActions): HTMLEl
           await act.loadTunnels();
         } catch (err) { act.flash("err", errMsg(err), err); }
       },
-    }, { ...appOpsExtra.buildProcessCallbacks(toExtraHost(ctx, act), p.id, p.generation), isProd }, popOutNet, schedCard);
+    }, { ...appOpsExtra.buildProcessCallbacks(toExtraHost(ctx, act), p.id, p.generation), isProd }, popOutNet, schedCard, buildRdpCard(p.id));
   }
   if (ctx.view === "files") {
     const detachedFiles = findDetachedPane(ctx.detachedPanes, "files", p.id);

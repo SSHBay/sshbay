@@ -230,6 +230,7 @@ impl Store {
         tx.execute("DELETE FROM operations WHERE server_id = ?1", params![id])?;
         tx.execute("DELETE FROM server_tags WHERE server_id = ?1", params![id])?;
         tx.execute("DELETE FROM tunnel_presets WHERE server_id = ?1", params![id])?;
+        tx.execute("DELETE FROM rdp_profiles WHERE bastion_server_id = ?1", params![id])?;
         let deleted = tx.execute("DELETE FROM servers WHERE id = ?1 AND generation = ?2", params![id, generation])?;
         if deleted != 1 {
             return Err(AppError::conflict("staleGeneration", "The server profile has changed."));

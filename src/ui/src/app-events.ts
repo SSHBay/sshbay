@@ -3,6 +3,7 @@ import { handleTransferProgress } from "./commander-ops";
 import type { TransferInfo } from "./commander-types";
 import { rehydrateLiveLogOp, stopOrphanedLogStreams, type DetachedPaneInfo } from "./detached-pane";
 import { openCommandPalette } from "./palette";
+import { launchRdpProfileOp, loadRdpStateOp } from "./rdp-ops";
 import type { ProStatus, WebAccessStatus } from "./types";
 import { loadProExtras, type RouterContext } from "./view-router";
 import type { ThemePref, ViewId } from "./chrome";
@@ -50,6 +51,12 @@ export function handleBackendEvent(bridge: EventBridge, event: string, payload: 
   }
   if (event === "tunnels-changed") {
     void bridge.loadTunnels();
+    return;
+  }
+  if (event === "rdp-sessions-changed") {
+    void loadRdpStateOp(bridge.ctx).then(() => {
+      if (bridge.ctx.view === "fleet" || bridge.ctx.view === "network") bridge.renderBody();
+    });
     return;
   }
   if (event === "transfer-progress" && payload && typeof payload === "object") {
@@ -103,9 +110,11 @@ export function handleBackendEvent(bridge: EventBridge, event: string, payload: 
   }
   if (event === "power-locked") {
     bridge.terminalCtrl.resetBroadcast();
-    bridge.flash("warn", "Active SSH sessions were closed because Windows locked or suspended.");
+    bridge.ctx.rdpSessions = [];
+    bridge.flash("warn", "Active SSH and RDP sessions were closed because Windows locked or suspended.");
     void bridge.loadFleet(true);
     void bridge.loadTunnels();
+    void loadRdpStateOp(bridge.ctx);
     return;
   }
   if (bridge.isPaused()) return;
@@ -122,11 +131,30 @@ export function openPaletteFromBridge(bridge: EventBridge, resolvedTheme: "dark"
       ? bridge.ctx.detail?.snapshot ?? bridge.ctx.fleet.find((s) => s.profile.id === bridge.ctx.serverId) ?? null
       : null);
   openCommandPalette(
-    buildPaletteItems(bridge.ctx.fleet, snap, bridge.ctx.serverTags, {
-      navigate: (v, id) => bridge.navigate(v, id),
-      addServer: () => bridge.openAddModal(),
-      toggleTheme: () => bridge.setTheme(resolvedTheme === "light" ? "dark" : "light"),
-    }),
+    buildPaletteItems(
+      bridge.ctx.fleet,
+      snap,
+      bridge.ctx.serverTags,
+      {
+        navigate: (v, id) => bridge.navigate(v, id),
+        addServer: () => bridge.openAddModal(),
+        toggleTheme: () => bridge.setTheme(resolvedTheme === "light" ? "dark" : "light"),
+        launchRdp: (profileId) => {
+          void launchRdpProfileOp(
+            {
+              ctx: bridge.ctx,
+              flash: bridge.flash,
+              renderBody: () => bridge.renderBody(),
+              loadTunnels: bridge.loadTunnels,
+              loadFleet: () => bridge.loadFleet(),
+              loadDetail: (id) => bridge.loadDetail(id),
+            },
+            profileId,
+          );
+        },
+      },
+      bridge.ctx.rdpProfiles,
+    ),
   );
 }
 

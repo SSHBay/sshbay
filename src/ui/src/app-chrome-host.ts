@@ -5,6 +5,7 @@ import * as appOps from "./app-ops";
 import { renderSidebar, renderTopbar, type ThemePref, type ViewId } from "./chrome";
 import { setTimezonePref } from "./dom";
 import { setLocale } from "./i18n";
+import { loadRdpStateOp } from "./rdp-ops";
 import type { CommandSnippet, LiveServerSnapshot, ServerProfile } from "./types";
 import type { RouterContext } from "./view-context";
 import { openHelpModal } from "./views/help-panel";
@@ -109,6 +110,7 @@ export async function loadAppWorkspacePrefs(
     api.getThresholds(),
     api.listTags(),
     api.listTunnels(),
+    loadRdpStateOp(ctx),
   ]);
   if (snips.status === "fulfilled") onSnippets(snips.value);
   if (thresh.status === "fulfilled") ctx.thresholds = thresh.value;

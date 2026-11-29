@@ -6,7 +6,7 @@ import { brandMark, el, isProductionTag, setTimezonePref, statusPill } from "./d
 import { createNotice, renderNoticeBanner, runErrorGuidanceAction, type NoticeState } from "./error-guidance";
 import { loadStoredLocale, setLocale, t } from "./i18n";
 import { initTransport, subscribeEvents } from "./ipc";
-import type { HostDiagnostics, ServerDetailPayload, TunnelInfo, TunnelPreset } from "./types";
+import type { HostDiagnostics, RdpProfile, RdpSessionInfo, ServerDetailPayload, TunnelInfo, TunnelPreset } from "./types";
 import { renderFilesView } from "./views/files";
 import { openHelpModal } from "./views/help-panel";
 import {
@@ -18,6 +18,7 @@ import {
 } from "./views/live-logs-panel";
 import { renderNetworkView } from "./views/network";
 import { createInitialProcessState } from "./views/processes-panel";
+import { renderRdpWorkspaceCard } from "./views/rdp-panel";
 import { TerminalController } from "./views/terminal";
 
 export async function startDetachedApp(root: HTMLElement): Promise<void> {
@@ -45,6 +46,10 @@ export async function startDetachedApp(root: HTMLElement): Promise<void> {
   let serverTags: Record<string, string> = {};
   let tunnels: TunnelInfo[] = [];
   let presets: TunnelPreset[] = [];
+  let rdpProfiles: RdpProfile[] = [];
+  let rdpSessions: RdpSessionInfo[] = [];
+  let rdpFormOpen = false;
+  let rdpEditingId: string | null = null;
   let hostDiag: HostDiagnostics | null = null;
   let diagLoading = false;
   let notice: NoticeState | null = null;
@@ -168,6 +173,46 @@ export async function startDetachedApp(root: HTMLElement): Promise<void> {
       return;
     }
     if (params.pane === "network") {
+      const rdpCard = renderRdpWorkspaceCard({
+        profiles: rdpProfiles,
+        sessions: rdpSessions,
+        fleet: [snap],
+        serverTags,
+        scopedServerId: snap.profile.id,
+        formOpen: rdpFormOpen,
+        editingId: rdpEditingId,
+        cb: {
+          onToggleForm: (open, eid = null) => { rdpFormOpen = open; rdpEditingId = eid; renderBody(); },
+          onSaveProfile: async (input, id) => {
+            await api.saveRdpProfile(input, id);
+            rdpProfiles = await api.listRdpProfiles().catch(() => rdpProfiles);
+            rdpFormOpen = false;
+            rdpEditingId = null;
+            renderBody();
+          },
+          onDeleteProfile: async (id) => {
+            await api.deleteRdpProfile(id);
+            [rdpProfiles, rdpSessions] = await Promise.all([api.listRdpProfiles().catch(() => []), api.listRdpSessions().catch(() => [])]);
+            renderBody();
+          },
+          onLaunch: async (pid) => {
+            try {
+              const s = await api.launchRdpSession(pid);
+              [rdpSessions, tunnels] = await Promise.all([api.listRdpSessions().catch(() => []), api.listTunnels().catch(() => [])]);
+              flash("ok", `Launched RDP "${s.profileName}".`);
+              renderBody();
+            } catch (err) { flash("err", errMsg(err), err); }
+          },
+          onFocus: async (sid) => { try { await api.focusRdpSession(sid); } catch (err) { flash("err", errMsg(err), err); } },
+          onDisconnect: async (sid) => {
+            try {
+              await api.disconnectRdpSession(sid);
+              [rdpSessions, tunnels] = await Promise.all([api.listRdpSessions().catch(() => []), api.listTunnels().catch(() => [])]);
+              renderBody();
+            } catch (err) { flash("err", errMsg(err), err); }
+          },
+        },
+      });
       bodySlot.replaceChildren(
         renderNetworkView(
           connected,
@@ -208,6 +253,9 @@ export async function startDetachedApp(root: HTMLElement): Promise<void> {
             },
             onConfirmKillPid: (pid) => { procState.confirmKillPid = pid; renderBody(); },
           },
+          null,
+          null,
+          rdpCard,
         ),
       );
       return;
@@ -270,9 +318,11 @@ export async function startDetachedApp(root: HTMLElement): Promise<void> {
         quickDownload: async (rp) => { await api.downloadRemoteFile(params.serverId, rp); },
       });
     } else if (params.pane === "network") {
-      [tunnels, presets] = await Promise.all([
+      [tunnels, presets, rdpProfiles, rdpSessions] = await Promise.all([
         api.listTunnels().catch(() => []),
         api.listTunnelPresets().catch(() => []),
+        api.listRdpProfiles().then((r) => (Array.isArray(r) ? r : [])).catch(() => []),
+        api.listRdpSessions().then((r) => (Array.isArray(r) ? r : [])).catch(() => []),
       ]);
       if (detail?.snapshot.connection.state === "connected") void loadDiag();
     } else if (params.pane === "logs" && params.targetId) {
@@ -315,6 +365,8 @@ export async function startDetachedApp(root: HTMLElement): Promise<void> {
       if (params.pane === "files") renderBody();
     } else if (event === "tunnels-changed" && params.pane === "network") {
       void api.listTunnels().then((list) => { tunnels = list; renderBody(); }).catch(() => {});
+    } else if (event === "rdp-sessions-changed" && params.pane === "network") {
+      void api.listRdpSessions().then((list) => { rdpSessions = Array.isArray(list) ? list : []; renderBody(); }).catch(() => {});
     } else if (event === "power-locked") {
       termCtrl.closeAllLocal();
       if (liveLogState.active) liveLogState.closedReason = "power-locked";

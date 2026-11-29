@@ -106,6 +106,7 @@ export function subscribeEvents(handler: EventHandler): () => void {
       "terminal-closed",
       "web-access-changed",
       "tunnels-changed",
+      "rdp-sessions-changed",
       "power-locked",
       "pro-status-changed",
       "transfer-progress",

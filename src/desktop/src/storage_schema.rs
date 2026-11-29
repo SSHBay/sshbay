@@ -185,6 +185,7 @@ pub fn init_schema(conn: &Connection) -> AppResult<()> {
     )?;
     ensure_direct_columns(conn)?;
     crate::storage_v3::ensure_v3_columns(conn)?;
+    crate::rdp_store::ensure_rdp_schema(conn)?;
     if version < CURRENT_SCHEMA_VERSION {
         conn.pragma_update(None, "user_version", CURRENT_SCHEMA_VERSION)?;
         conn.execute(

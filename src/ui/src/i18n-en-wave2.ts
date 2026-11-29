@@ -91,4 +91,13 @@ export const EN_WAVE2_STRINGS: Record<string, string> = {
   "term.dropUploadBtn": "Upload to server",
   "term.dropUploadProdBtn": "Upload to Production",
   "sshTest.running": "Testing OpenSSH handshake, known_hosts pinning, and Windows ssh-agent...",
+  "rdp.title": "Remote Desktop (RDP & SSH -L)",
+  "rdp.subtitle": "1-click native Windows mstsc.exe launcher over pinned OpenSSH -L tunnels or direct VPN/LAN. Enforces strict NLA/TLS and zero stored passwords.",
+  "rdp.securityPill": "Strict NLA · Zero stored passwords",
+  "rdp.newProfile": "New RDP profile",
+  "rdp.launch": "Launch RDP",
+  "rdp.focus": "Focus window",
+  "rdp.disconnect": "Disconnect",
+  "rdp.emptyHint": "No RDP profiles saved yet. Add a Windows or xrdp host for 1-click launch over a pinned SSH -L tunnel or direct LAN/VPN.",
+  "rdp.securityNote": "Windows Security (CredSSP / NLA) handles login natively via Windows Credential Manager, Hello, or Smartcard. SSHBay never prompts for or stores RDP passwords, enforces strict server authentication (level 2), disables local drive redirection, and deletes ephemeral .rdp files automatically.",
 };

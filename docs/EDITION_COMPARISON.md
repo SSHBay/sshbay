@@ -78,7 +78,7 @@ Status values: `Implemented (OS)`, `Planned (OS)`, `Planned (Pro)`.
 
 | Capability | Open Source (Apache-2.0) | SSHBay Pro | Status |
 | --- | --- | --- | --- |
-| Native RDP launcher & 1-click RDP-over-SSH tunnel (`-L`) with strict NLA, zero stored passwords, session control & lock teardown (`OS-13`) | Planned | Same | Planned (OS) |
+| Native RDP launcher & 1-click RDP-over-SSH tunnel (`-L`) with strict NLA, zero stored passwords, session control & lock teardown (`OS-13`) | Yes | Same | Implemented (OS) |
 | Embedded multi-session Rust `IronRDP` workspace (tabs/split-view, SSPI auth, RD Gateway, session audit) & agentless Windows Server telemetry over native Windows OpenSSH (`PRO-16`) | No | Yes | Planned (Pro) |
 
 ### Reporting and exports

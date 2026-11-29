@@ -1,6 +1,7 @@
 //! Secret-free workspace backup export & import (never exports or imports passwords, passphrases, keys, or tokens).
 
 use crate::error::{AppError, AppResult};
+use crate::rdp_store::{RdpProfileInput, RdpStore};
 use crate::snippets::{AlertThresholds, WorkspacePrefs};
 use crate::ssh_discovery::DirectSshConfig;
 use crate::storage::Store;
@@ -34,6 +35,8 @@ pub struct WorkspaceBackupImportResult {
     pub servers_skipped: usize,
     pub snippets_imported: usize,
     pub presets_imported: usize,
+    #[serde(default)]
+    pub rdp_profiles_imported: usize,
     pub stripped_secret_fields: usize,
 }
 
@@ -48,6 +51,35 @@ pub fn export_workspace_backup(store: &Store, prefs: &WorkspacePrefs, db_path: &
     let presets = prefs.list_tunnel_presets(None)?;
     let thresholds = prefs.get_thresholds()?;
     let timezone = get_meta_string(db_path, "ui_timezone")?.unwrap_or_else(|| "local".into());
+    let rdp_store = RdpStore::open(db_path)?;
+    let rdp_profiles = rdp_store.list_profiles(None)?;
+    let id_to_alias: std::collections::HashMap<&str, &str> = servers
+        .iter()
+        .map(|s| (s.id.as_str(), s.alias.as_str()))
+        .collect();
+    let rdp_entries: Vec<Value> = rdp_profiles
+        .into_iter()
+        .map(|r| {
+            let bastion_alias = r
+                .bastion_server_id
+                .as_deref()
+                .and_then(|sid| id_to_alias.get(sid).copied());
+            json!({
+                "name": r.name,
+                "bastionAlias": bastion_alias,
+                "targetHost": r.target_host,
+                "targetPort": r.target_port,
+                "localPort": r.local_port,
+                "username": r.username,
+                "domain": r.domain,
+                "screenMode": r.screen_mode,
+                "width": r.width,
+                "height": r.height,
+                "adminSession": r.admin_session,
+                "clipboard": r.clipboard,
+            })
+        })
+        .collect();
 
     let server_entries: Vec<Value> = servers
         .into_iter()
@@ -83,6 +115,7 @@ pub fn export_workspace_backup(store: &Store, prefs: &WorkspacePrefs, db_path: &
         "timezone": timezone,
         "alertThresholds": thresholds,
         "servers": server_entries,
+        "rdpProfiles": rdp_entries,
         "snippets": snippets.into_iter().map(|s| json!({
             "title": s.title,
             "category": s.category,
@@ -231,11 +264,57 @@ pub fn import_workspace_backup(
         }
     }
 
+    let rdp_store = RdpStore::open(db_path)?;
+    let mut existing_rdp: HashSet<(String, Option<String>, String, u16)> = rdp_store
+        .list_profiles(None)?
+        .into_iter()
+        .map(|r| (r.name.to_ascii_lowercase(), r.bastion_server_id, r.target_host.to_ascii_lowercase(), r.target_port))
+        .collect();
+    let mut rdp_profiles_imported = 0usize;
+    if let Some(rarr) = obj.get("rdpProfiles").and_then(Value::as_array) {
+        for r in rarr {
+            let Some(robj) = r.as_object() else { continue };
+            let Some(name) = robj.get("name").and_then(Value::as_str) else { continue };
+            let Some(target_host) = robj.get("targetHost").and_then(Value::as_str) else { continue };
+            let bastion_server_id = match robj.get("bastionAlias").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
+                Some(al) => match alias_to_id.get(&al.to_ascii_lowercase()) {
+                    Some(sid) => Some(sid.clone()),
+                    None => continue,
+                },
+                None => None,
+            };
+            let target_port = robj.get("targetPort").and_then(Value::as_u64).and_then(|n| u16::try_from(n).ok()).unwrap_or(3389);
+            let sig = (name.trim().to_ascii_lowercase(), bastion_server_id.clone(), target_host.trim().to_ascii_lowercase(), target_port);
+            if existing_rdp.contains(&sig) {
+                continue;
+            }
+            let input = RdpProfileInput {
+                name: name.into(),
+                bastion_server_id,
+                target_host: target_host.into(),
+                target_port,
+                local_port: robj.get("localPort").and_then(Value::as_u64).and_then(|n| u16::try_from(n).ok()).unwrap_or(0),
+                username: robj.get("username").and_then(Value::as_str).map(String::from),
+                domain: robj.get("domain").and_then(Value::as_str).map(String::from),
+                screen_mode: robj.get("screenMode").and_then(Value::as_str).unwrap_or("windowed").into(),
+                width: robj.get("width").and_then(Value::as_u64).and_then(|n| u16::try_from(n).ok()).unwrap_or(1600),
+                height: robj.get("height").and_then(Value::as_u64).and_then(|n| u16::try_from(n).ok()).unwrap_or(900),
+                admin_session: robj.get("adminSession").and_then(Value::as_bool).unwrap_or(false),
+                clipboard: robj.get("clipboard").and_then(Value::as_bool).unwrap_or(true),
+            };
+            if rdp_store.save_profile(None, input).is_ok() {
+                existing_rdp.insert(sig);
+                rdp_profiles_imported += 1;
+            }
+        }
+    }
+
     Ok(WorkspaceBackupImportResult {
         servers_imported,
         servers_skipped,
         snippets_imported,
         presets_imported,
+        rdp_profiles_imported,
         stripped_secret_fields,
     })
 }
@@ -268,6 +347,26 @@ mod tests {
         prefs.set_tag(&s1.id, "Production").unwrap();
         prefs.save_tunnel_preset(&s1.id, 1080, "socks5", 0, "SOCKS5", "dynamic").unwrap();
         prefs.save_snippet("Uptime", "Ops", "uptime -p").unwrap();
+        RdpStore::open(&db)
+            .unwrap()
+            .save_profile(
+                None,
+                RdpProfileInput {
+                    name: "Win-AD-01".into(),
+                    bastion_server_id: Some(s1.id.clone()),
+                    target_host: "10.0.1.25".into(),
+                    target_port: 3389,
+                    local_port: 0,
+                    username: Some("Administrator".into()),
+                    domain: Some("CORP".into()),
+                    screen_mode: "windowed".into(),
+                    width: 1600,
+                    height: 900,
+                    admin_session: false,
+                    clipboard: true,
+                },
+            )
+            .unwrap();
         set_meta_string(&db, "ui_timezone", "utc").unwrap();
 
         let exported = export_workspace_backup(&store, &prefs, &db).unwrap();
@@ -281,15 +380,18 @@ mod tests {
         let mut injected = exported.clone();
         injected["token"] = json!("should-be-stripped");
         injected["servers"][0]["password"] = json!("should-also-be-stripped");
+        injected["rdpProfiles"][0]["password"] = json!("never-store-rdp-pass");
 
         let res = import_workspace_backup(&store2, &prefs2, &db2, injected).unwrap();
         assert_eq!(res.servers_imported, 1);
         assert_eq!(res.presets_imported, 1);
         assert_eq!(res.snippets_imported, 1);
-        assert_eq!(res.stripped_secret_fields, 2);
+        assert_eq!(res.rdp_profiles_imported, 1);
+        assert_eq!(res.stripped_secret_fields, 3);
 
         let again = import_workspace_backup(&store2, &prefs2, &db2, exported).unwrap();
         assert_eq!(again.servers_imported, 0);
         assert_eq!(again.servers_skipped, 1);
+        assert_eq!(again.rdp_profiles_imported, 0);
     }
 }

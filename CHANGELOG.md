@@ -7,6 +7,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ## [Unreleased]
 
 ### Added
+- **Native RDP Launcher & 1-Click RDP-over-SSH Tunnel (`OS-13`)**:
+  - Unlimited RDP host profiles stored locally in SQLite (with secret-free workspace backup export/import), supporting both 1-click pinned-host-key SSH `-L` bastion tunnels (including automatic bastion connect/teardown and auto free local port allocation) and direct LAN/VPN targets.
+  - Hardened ephemeral user-DACL `.rdp` files enforcing strict NLA/TLS (`enablecredsspsupport:i:1`, `authentication level:i:2`), disabled local drive/smartcard/USB/mic redirection, zero stored passwords (delegated to native Windows CredSSP / Credential Manager), session focus/disconnect controls, `Ctrl+K` launch entries, Activity Log tracking, and automatic cleanup on exit or Windows lock/suspend.
+- **Wave 2 Open Source workspace capabilities (`UX-08`, `OS-08`..`OS-12`)**:
+  - Actionable RPC error guidance banner with 1-click remediation buttons and Updates view null-capabilities pre-check (`UX-08`).
+  - **SSHBay Commander (`OS-08`)**: dual-pane Local <-> Remote and Remote <-> Remote SFTP file manager with multi-tabs, Directory Hotlist, `F3` Text/Hex Viewer, `chmod`, symlink inspection, and SHA-256 verified OpenSSH streaming transfers.
+  - **Live Log Streaming & Compose Stack Actions (`OS-09`)**: real-time `journalctl -f` / `docker logs -f` follow panels with in-place DOM filtering and single-host Compose `up`/`restart`/`down`.
+  - **Read-Only System & Agent Inspectors (`OS-10`)**: structured UFW rules, systemd timers, cron jobs, and local Windows `ssh-agent` public-key inspection.
+  - **Terminal Split-Broadcast & Drag-and-Drop Upload (`OS-11`)** and **Detachable / Re-dockable Multi-Window Tool Panes (`OS-12`)**.
 - Multi-method **Add server** experience (`UX-03`):
   - Read-only OpenSSH config auto-discovery across `~/.ssh/config` and `Include` directives with `known_hosts` key-pin status indicators and 1-click / bulk import.
   - **Quick connect** direct OpenSSH profiles (`Host`, `User`, `Port`, optional `IdentityFile`) plus interactive `ssh ...` command parser, executed via `-F none` without modifying `~/.ssh/config`.

@@ -77,6 +77,7 @@ export interface WorkspaceBackupImportResult {
   serversSkipped: number;
   snippetsImported: number;
   presetsImported: number;
+  rdpProfilesImported?: number;
   strippedSecretFields: number;
 }
 
@@ -266,4 +267,52 @@ export interface ContainerLogs {
   timestamps: boolean;
   observedAt: string;
   lines: string[];
+}
+
+export interface RdpProfile {
+  id: string;
+  name: string;
+  bastionServerId: string | null;
+  targetHost: string;
+  targetPort: number;
+  localPort: number;
+  username: string | null;
+  domain: string | null;
+  screenMode: "windowed" | "fullscreen" | string;
+  width: number;
+  height: number;
+  adminSession: boolean;
+  clipboard: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface RdpProfileInput {
+  name: string;
+  bastionServerId: string | null;
+  targetHost: string;
+  targetPort: number;
+  localPort: number;
+  username: string | null;
+  domain: string | null;
+  screenMode: "windowed" | "fullscreen";
+  width: number;
+  height: number;
+  adminSession: boolean;
+  clipboard: boolean;
+}
+
+export interface RdpSessionInfo {
+  sessionId: string;
+  profileId: string;
+  profileName: string;
+  bastionServerId: string | null;
+  bastionName: string | null;
+  connectAddress: string;
+  targetHost: string;
+  targetPort: number;
+  localPort: number | null;
+  tunnelId: string | null;
+  pid: number | null;
+  startedAt: string;
 }

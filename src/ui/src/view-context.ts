@@ -23,6 +23,8 @@ import type {
   ProductionHelperStatus,
   ProStatus,
   ProWebhook,
+  RdpProfile,
+  RdpSessionInfo,
   RemoteDirListing,
   RemoteFilePreview,
   RetentionStatus,
@@ -67,6 +69,10 @@ export interface RouterContext {
   localProbeBusy: boolean;
   tunnels: TunnelInfo[];
   tunnelPresets: TunnelPreset[];
+  rdpProfiles: RdpProfile[];
+  rdpSessions: RdpSessionInfo[];
+  rdpFormOpen: boolean;
+  rdpEditingId: string | null;
   metricRange: MetricRange;
   metricHistory: MetricHistoryResponse | null;
   metricHistoryLoading: boolean;
@@ -178,6 +184,10 @@ export function createInitialContext(theme: ThemePref, timezone: TimezonePref = 
     sshAgentReport: null,
     sshAgentLoading: false,
     tunnelPresets: [],
+    rdpProfiles: [],
+    rdpSessions: [],
+    rdpFormOpen: false,
+    rdpEditingId: null,
     metricRange: "1h",
     metricHistory: null,
     metricHistoryLoading: false,

@@ -5,6 +5,8 @@ use crate::error::AppResult;
 use crate::extensions::{ExtensionContext, ExtensionRegistry, SshbayExtension};
 use crate::log_stream::LogStreamManager;
 use crate::observations::ObservationManager;
+use crate::rdp::RdpManager;
+use crate::rdp_store::RdpStore;
 use crate::snippets::WorkspacePrefs;
 use crate::storage::Store;
 use crate::terminal::TerminalManager;
@@ -26,6 +28,8 @@ pub struct AppState {
     pub actions: Arc<ActionManager>,
     pub terminals: Arc<TerminalManager>,
     pub tunnels: Arc<TunnelManager>,
+    pub rdp_store: Arc<RdpStore>,
+    pub rdp: Arc<RdpManager>,
     pub transfers: Arc<TransferManager>,
     pub log_streams: Arc<LogStreamManager>,
     pub web_access: Arc<WebAccessManager>,
@@ -82,6 +86,15 @@ impl AppState {
             observations.clone(),
             events_tx.clone(),
         ));
+        let rdp_store = Arc::new(RdpStore::open(&db_path)?);
+        let rdp = Arc::new(RdpManager::new(
+            data_dir.clone(),
+            store.clone(),
+            rdp_store.clone(),
+            observations.clone(),
+            tunnels.clone(),
+            events_tx.clone(),
+        ));
         let transfers = Arc::new(TransferManager::new(
             data_dir.clone(),
             store.clone(),
@@ -111,6 +124,8 @@ impl AppState {
             actions,
             terminals,
             tunnels,
+            rdp_store,
+            rdp,
             transfers,
             log_streams,
             web_access,
@@ -122,6 +137,7 @@ impl AppState {
     pub fn teardown_server_sessions(&self, server_id: &str) {
         self.observations.disconnect(server_id);
         self.terminals.close_for_server(server_id);
+        self.rdp.stop_for_server(server_id);
         self.tunnels.stop_for_server(server_id);
         self.transfers.cancel_for_server(server_id);
         self.log_streams.stop_for_server(server_id);
@@ -130,6 +146,7 @@ impl AppState {
 
     pub fn teardown_all_sessions(&self) {
         self.terminals.close_all();
+        self.rdp.stop_all("power-locked");
         self.tunnels.stop_all();
         self.transfers.cancel_all();
         self.log_streams.stop_all();

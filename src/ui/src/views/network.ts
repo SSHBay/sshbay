@@ -120,6 +120,7 @@ export function renderNetworkView(
   procCb: ProcessPanelCallbacks,
   extraHeaderAction?: HTMLElement | null,
   extraBottomCard?: HTMLElement | null,
+  rdpCard?: HTMLElement | null,
 ): HTMLElement {
   const helpBox = renderInlineHelp("network");
   if (!connected) {
@@ -129,6 +130,7 @@ export function renderNetworkView(
       helpBox,
       el("section", { className: "card" }, el("div", { className: "empty-state" }, el("strong", null, "Server disconnected"), el("p", null, "Connect this server to inspect listening ports, live processes, Docker stats, and manage SSH tunnels."))),
       presets.length > 0 ? renderPresetsCard(false, tunnels, presets, cb) : null,
+      rdpCard ?? null,
     );
   }
 
@@ -286,5 +288,5 @@ export function renderNetworkView(
           : null,
       );
 
-  return el("div", { className: "main-inner" }, helpBox, tunnelsCard, renderPresetsCard(true, tunnels, presets, cb), el("section", { className: "card" }, diagHeader, diagBody), extraBottomCard ?? null);
+  return el("div", { className: "main-inner" }, helpBox, tunnelsCard, renderPresetsCard(true, tunnels, presets, cb), rdpCard ?? null, el("section", { className: "card" }, diagHeader, diagBody), extraBottomCard ?? null);
 }

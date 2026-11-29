@@ -43,6 +43,11 @@ const HELP_DOCS: HelpTopicDoc[] = [
         heading: "Process signals (SIGTERM / SIGHUP / SIGKILL / Renice)",
         summary: "Click Inspect on any process to view cmdline, cgroup, and open sockets. Use SIGTERM first to stop cleanly, SIGHUP to reload configs, and SIGKILL only when hung. PID 1, sshd, and core system daemons are hard-protected.",
       },
+      {
+        heading: "1-Click RDP-over-SSH (-L) & native mstsc.exe (OS-13)",
+        summary: "Save unlimited RDP profiles on Fleet or Network & tunnels. SSHBay automatically connects your pinned SSH bastion, opens a loopback 127.0.0.1 -L tunnel, writes a user-DACL ephemeral .rdp file with strict NLA/TLS (authentication level 2, disabled drive redirection), delegates login to native Windows CredSSP with zero stored passwords, and tears down the tunnel when mstsc closes or Windows locks.",
+        example: "ssh -N -L 127.0.0.1:13389:10.0.1.25:3389 user@bastion",
+      },
     ],
   },
   {

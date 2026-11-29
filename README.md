@@ -50,17 +50,18 @@ SSHBay connects via native OpenSSH (`ssh.exe`), trusts only host keys already pi
   4. **CSV / JSON bulk import**: import local server lists while stripping any password/secret fields automatically.
 - **Fleet overview** with live CPU, memory, disk and uptime metrics, per-server environment tags, local alert thresholds, and secret-free **Operator notes & runbook** per host.
 - **Historical charts** (1h / 24h / 7d) built from local SQLite rollups, with configurable **Local / UTC** timestamp display (`Settings`).
-- **Workloads and updates**: services, containers and APT packages, with selectable security/package updates.
-- **Guided actions & 4-step helper setup wizard** showing OS compatibility (`Ubuntu LTS`), exact change plan and SHA-256 verification before anything runs through the root-owned allowlisted helper (`/usr/local/libexec/sshbay-action`).
-- **Native terminal** (ConPTY + OpenSSH) with saved command snippets, **scrollback search (`Ctrl+Shift+F`)**, **side-by-side split pane view**, and **transcript `.log.txt` export**.
-- **SSH tunnels**: start and stop loopback-only local (`-L`), remote (`-R`), and dynamic SOCKS5 (`-D`) forwards with local port-conflict preflight and JSON preset export/import.
-- **Backup attestations & workspace backup**: record backup artifacts/drills per server, and export/import **secret-free JSON workspace backups** (automatically stripping any secret fields).
-- **Network, security and process inspector** for listening ports, UFW firewall and live processes.
-- **Read-only remote file browser** with a bounded text viewer and **SHA-256 verified file download** (up to 16 MiB) into your local Downloads folder.
+- **Workloads, containers, live logs & updates**: inspect systemd units, manage single-host Docker and Podman containers and Compose stacks (`up`/`restart`/`down`), stream live logs (`journalctl -f` / `docker logs -f`), and review APT package updates with a pre-check when the remote helper is not yet installed.
+- **Guided actions & 4-step helper setup wizard** showing OS compatibility (`Ubuntu LTS`), exact change plan and SHA-256 verification before anything runs through the root-owned allowlisted helper (`/usr/local/libexec/sshbay-action`), plus actionable 1-click error guidance across common SSH, tunnel, and helper error codes.
+- **Native terminal** (ConPTY + OpenSSH) with saved command snippets, **scrollback search (`Ctrl+Shift+F`)**, **side-by-side split view with opt-in Broadcast Input**, **drag-and-drop remote file upload**, and **transcript `.log.txt` export**.
+- **SSHBay Commander (Dual-Pane SFTP File Manager)**: keyboard-first Local <-> Remote and Remote <-> Remote manager (`F2`-`F8`, `Alt+Enter`, `Ctrl+T`/`Ctrl+W` tabs, `Ctrl+D` Directory Hotlist, `F3` Text/Hex Viewer, `chmod`, symlink inspection, and SHA-256 verified OpenSSH streaming transfers).
+- **SSH tunnels & 1-click RDP-over-SSH (`OS-13`)**: start and stop loopback-only local (`-L`), remote (`-R`), and dynamic SOCKS5 (`-D`) forwards with local port-conflict preflight, JSON preset export/import, and unlimited native Windows RDP (`mstsc.exe`) profiles with automatic pinned SSH `-L` tunnel setup/teardown, strict NLA/TLS (`authentication level:i:2`), disabled drive redirection, zero stored passwords, and Activity Log tracking.
+- **Detachable multi-window tool panes (`OS-12`)**: pop out Terminal, SSHBay Commander, Live Logs, or Network & Tunnels into independent Tauri desktop windows and dock them back without dropping SSH connections.
+- **Backup attestations & workspace backup**: record backup artifacts/drills per server, and export/import **secret-free JSON workspace backups** (including servers, tags, snippets, tunnel presets, and RDP profiles while automatically stripping any secret fields).
+- **Network, security and system inspectors**: read-only listening ports, structured UFW firewall rules, systemd timers, cron jobs, live processes with guarded signals, and local Windows `ssh-agent` public-key inspection.
 - **Signed, opt-in application updater**: off by default (zero background phone-home unless enabled or manually checked in Settings).
-- **Command palette** (`Ctrl+K`) and full dark / light themes tested to zero `axe-core` WCAG 2.2 AA violations.
+- **Command palette** (`Ctrl+K`), multi-language i18n catalogs, contextual `?` guides, and full dark / light themes tested to zero `axe-core` WCAG 2.2 AA violations.
 - **Serve in browser** (optional): a loopback-only (`127.0.0.1`) web view protected by a 256-bit ephemeral token.
-- Active SSH sessions, terminals and tunnels close automatically when Windows locks or suspends.
+- Active SSH sessions, terminals, tunnels, transfers, live log streams, and RDP sessions close automatically when Windows locks or suspends.
 
 <details>
 <summary>More screenshots: Server overview charts, Add server onboarding, and Light theme</summary>

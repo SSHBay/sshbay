@@ -106,6 +106,10 @@ impl TunnelManager {
             .collect()
     }
 
+    pub fn is_active(&self, tunnel_id: &str) -> bool {
+        self.tunnels.lock().unwrap().contains_key(tunnel_id)
+    }
+
     pub async fn start(
         &self,
         server_id: &str,

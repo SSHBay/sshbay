@@ -201,17 +201,23 @@ export function renderActivityView(operations: ChangeOperation[]): HTMLElement {
               ? "muted"
               : "accent";
     const label =
-      op.status === "succeeded"
-        ? "Verified"
-        : op.status === "outcomeUnknown"
-          ? "Outcome unknown"
-          : op.status.charAt(0).toUpperCase() + op.status.slice(1);
+      op.kind === "rdpSession" && op.status === "running"
+        ? "Active"
+        : op.kind === "rdpSession" && op.status === "succeeded"
+          ? "Completed"
+          : op.status === "succeeded"
+            ? "Verified"
+            : op.status === "outcomeUnknown"
+              ? "Outcome unknown"
+              : op.status.charAt(0).toUpperCase() + op.status.slice(1);
     const title =
-      op.kind === "aptRefresh"
-        ? "Refresh package lists"
-        : op.kind === "serviceRestart"
-          ? `Restart ${op.targets[0] ?? "service"}`
-          : `Update ${op.targets.length} package${op.targets.length === 1 ? "" : "s"}`;
+      op.kind === "rdpSession"
+        ? `RDP session: ${op.targets[0] ?? "remote host"}`
+        : op.kind === "aptRefresh"
+          ? "Refresh package lists"
+          : op.kind === "serviceRestart"
+            ? `Restart ${op.targets[0] ?? "service"}`
+            : `Update ${op.targets.length} package${op.targets.length === 1 ? "" : "s"}`;
     const latest = op.events[op.events.length - 1];
     return el(
       "div",

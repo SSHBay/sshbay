@@ -28,6 +28,7 @@ export function renderFleetView(
   onSearch: (v: string) => void,
   onTagFilter: (v: string) => void,
   cb: FleetCallbacks,
+  extraBottomCard?: HTMLElement | null,
 ): HTMLElement {
   const connectedCount = entries.filter((e) => e.connection.state === "connected").length;
   const updatesTotal = entries.reduce(
@@ -241,7 +242,7 @@ export function renderFleetView(
     tableHost,
   );
 
-  return el("div", { className: "main-inner" }, kpis, card);
+  return el("div", { className: "main-inner" }, kpis, card, extraBottomCard ?? null);
 }
 
 function renderEmptyOnboarding(discovered: DiscoveredSshHost[], cb: FleetCallbacks): HTMLElement {

@@ -30,6 +30,9 @@ import type {
   ProductionHelperStatus,
   ProStatus,
   ProWebhook,
+  RdpProfile,
+  RdpProfileInput,
+  RdpSessionInfo,
   RecoveryAttestation,
   RemoteDirListing,
   RemoteFileDownloadResult,
@@ -216,6 +219,16 @@ export const api = {
   getSystemScheduleFirewall: (serverId: string) =>
     call<SystemScheduleFirewallReport>("get_system_schedule_firewall", { serverId }),
   inspectSshAgentKeys: () => call<SshAgentInspectResult>("inspect_ssh_agent_keys"),
+  listRdpProfiles: (bastionServerId?: string) =>
+    call<RdpProfile[]>("list_rdp_profiles", bastionServerId ? { bastionServerId } : {}),
+  saveRdpProfile: (input: RdpProfileInput, id?: string) =>
+    call<RdpProfile>("save_rdp_profile", id ? { id, ...input } : { ...input }),
+  deleteRdpProfile: (id: string) => call<{ deleted: boolean }>("delete_rdp_profile", { id }),
+  listRdpSessions: () => call<RdpSessionInfo[]>("list_rdp_sessions"),
+  launchRdpSession: (profileId: string) => call<RdpSessionInfo>("launch_rdp_session", { profileId }),
+  focusRdpSession: (sessionId: string) => call<{ focused: boolean }>("focus_rdp_session", { sessionId }),
+  disconnectRdpSession: (sessionId: string) =>
+    call<{ disconnected: boolean }>("disconnect_rdp_session", { sessionId }),
   getUpdateSettings: () => call<AppUpdateSettings>("get_update_settings"),
   setUpdateSettings: (autoCheckUpdates: boolean) => call<AppUpdateSettings>("set_update_settings", { autoCheckUpdates }),
   checkAppUpdate: () => call<AppUpdateCheckResult>("check_app_update"),
@@ -252,7 +265,9 @@ export function buildPaletteItems(
     navigate: (view: ViewId, serverId?: string) => void;
     addServer: () => void;
     toggleTheme: () => void;
+    launchRdp?: (profileId: string) => void;
   },
+  rdpProfiles: RdpProfile[] = [],
 ): PaletteItem[] {
   const items: PaletteItem[] = [
     { id: "go-fleet", label: "All servers", hint: "Fleet overview", run: () => actions.navigate("fleet") },
@@ -281,6 +296,20 @@ export function buildPaletteItems(
       hint: [s.profile.alias, tag, s.connection.state].filter(Boolean).join(" · "),
       run: () => actions.navigate("overview", s.profile.id),
     });
+  }
+
+  if (actions.launchRdp) {
+    const runLaunch = actions.launchRdp;
+    for (const r of rdpProfiles) {
+      const bastion = r.bastionServerId ? fleet.find((s) => s.profile.id === r.bastionServerId) : null;
+      const via = bastion ? `SSH -L via ${bastion.profile.alias}` : "Direct RDP";
+      items.push({
+        id: `rdp-${r.id}`,
+        label: `Launch RDP: ${r.name}`,
+        hint: `${via} · ${r.targetHost}:${r.targetPort}`,
+        run: () => runLaunch(r.id),
+      });
+    }
   }
   return items;
 }

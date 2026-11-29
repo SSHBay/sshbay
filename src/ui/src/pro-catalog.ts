@@ -117,7 +117,7 @@ export const EDITION_COMPARISON: ComparisonRow[] = [
   },
   {
     area: "Remote desktop & hybrid Windows fleets",
-    openSource: "Planned: Native RDP launcher & 1-click RDP-over-SSH tunnel (-L) with strict NLA and zero stored passwords (OS-13)",
+    openSource: "Native RDP launcher & 1-click RDP-over-SSH tunnel (-L) with strict NLA, zero stored passwords, session control & lock teardown (OS-13)",
     pro: "Embedded multi-session IronRDP workspace (tabs/split-view, SSPI auth, RD Gateway, session audit) & agentless Windows Server telemetry over native OpenSSH (PRO-16)",
     proStatus: "planned",
   },

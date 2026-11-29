@@ -3,6 +3,7 @@
 
 use crate::compose_actions;
 use crate::error::{AppError, AppResult};
+use crate::rdp_store::RdpProfileInput;
 use crate::state::AppState;
 use crate::system_inspect;
 use serde::Deserialize;
@@ -158,6 +159,78 @@ pub async fn dispatch_wave2(state: Arc<AppState>, cmd: &str, args: Value) -> Opt
                     .await
                     .map(|r| serde_json::to_value(r).unwrap_or(Value::Null)),
             )
+        }
+        "list_rdp_profiles" => {
+            #[derive(Deserialize, Default)]
+            #[serde(rename_all = "camelCase")]
+            struct Input {
+                bastion_server_id: Option<String>,
+            }
+            let input: Input = if args.is_null() {
+                Input::default()
+            } else {
+                match parse(args) { Ok(v) => v, Err(e) => return Some(Err(e)) }
+            };
+            Some(
+                state
+                    .rdp_store
+                    .list_profiles(input.bastion_server_id.as_deref())
+                    .map(|v| serde_json::to_value(v).unwrap_or(Value::Array(vec![]))),
+            )
+        }
+        "save_rdp_profile" => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct Input {
+                id: Option<String>,
+                #[serde(flatten)]
+                profile: RdpProfileInput,
+            }
+            let input: Input = match parse(args) { Ok(v) => v, Err(e) => return Some(Err(e)) };
+            Some(
+                state
+                    .rdp_store
+                    .save_profile(input.id.as_deref(), input.profile)
+                    .map(|v| serde_json::to_value(v).unwrap_or(Value::Null)),
+            )
+        }
+        "delete_rdp_profile" => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct Input { id: String }
+            let input: Input = match parse(args) { Ok(v) => v, Err(e) => return Some(Err(e)) };
+            state.rdp.stop_for_profile(&input.id);
+            Some(state.rdp_store.delete_profile(&input.id).map(|deleted| json!({ "deleted": deleted })))
+        }
+        "list_rdp_sessions" => {
+            Some(Ok(serde_json::to_value(state.rdp.list_sessions()).unwrap_or(Value::Array(vec![]))))
+        }
+        "launch_rdp_session" => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct Input { profile_id: String }
+            let input: Input = match parse(args) { Ok(v) => v, Err(e) => return Some(Err(e)) };
+            Some(
+                state
+                    .rdp
+                    .launch(&input.profile_id)
+                    .await
+                    .map(|v| serde_json::to_value(v).unwrap_or(Value::Null)),
+            )
+        }
+        "focus_rdp_session" => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct Input { session_id: String }
+            let input: Input = match parse(args) { Ok(v) => v, Err(e) => return Some(Err(e)) };
+            Some(state.rdp.focus(&input.session_id).map(|focused| json!({ "focused": focused })))
+        }
+        "disconnect_rdp_session" => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct Input { session_id: String }
+            let input: Input = match parse(args) { Ok(v) => v, Err(e) => return Some(Err(e)) };
+            Some(state.rdp.disconnect(&input.session_id, "disconnected").map(|disconnected| json!({ "disconnected": disconnected })))
         }
         _ => None,
     }
