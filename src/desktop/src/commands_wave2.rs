@@ -4,6 +4,7 @@
 use crate::compose_actions;
 use crate::error::{AppError, AppResult};
 use crate::state::AppState;
+use crate::system_inspect;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::sync::Arc;
@@ -138,6 +139,24 @@ pub async fn dispatch_wave2(state: Arc<AppState>, cmd: &str, args: Value) -> Opt
                     &input.action,
                 )
                 .await,
+            )
+        }
+        "get_system_schedule_firewall" => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct Input { server_id: String }
+            let input: Input = match parse(args) { Ok(v) => v, Err(e) => return Some(Err(e)) };
+            Some(
+                system_inspect::inspect_schedule_and_firewall(&state.data_dir, &state.store, &state.observations, &input.server_id)
+                    .await
+                    .map(|r| serde_json::to_value(r).unwrap_or(Value::Null)),
+            )
+        }
+        "inspect_ssh_agent_keys" => {
+            Some(
+                system_inspect::inspect_local_ssh_agent()
+                    .await
+                    .map(|r| serde_json::to_value(r).unwrap_or(Value::Null)),
             )
         }
         _ => None,

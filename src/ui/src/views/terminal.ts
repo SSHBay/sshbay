@@ -41,12 +41,14 @@ export class TerminalController {
   private activeId: string | null = null;
   private secondId: string | null = null;
   private splitMode = false;
+  private broadcastMode = false;
   private snippets: CommandSnippet[] = [];
   private readonly snippetDraft: SnippetDraftState = { title: "", category: "Custom", command: "" };
   private readonly container = el("div", { className: "main-inner" });
   private readonly headerSlot = el("div", null);
   private readonly tabsSlot = el("div", { className: "tabs" });
   private readonly toolsSlot = el("div", { className: "row-actions" });
+  private readonly broadcastSlot = el("div", null);
   private readonly searchStrip = createSearchStrip(() => (this.activeId ? this.mounted.get(this.activeId)?.term ?? null : null));
   private readonly stageSlot = el("div", null);
   private readonly snippetsSlot = el("div", null);
@@ -58,7 +60,7 @@ export class TerminalController {
   );
 
   constructor(private readonly cb: TerminalControllerCallbacks) {
-    this.container.append(this.headerSlot, this.tabsSlot, this.toolsSlot, this.searchStrip.element, this.stageSlot, this.emptySlot, this.snippetsSlot, this.helpSlot);
+    this.container.append(this.headerSlot, this.tabsSlot, this.toolsSlot, this.broadcastSlot, this.searchStrip.element, this.stageSlot, this.emptySlot, this.snippetsSlot, this.helpSlot);
   }
 
   setServerTags(tags: Record<string, string>): void {
@@ -185,7 +187,7 @@ export class TerminalController {
       el(
         "div",
         { className: "row-actions" },
-        el("button", { type: "button", className: "btn sm", onClick: () => { this.cb.onWrite(info.sessionId, "\x03"); term.focus(); } }, "Ctrl+C"),
+        el("button", { type: "button", className: "btn sm", onClick: () => { this.dispatchWrite(info.sessionId, "\x03"); term.focus(); } }, "Ctrl+C"),
         el("button", { type: "button", className: "btn sm", "aria-label": "Decrease terminal font size", title: "Decrease font size", onClick: () => this.adjustFont(info.sessionId, -1, fontLabel) }, "A-"),
         fontLabel,
         el("button", { type: "button", className: "btn sm", "aria-label": "Increase terminal font size", title: "Increase font size", onClick: () => this.adjustFont(info.sessionId, 1, fontLabel) }, "A+"),
@@ -197,7 +199,7 @@ export class TerminalController {
 
     this.stageSlot.appendChild(shell);
     term.open(viewport);
-    term.onData((data) => this.cb.onWrite(info.sessionId, data));
+    term.onData((data) => this.dispatchWrite(info.sessionId, data));
 
     const doFit = () => {
       try {
@@ -281,10 +283,18 @@ export class TerminalController {
       const next = this.mounted.keys().next().value ?? null;
       this.activeId = next;
     }
+    this.broadcastMode = false;
+    this.syncVisibility();
+  }
+
+  resetBroadcast(): void {
+    if (!this.broadcastMode) return;
+    this.broadcastMode = false;
     this.syncVisibility();
   }
 
   closeAllLocal(): void {
+    this.broadcastMode = false;
     for (const id of Array.from(this.mounted.keys())) {
       this.remove(id);
     }
@@ -353,24 +363,43 @@ export class TerminalController {
     );
   }
 
+  private visibleSplitIds(): [string | null, string | null] {
+    if (!this.splitMode || this.mounted.size < 2 || !this.activeId) return [this.activeId, null];
+    const sec = this.secondId && this.secondId !== this.activeId && this.mounted.has(this.secondId)
+      ? this.secondId
+      : [...this.mounted.keys()].find((k) => k !== this.activeId) ?? null;
+    return [this.activeId, sec];
+  }
+
+  private dispatchWrite(originSessionId: string, data: string): void {
+    const [primary, secondary] = this.visibleSplitIds();
+    if (this.broadcastMode && primary && secondary && (originSessionId === primary || originSessionId === secondary)) {
+      this.cb.onWrite(primary, data);
+      this.cb.onWrite(secondary, data);
+      return;
+    }
+    this.cb.onWrite(originSessionId, data);
+  }
+
   private sendSnippet(command: string, execute: boolean): void {
     if (!this.activeId) return;
     const entry = this.mounted.get(this.activeId);
     if (!entry) return;
-    this.cb.onWrite(this.activeId, execute ? `${command}\r` : command);
+    this.dispatchWrite(this.activeId, execute ? `${command}\r` : command);
     entry.term.focus();
   }
 
   private syncVisibility(): void {
     this.tabsSlot.replaceChildren();
     this.toolsSlot.replaceChildren();
-    if (this.mounted.size < 2) this.splitMode = false;
-    const secondaryId = this.splitMode
-      ? (this.secondId && this.secondId !== this.activeId && this.mounted.has(this.secondId)
-        ? this.secondId
-        : [...this.mounted.keys()].find((k) => k !== this.activeId) ?? null)
-      : null;
+    this.broadcastSlot.replaceChildren();
+    if (this.mounted.size < 2) {
+      this.splitMode = false;
+      this.broadcastMode = false;
+    }
+    const [, secondaryId] = this.visibleSplitIds();
     const isSplit = Boolean(this.splitMode && secondaryId);
+    if (!isSplit) this.broadcastMode = false;
     this.stageSlot.classList.toggle("terminal-stage-split", isSplit);
 
     let idx = 1;
@@ -403,6 +432,7 @@ export class TerminalController {
           "aria-pressed": isSplit ? "true" : "false",
           onClick: () => {
             this.splitMode = !this.splitMode;
+            if (!this.splitMode) this.broadcastMode = false;
             this.syncVisibility();
             requestAnimationFrame(() => {
               for (const entry of this.mounted.values()) {
@@ -412,6 +442,32 @@ export class TerminalController {
           },
         }, isSplit ? t("terminal.singlePane") : t("terminal.splitView")),
       );
+      if (isSplit) {
+        this.toolsSlot.append(
+          el("button", {
+            type: "button",
+            className: this.broadcastMode ? "btn danger sm" : "btn sm",
+            "aria-pressed": this.broadcastMode ? "true" : "false",
+            onClick: () => { this.broadcastMode = !this.broadcastMode; this.syncVisibility(); },
+          }, this.broadcastMode ? "Broadcast input: ON" : "Broadcast input"),
+        );
+      }
+      if (isSplit && this.broadcastMode && secondaryId) {
+        const pProd = Boolean(cur && isProductionTag(this.serverTags[cur.info.serverId]));
+        const sEntry = this.mounted.get(secondaryId);
+        const sProd = Boolean(sEntry && isProductionTag(this.serverTags[sEntry.info.serverId]));
+        const msg = pProd || sProd
+          ? "PRODUCTION WARNING: Broadcast input is ON and includes a Production server! Every keystroke and snippet is sent to BOTH visible panes simultaneously."
+          : "Broadcast input is ON: every keystroke and snippet is sent to BOTH visible panes simultaneously.";
+        this.broadcastSlot.appendChild(
+          el(
+            "div",
+            { className: "broadcast-banner", role: "status" },
+            el("strong", null, msg),
+            el("button", { type: "button", className: "btn sm", onClick: () => this.resetBroadcast() }, "Turn off broadcast"),
+          ),
+        );
+      }
     } else {
       this.searchStrip.close();
     }

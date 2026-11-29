@@ -424,6 +424,7 @@ class App {
       loadAccessExtras: (id, refresh) => this.loadAccessExtras(id, refresh),
       loadDiagnostics: (id) => this.loadDiagnostics(id),
       openRemoteDir: (id, path) => this.openRemoteDir(id, path),
+      resetBroadcast: () => this.terminalCtrl.resetBroadcast(),
     };
   }
 

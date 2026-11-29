@@ -161,6 +161,56 @@ export interface LogStreamInfo {
   runtime?: string | null;
 }
 
+export interface SystemdTimerItem {
+  unit: string;
+  activates: string;
+  nextRun: string;
+  lastRun: string;
+  left: string;
+}
+
+export interface CronJobItem {
+  source: string;
+  schedule: string;
+  user: string;
+  command: string;
+}
+
+export interface FirewallRuleItem {
+  index: number;
+  to: string;
+  action: string;
+  from: string;
+  comment: string;
+}
+
+export interface FirewallPosture {
+  backend: string;
+  status: string;
+  defaultIncoming: string;
+  defaultOutgoing: string;
+  rules: FirewallRuleItem[];
+}
+
+export interface SystemScheduleFirewallReport {
+  observedAt: string;
+  timers: SystemdTimerItem[];
+  cronJobs: CronJobItem[];
+  firewall: FirewallPosture;
+}
+
+export interface SshAgentKeyInfo {
+  keyType: string;
+  fingerprint: string;
+  comment: string;
+}
+
+export interface SshAgentInspectResult {
+  status: "available" | "empty" | "unavailable" | string;
+  detail: string;
+  keys: SshAgentKeyInfo[];
+}
+
 export interface ContainerImageItem {
   id: string;
   repository: string;

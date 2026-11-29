@@ -31,6 +31,8 @@ import type {
   ServerDetailPayload,
   ServerImportDraft,
   ServerProfile,
+  SshAgentInspectResult,
+  SystemScheduleFirewallReport,
   TerminalSessionInfo,
   TimezonePref,
   TunnelInfo,
@@ -40,6 +42,7 @@ import type {
   WorkspaceBackupImportResult,
 } from "./types";
 import { createInitialContainerState, type ContainerPanelState } from "./views/containers-panel";
+import type { ScheduleInspectorTab } from "./views/inspectors-panel";
 import { createInitialLiveLogState, type LiveLogState } from "./views/live-logs-panel";
 import { createInitialProcessState, type ProcessPanelState } from "./views/processes-panel";
 import type { UpdatesState } from "./views/updates";
@@ -69,6 +72,11 @@ export interface RouterContext {
   metricHistoryLoading: boolean;
   hostDiag: HostDiagnostics | null;
   diagLoading: boolean;
+  scheduleFirewall: SystemScheduleFirewallReport | null;
+  scheduleLoading: boolean;
+  scheduleTab: ScheduleInspectorTab;
+  sshAgentReport: SshAgentInspectResult | null;
+  sshAgentLoading: boolean;
   remoteDir: RemoteDirListing | null;
   remotePreview: RemoteFilePreview | null;
   filesLoading: boolean;
@@ -164,6 +172,11 @@ export function createInitialContext(theme: ThemePref, timezone: TimezonePref = 
     tunnels: [],
     hostDiag: null,
     diagLoading: false,
+    scheduleFirewall: null,
+    scheduleLoading: false,
+    scheduleTab: "firewall",
+    sshAgentReport: null,
+    sshAgentLoading: false,
     tunnelPresets: [],
     metricRange: "1h",
     metricHistory: null,
@@ -213,6 +226,8 @@ export function resetServerContext(ctx: RouterContext, serverId: string): void {
   ctx.localProbeUrl = null;
   ctx.localProbeBusy = false;
   ctx.hostDiag = null;
+  ctx.scheduleFirewall = null;
+  ctx.scheduleLoading = false;
   ctx.remoteDir = null;
   ctx.remotePreview = null;
   ctx.commanderState = createInitialCommanderState();

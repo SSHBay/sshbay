@@ -87,6 +87,7 @@ export function handleBackendEvent(bridge: EventBridge, event: string, payload: 
     return;
   }
   if (event === "power-locked") {
+    bridge.terminalCtrl.resetBroadcast();
     bridge.flash("warn", "Active SSH sessions were closed because Windows locked or suspended.");
     void bridge.loadFleet(true);
     void bridge.loadTunnels();

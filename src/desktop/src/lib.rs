@@ -38,6 +38,7 @@ pub mod state;
 pub mod storage;
 pub mod storage_schema;
 pub mod storage_v3;
+pub mod system_inspect;
 pub mod terminal;
 pub mod tunnels;
 pub mod updater;

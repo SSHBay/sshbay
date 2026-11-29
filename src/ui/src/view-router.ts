@@ -15,6 +15,7 @@ import { renderAccessView } from "./views/access-settings";
 import { openEditProfileDialog } from "./views/edit-server-modal";
 import { renderFilesView } from "./views/files";
 import { renderFleetView } from "./views/fleet";
+import { renderScheduleFirewallCard } from "./views/inspectors-panel";
 import { renderNetworkView } from "./views/network";
 import { renderOverviewView } from "./views/overview";
 import { renderProView } from "./views/pro";
@@ -259,6 +260,21 @@ export function renderActiveView(ctx: RouterContext, act: RouterActions): HTMLEl
     }
     const isProd = isProductionTag(ctx.serverTags[p.id]);
     const popOutNet = renderDetachButton("Pop out Network & Tunnels", () => { void act.detachPane("network", p.id); });
+    const schedCard = renderScheduleFirewallCard(
+      connected,
+      ctx.scheduleFirewall,
+      ctx.scheduleLoading,
+      ctx.scheduleTab,
+      (tab) => { ctx.scheduleTab = tab; act.renderBody(); },
+      () => {
+        ctx.scheduleLoading = true;
+        act.renderBody();
+        void api.getSystemScheduleFirewall(p.id)
+          .then((rep) => { if (ctx.serverId === p.id) ctx.scheduleFirewall = rep; })
+          .catch((err) => act.flash("err", errMsg(err), err))
+          .finally(() => { if (ctx.serverId === p.id) { ctx.scheduleLoading = false; act.renderBody(); } });
+      },
+    );
     return renderNetworkView(connected, p.access.interactiveShell, ctx.hostDiag, ctx.diagLoading, ctx.tunnels.filter((t) => t.serverId === p.id), ctx.tunnelPresets.filter((t) => t.serverId === p.id), ctx.processState, {
       onRefreshDiag: () => { void act.loadDiagnostics(p.id); },
       onSavePreset: async (lp, rh, rp, label, mode) => {
@@ -289,7 +305,7 @@ export function renderActiveView(ctx: RouterContext, act: RouterActions): HTMLEl
           await act.loadTunnels();
         } catch (err) { act.flash("err", errMsg(err), err); }
       },
-    }, { ...appOpsExtra.buildProcessCallbacks(toExtraHost(ctx, act), p.id, p.generation), isProd }, popOutNet);
+    }, { ...appOpsExtra.buildProcessCallbacks(toExtraHost(ctx, act), p.id, p.generation), isProd }, popOutNet, schedCard);
   }
   if (ctx.view === "files") {
     const detachedFiles = findDetachedPane(ctx.detachedPanes, "files", p.id);
@@ -338,8 +354,18 @@ export function renderActiveView(ctx: RouterContext, act: RouterActions): HTMLEl
       localProbeResult: ctx.localProbeResult,
       localProbeUrl: ctx.localProbeUrl,
       localProbeBusy: ctx.localProbeBusy,
+      sshAgentReport: ctx.sshAgentReport,
+      sshAgentLoading: ctx.sshAgentLoading,
     },
     {
+      onInspectSshAgent: () => {
+        ctx.sshAgentLoading = true;
+        act.renderBody();
+        void api.inspectSshAgentKeys()
+          .then((rep) => { ctx.sshAgentReport = rep; })
+          .catch((err) => act.flash("err", errMsg(err), err))
+          .finally(() => { ctx.sshAgentLoading = false; act.renderBody(); });
+      },
       onEditProfile: (prof) => openEditProfileDialog(prof, ctx.discoveredHosts.map((d) => d.alias), async (name, alias, direct) => {
         await api.editServer(prof, name, alias, direct);
         act.flash("ok", `Updated profile for ${name}.`);

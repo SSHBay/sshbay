@@ -8,10 +8,12 @@ import type {
   ServerChecksDoc,
   ServerDetailPayload,
   ServerProfile,
+  SshAgentInspectResult,
 } from "../types";
 import { renderChecksCard, renderRecoveryCard, type ChecksCallbacks } from "./access-checks";
 import { renderInlineHelp } from "./help-panel";
 import { renderHelperWizardCard } from "./helper-wizard";
+import { renderSshAgentInspectorCard } from "./inspectors-panel";
 import { createConnectionTester } from "./ssh-diag-panel";
 
 export interface AccessViewData {
@@ -27,6 +29,8 @@ export interface AccessViewData {
   localProbeResult?: LocalProbeResult | null;
   localProbeUrl?: string | null;
   localProbeBusy?: boolean;
+  sshAgentReport?: SshAgentInspectResult | null;
+  sshAgentLoading?: boolean;
 }
 
 export interface AccessCallbacks extends ChecksCallbacks {
@@ -39,6 +43,7 @@ export interface AccessCallbacks extends ChecksCallbacks {
   onHelperSelectAll: (units: string[]) => void;
   onHelperRefresh: () => void;
   onHelperInstall: () => void;
+  onInspectSshAgent?: () => void;
 }
 
 export function renderAccessView(data: AccessViewData, cb: AccessCallbacks): HTMLElement {
@@ -167,8 +172,11 @@ export function renderAccessView(data: AccessViewData, cb: AccessCallbacks): HTM
   });
   const workloadNames = profileWorkloadNames(data);
   const recoveryCard = renderRecoveryCard(data.checks, workloadNames, cb.onSaveRecovery);
+  const agentCard = cb.onInspectSshAgent
+    ? renderSshAgentInspectorCard(data.sshAgentReport ?? null, Boolean(data.sshAgentLoading), cb.onInspectSshAgent)
+    : null;
 
-  return el("div", { className: "main-inner" }, el("div", { className: "two-col" }, profileCard, permCard), helperCard, renderInlineHelp("access"), checksCard, recoveryCard);
+  return el("div", { className: "main-inner" }, el("div", { className: "two-col" }, profileCard, permCard), agentCard, helperCard, renderInlineHelp("access"), checksCard, recoveryCard);
 }
 
 function profileWorkloadNames(data: AccessViewData): string[] {

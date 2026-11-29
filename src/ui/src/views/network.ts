@@ -119,6 +119,7 @@ export function renderNetworkView(
   cb: NetworkCallbacks,
   procCb: ProcessPanelCallbacks,
   extraHeaderAction?: HTMLElement | null,
+  extraBottomCard?: HTMLElement | null,
 ): HTMLElement {
   const helpBox = renderInlineHelp("network");
   if (!connected) {
@@ -285,5 +286,5 @@ export function renderNetworkView(
           : null,
       );
 
-  return el("div", { className: "main-inner" }, helpBox, tunnelsCard, renderPresetsCard(true, tunnels, presets, cb), el("section", { className: "card" }, diagHeader, diagBody));
+  return el("div", { className: "main-inner" }, helpBox, tunnelsCard, renderPresetsCard(true, tunnels, presets, cb), el("section", { className: "card" }, diagHeader, diagBody), extraBottomCard ?? null);
 }

@@ -29,6 +29,7 @@ export interface OpsHost {
   loadAccessExtras: (id: string, refreshHelper?: boolean) => Promise<void>;
   loadDiagnostics: (id: string) => Promise<void>;
   openRemoteDir: (id: string, path: string) => Promise<void>;
+  resetBroadcast?: () => void;
 }
 
 export async function openAddServerModal(host: OpsHost, initialTab: AddServerTab = "discover"): Promise<void> {
@@ -129,6 +130,7 @@ export async function connectServerOp(host: OpsHost, p: ServerProfile): Promise<
 export async function disconnectServerOp(host: OpsHost, p: ServerProfile): Promise<void> {
   try {
     await api.disconnectServer(p.id);
+    host.resetBroadcast?.();
     host.ctx.plans.delete(p.id);
     if (host.ctx.serverId === p.id) {
       const currentWorkloads = host.ctx.workloadsState;

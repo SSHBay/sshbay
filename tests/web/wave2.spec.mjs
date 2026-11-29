@@ -418,3 +418,94 @@ test("Stage 2D (OS-09): live log follow stream controls and Compose stack Up/Res
   const axe2d = await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa"]).analyze();
   expect(axe2d.violations).toEqual([]);
 });
+
+test("Stage 2E (OS-10 & OS-11): UFW/Timers/Cron inspectors, SSH-Agent public-key inspector, and Terminal Split-Broadcast", async ({ page }) => {
+  const snap = baseSnapshot();
+  const calls = [];
+  let termSeq = 0;
+
+  await mountStaticAndApi(page, (cmd, args) => {
+    calls.push({ cmd, args });
+    if (cmd === "list_fleet") return [snap];
+    if (cmd === "discover_ssh_hosts" || cmd === "list_terminals" || cmd === "list_tunnels" || cmd === "list_tunnel_presets" || cmd === "get_extensions" || cmd === "list_detached_panes" || cmd === "list_log_streams") return [];
+    if (cmd === "list_snippets") return [{ id: "sn-1", title: "Uptime check", category: "System", command: "uptime", builtin: true }];
+    if (cmd === "list_server_tags") return { [serverId]: "Production" };
+    if (cmd === "get_alert_thresholds") return { cpuPercent: 90, memoryPercent: 90, diskPercent: 85 };
+    if (cmd === "get_web_access") return { enabled: false, running: false, configuredPort: 47325, activePort: null, bindAddress: "127.0.0.1", url: null, token: null, connectedClients: 0, lastError: null };
+    if (cmd === "get_retention") return { rawSampleHours: 24, minuteAggregateDays: 7, operationDays: 90, databaseBytes: 4096 };
+    if (cmd === "get_edition_info") return { editionId: "open-source", editionName: "SSHBay Open Source", licenseName: "Apache-2.0", appVersion: "0.1.0", proWebsiteUrl: "https://sshbay.com/pro" };
+    if (cmd === "get_ui_prefs") return { timezone: "local", locale: "en" };
+    if (cmd === "get_update_settings") return { autoCheckUpdates: false, currentVersion: "0.1.0", lastCheckedAt: null, endpoint: "https://github.com/SSHBay/sshbay/releases/latest/download/latest.json" };
+    if (cmd === "get_server_detail") return { snapshot: snap, capabilities: null, operations: [] };
+    if (cmd === "get_checks") return { revision: 1, endpoints: [], recovery: [] };
+    if (cmd === "get_production_helper") return { installed: false, allowedServices: [], candidateServices: [], aptRefresh: true, packageUpdate: true, maxPackagesPerOperation: 20, policyHash: null, distroId: "ubuntu", distroPretty: "Ubuntu 24.04 LTS", ubuntuSupported: true, setupCommand: "" };
+    if (cmd === "get_host_diagnostics") return { observedAt: new Date().toISOString(), firewall: "Status: active", ports: [], topProcesses: [], sessions: [], containerStats: [] };
+    if (cmd === "get_system_schedule_firewall") {
+      return {
+        observedAt: new Date().toISOString(),
+        timers: [{ unit: "apt-daily.timer", activates: "apt-daily.service", nextRun: "2026-11-30 06:00", lastRun: "2026-11-29 06:00", left: "14h" }],
+        cronJobs: [{ source: "/etc/cron.d/backup", schedule: "0 3 * * *", user: "root", command: "/usr/local/bin/backup.sh" }],
+        firewall: { backend: "ufw", status: "active", defaultIncoming: "deny", defaultOutgoing: "allow", rules: [{ index: 1, to: "22/tcp", action: "ALLOW IN", from: "Anywhere", comment: "SSH" }] },
+      };
+    }
+    if (cmd === "inspect_ssh_agent_keys") {
+      return {
+        status: "available",
+        detail: "Found 1 public key identity(ies) loaded in local ssh-agent.",
+        keys: [{ keyType: "ssh-ed25519", fingerprint: "SHA256:FakePublicTestFingerprint000000000000000000", comment: "ops@workstation" }],
+      };
+    }
+    if (cmd === "open_terminal") {
+      termSeq += 1;
+      return { sessionId: `sess-${termSeq}`, serverId, displayName: "Wave2 Host", alias: "wave2-eu", account: "ops", endpoint: "203.0.113.44:22" };
+    }
+    if (cmd === "terminal_write" || cmd === "terminal_resize" || cmd === "close_terminal") return { ok: true };
+    return {};
+  });
+
+  await page.goto(`http://127.0.0.1:47325/#token=${token}`);
+  await page.getByRole("button", { name: "Open", exact: true }).click();
+
+  // 1. Network & tunnels -> UFW rules, Systemd timers, Cron jobs
+  await page.getByRole("navigation").getByRole("button", { name: "Network & tunnels", exact: true }).click();
+  await page.getByRole("button", { name: "Inspect timers, cron & UFW" }).click();
+  await expect(page.getByText("22/tcp")).toBeVisible();
+  await expect(page.getByText("ALLOW IN")).toBeVisible();
+  await page.getByRole("button", { name: /Systemd timers/ }).click();
+  await expect(page.getByText("apt-daily.timer")).toBeVisible();
+  await page.getByRole("button", { name: /Cron jobs/ }).click();
+  await expect(page.getByText("/usr/local/bin/backup.sh")).toBeVisible();
+
+  // 2. Access & checks -> Local Windows SSH-Agent public key inspector
+  await page.getByRole("button", { name: "Access & checks", exact: true }).click();
+  await page.getByRole("button", { name: "Inspect ssh-agent keys" }).click();
+  await expect(page.getByText("SHA256:FakePublicTestFingerprint000000000000000000")).toBeVisible();
+  await expect(page.getByText("ops@workstation")).toBeVisible();
+  const axeInsp = await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa"]).analyze();
+  expect(axeInsp.violations).toEqual([]);
+
+  // 3. Terminal -> Split view + Broadcast input OFF by default -> ON with Production warning -> sends to BOTH -> auto-reset OFF on close
+  await page.getByRole("button", { name: "Terminal", exact: true }).click();
+  await page.getByRole("button", { name: /Open SSH terminal/ }).click();
+  await page.getByRole("button", { name: /Open SSH terminal/ }).click();
+  await page.getByRole("button", { name: "Split view" }).click();
+
+  const bcBtn = page.getByRole("button", { name: "Broadcast input", exact: true });
+  await expect(bcBtn).toHaveAttribute("aria-pressed", "false");
+  await bcBtn.click();
+  await expect(page.locator(".broadcast-banner")).toContainText("PRODUCTION WARNING");
+
+  // Click Ctrl+C on first pane -> writes to BOTH sess-1 and sess-2
+  const writesBefore = calls.filter((c) => c.cmd === "terminal_write").length;
+  await page.getByRole("button", { name: "Ctrl+C" }).first().click();
+  const newWrites = calls.filter((c) => c.cmd === "terminal_write").slice(writesBefore);
+  const targets = new Set(newWrites.map((w) => w.args.sessionId));
+  expect(targets.has("sess-1") && targets.has("sess-2")).toBe(true);
+
+  // Closing one pane resets broadcast to OFF cleanly
+  await page.getByRole("button", { name: "Close session" }).first().click();
+  await expect(page.locator(".broadcast-banner")).toHaveCount(0);
+
+  const axeTerm = await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa"]).analyze();
+  expect(axeTerm.violations).toEqual([]);
+});
