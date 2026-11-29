@@ -49,6 +49,8 @@ class App {
         try { await api.deleteSnippet(id); await this.reloadSnippets(); }
         catch (err) { this.flash("err", errMsg(err)); }
       },
+      onEnableShell: () => appOps.enableInteractiveShellOp(this.opsHost()),
+      onOpenAccess: () => this.navigate("access"),
     });
   }
 

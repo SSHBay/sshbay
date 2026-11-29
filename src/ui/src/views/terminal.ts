@@ -23,6 +23,8 @@ export interface TerminalControllerCallbacks {
   onClose: (sessionId: string) => void;
   onSaveSnippet: (title: string, category: string, command: string) => Promise<void>;
   onDeleteSnippet: (id: string) => Promise<void>;
+  onEnableShell: () => Promise<void>;
+  onOpenAccess: () => void;
 }
 
 /** Persistent xterm.js controller so terminal buffers survive view switches cleanly. */
@@ -62,12 +64,54 @@ export class TerminalController {
   updateHeader(snap: LiveServerSnapshot | null, busy: boolean): void {
     this.headerSlot.replaceChildren();
     if (!snap) return;
-    const canOpen = snap.connection.state === "connected" && snap.profile.access.view && snap.profile.access.interactiveShell;
-    const notice = !snap.profile.access.interactiveShell
-      ? `Enable Interactive shell under Access & checks to open an SSH terminal for ${snap.profile.displayName}.`
+    const shellEnabled = snap.profile.access.interactiveShell;
+    const canOpen = snap.connection.state === "connected" && snap.profile.access.view && shellEnabled;
+    const notice = !shellEnabled
+      ? `Interactive shell is disabled for ${snap.profile.displayName}. Enable it right here or manage permissions in Access & checks.`
       : snap.connection.state !== "connected"
         ? `Connect ${snap.profile.displayName} before opening a terminal.`
         : "Interactive shells inherit the actual permissions and sudo rules of your SSH account.";
+
+    const actionEl = !shellEnabled
+      ? el(
+          "div",
+          { className: "row-actions" },
+          el(
+            "button",
+            {
+              type: "button",
+              className: "btn primary",
+              disabled: busy,
+              onClick: () => { void this.cb.onEnableShell(); },
+            },
+            icon("terminal", 15),
+            busy ? "Enabling..." : "Enable interactive shell",
+          ),
+          el(
+            "button",
+            {
+              type: "button",
+              className: "btn",
+              disabled: busy,
+              onClick: () => { this.cb.onOpenAccess(); },
+            },
+            "Access & checks",
+          ),
+        )
+      : el(
+          "button",
+          {
+            type: "button",
+            className: "btn primary",
+            disabled: !canOpen || busy,
+            onClick: async () => {
+              const info = await this.cb.onOpen(110, 32);
+              if (info) this.attach(info);
+            },
+          },
+          icon("terminal", 15),
+          busy ? "Opening..." : `Open SSH terminal for ${snap.profile.displayName}`,
+        );
 
     this.headerSlot.appendChild(
       el(
@@ -77,20 +121,7 @@ export class TerminalController {
           "div",
           { className: "card-head" },
           el("div", null, el("h2", null, "SSH terminal workspace"), el("div", { className: "muted" }, notice)),
-          el(
-            "button",
-            {
-              type: "button",
-              className: "btn primary",
-              disabled: !canOpen || busy,
-              onClick: async () => {
-                const info = await this.cb.onOpen(110, 32);
-                if (info) this.attach(info);
-              },
-            },
-            icon("terminal", 15),
-            busy ? "Opening..." : `Open SSH terminal for ${snap.profile.displayName}`,
-          ),
+          actionEl,
         ),
       ),
     );

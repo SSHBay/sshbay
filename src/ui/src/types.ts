@@ -48,6 +48,7 @@ export interface ServerImportDraft {
   alias: string;
   direct?: DirectSshConfig | null;
   tag?: string;
+  interactiveShell?: boolean;
 }
 
 export interface ImportServersResult {

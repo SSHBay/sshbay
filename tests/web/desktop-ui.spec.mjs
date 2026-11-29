@@ -91,14 +91,14 @@ function mockState(options = {}) {
   let updateSettings = { autoCheckUpdates: false, currentVersion: "0.1.0", lastCheckedAt: null, endpoint: "https://github.com/SSHBay/sshbay/releases/latest/download/latest.json" };
   const calls = [];
   let seq = 1;
-  const makeProfileSnapshot = (displayName, alias, direct = null) => ({
+  const makeProfileSnapshot = (displayName, alias, direct = null, interactiveShell = false) => ({
     profile: {
       id: `10000000-0000-4000-8000-${String(++seq).padStart(12, "0")}`,
       displayName,
       alias,
       generation: 1,
       policyRevision: 1,
-      access: { view: true, guidedActions: false, interactiveShell: false },
+      access: { view: true, guidedActions: false, interactiveShell: Boolean(interactiveShell) },
       target: null,
       ...(direct ? { direct } : {}),
     },
@@ -121,7 +121,7 @@ function mockState(options = {}) {
         ];
       }
       if (cmd === "add_server") {
-        const snap = makeProfileSnapshot(args.displayName, args.alias, args.direct ?? null);
+        const snap = makeProfileSnapshot(args.displayName, args.alias, args.direct ?? null, args.interactiveShell);
         servers = [...servers, snap];
         if (args.tag) tags[snap.profile.id] = args.tag;
         return snap.profile;
@@ -129,12 +129,20 @@ function mockState(options = {}) {
       if (cmd === "import_servers") {
         const imported = [];
         for (const item of args.items ?? []) {
-          const snap = makeProfileSnapshot(item.displayName, item.alias, item.direct ?? null);
+          const snap = makeProfileSnapshot(item.displayName, item.alias, item.direct ?? null, item.interactiveShell);
           servers = [...servers, snap];
           if (item.tag) tags[snap.profile.id] = item.tag;
           imported.push(snap.profile);
         }
         return { imported, skipped: [] };
+      }
+      if (cmd === "set_access") {
+        servers = servers.map((s) =>
+          s.profile.id === args.serverId
+            ? { ...s, profile: { ...s.profile, policyRevision: s.profile.policyRevision + 1, access: args.access } }
+            : s,
+        );
+        return servers.find((s) => s.profile.id === args.serverId)?.profile ?? null;
       }
       if (cmd === "get_server_detail") {
         const snap = servers.find((s) => s.profile.id === args.serverId);
@@ -641,4 +649,53 @@ test("SSHBay Pro extension unlocks license activation, webhooks, audit export, 9
   await page.getByRole("button", { name: "90d", exact: true }).click();
   await expect(page.getByRole("img", { name: /^90d history\./ })).toBeVisible();
   await expect(page.getByText(/90-day local retention/)).toBeVisible();
+});
+
+test("interactive shell onboarding supports Add Server opt-in checkbox and one-click enable in Terminal", async ({ page }) => {
+  const fs = await import("node:fs");
+  const path = await import("node:path");
+  const distDir = path.resolve(fileURLToPath(new URL("../../src/ui/dist", import.meta.url)));
+  const mock = mockState();
+
+  await page.route("http://127.0.0.1:47323/**", async (route) => {
+    const url = new URL(route.request().url());
+    if (url.pathname === "/api/invoke") {
+      const body = route.request().postDataJSON();
+      return route.fulfill({ json: mock.handle(body.cmd, body.args ?? {}) });
+    }
+    const rel = url.pathname === "/" ? "index.html" : url.pathname.slice(1);
+    const file = path.join(distDir, rel);
+    if (!fs.existsSync(file)) return route.fulfill({ status: 404, body: "not found" });
+    const ct = rel.endsWith(".html") ? "text/html" : rel.endsWith(".js") ? "application/javascript" : rel.endsWith(".svg") ? "image/svg+xml" : "text/css";
+    return route.fulfill({ contentType: ct, body: fs.readFileSync(file) });
+  });
+
+  await page.goto(`http://127.0.0.1:47323/#token=${token}`);
+
+  // 1. Add server modal exposes "Allow interactive SSH terminal" checked by default and persists choice.
+  await page.getByRole("button", { name: "Add server" }).first().click();
+  const addDialog = page.getByRole("dialog", { name: "Add server" });
+  const shellCheckbox = addDialog.getByRole("checkbox", { name: /Allow interactive SSH terminal/ });
+  await expect(shellCheckbox).toBeChecked();
+  await shellCheckbox.uncheck();
+  await addDialog.getByRole("button", { name: "Quick connect" }).click();
+  await addDialog.getByLabel("Server name").fill("Wsl Dev");
+  await addDialog.getByLabel("Profile handle").fill("wsl-dev");
+  await addDialog.getByLabel("Host or IP").fill("127.0.0.1");
+  await addDialog.getByLabel("Port").fill("2222");
+  await addDialog.getByRole("button", { name: "Add server" }).click();
+  await expect(addDialog).toBeHidden();
+
+  // 2. Terminal view surfaces actionable one-click Enable + Access & checks shortcut when disabled.
+  await page.getByRole("button", { name: "Terminal", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Access & checks" }).last()).toBeVisible();
+  const enableBtn = page.getByRole("button", { name: "Enable interactive shell" });
+  await expect(enableBtn).toBeVisible();
+  const axeLocked = await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa"]).analyze();
+  expect(axeLocked.violations).toEqual([]);
+
+  await enableBtn.click();
+  await expect(page.getByText("Interactive shell enabled for Wsl Dev.")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Open SSH terminal for Wsl Dev" })).toBeVisible();
+  expect(mock.calls.some((c) => c.cmd === "set_access" && c.args?.access?.interactiveShell === true)).toBe(true);
 });

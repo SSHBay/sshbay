@@ -99,9 +99,12 @@ pub async fn dispatch_command(state: Arc<AppState>, cmd: &str, args: Value) -> A
                 alias: String,
                 direct: Option<DirectSshConfig>,
                 tag: Option<String>,
+                #[serde(default)]
+                interactive_shell: bool,
             }
             let input: Input = parse_args(args)?;
-            let profile = state.store.add_server_with_direct(&input.display_name, &input.alias, input.direct)?;
+            let created = state.store.add_server_with_direct(&input.display_name, &input.alias, input.direct)?;
+            let profile = apply_initial_shell(&state.store, created, input.interactive_shell)?;
             if let Some(tag) = input.tag.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
                 let _ = state.prefs.set_tag(&profile.id, tag);
             }
@@ -116,6 +119,8 @@ pub async fn dispatch_command(state: Arc<AppState>, cmd: &str, args: Value) -> A
                 alias: String,
                 direct: Option<DirectSshConfig>,
                 tag: Option<String>,
+                #[serde(default)]
+                interactive_shell: bool,
             }
             #[derive(Deserialize)]
             #[serde(rename_all = "camelCase")]
@@ -130,7 +135,8 @@ pub async fn dispatch_command(state: Arc<AppState>, cmd: &str, args: Value) -> A
             let mut skipped = Vec::new();
             for item in input.items {
                 match state.store.add_server_with_direct(&item.display_name, &item.alias, item.direct) {
-                    Ok(prof) => {
+                    Ok(created) => {
+                        let prof = apply_initial_shell(&state.store, created, item.interactive_shell)?;
                         if let Some(tag) = item.tag.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
                             let _ = state.prefs.set_tag(&prof.id, tag);
                         }
@@ -419,6 +425,18 @@ pub async fn dispatch_command(state: Arc<AppState>, cmd: &str, args: Value) -> A
     }
 }
 
+fn apply_initial_shell(store: &crate::storage::Store, profile: crate::storage::ServerProfile, interactive_shell: bool) -> AppResult<crate::storage::ServerProfile> {
+    if !interactive_shell {
+        return Ok(profile);
+    }
+    store.set_access(
+        &profile.id,
+        profile.generation,
+        profile.policy_revision,
+        ServerAccess { view: true, guided_actions: false, interactive_shell: true },
+    )
+}
+
 fn default_true() -> bool { true }
 fn default_lines() -> u16 { 60 }
 fn default_cols() -> u16 { 100 }
@@ -427,4 +445,23 @@ fn default_rows() -> u16 { 30 }
 fn parse_args<T: for<'de> Deserialize<'de>>(args: Value) -> AppResult<T> {
     serde_json::from_value(args)
         .map_err(|e| AppError::bad_request("invalidArguments", format!("Invalid command arguments: {e}")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::apply_initial_shell;
+    use crate::storage::Store;
+
+    #[test]
+    fn initial_shell_flag_unlocks_terminal_only_and_keeps_guided_off() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path().join("control.sqlite3")).unwrap();
+        let prof_default = store.add_server("Default Host", "def-host").unwrap();
+        let unchanged = apply_initial_shell(&store, prof_default, false).unwrap();
+        assert!(!unchanged.access.interactive_shell && !unchanged.access.guided_actions);
+
+        let prof_shell = store.add_server("Wsl Dev", "wsl-dev").unwrap();
+        let enabled = apply_initial_shell(&store, prof_shell, true).unwrap();
+        assert!(enabled.access.interactive_shell && !enabled.access.guided_actions);
+    }
 }

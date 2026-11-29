@@ -66,12 +66,13 @@ export const api = {
   discoverSshHosts: () => call<DiscoveredSshHost[]>("discover_ssh_hosts"),
   testSshConnection: (alias: string, direct?: DirectSshConfig | null) =>
     call<SshConnectionDiagnostic>("test_ssh_connection", { alias, ...(direct ? { direct } : {}) }),
-  addServer: (displayName: string, alias: string, direct?: DirectSshConfig | null, tag?: string) =>
+  addServer: (displayName: string, alias: string, direct?: DirectSshConfig | null, tag?: string, interactiveShell?: boolean) =>
     call<ServerProfile>("add_server", {
       displayName,
       alias,
       ...(direct ? { direct } : {}),
       ...(tag ? { tag } : {}),
+      ...(interactiveShell ? { interactiveShell: true } : {}),
     }),
   importServers: (items: ServerImportDraft[]) => call<ImportServersResult>("import_servers", { items }),
   editServer: (p: ServerProfile, displayName: string, alias: string, direct?: DirectSshConfig | null) =>

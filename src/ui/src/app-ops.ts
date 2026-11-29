@@ -37,7 +37,7 @@ export async function openAddServerModal(host: OpsHost, initialTab: AddServerTab
   host.ctx.discoveredHosts = discovered;
   openAddServerDialog(discovered, aliases, initialTab, {
     onAddOne: async (draft) => {
-      const saved = await api.addServer(draft.displayName, draft.alias, draft.direct, draft.tag);
+      const saved = await api.addServer(draft.displayName, draft.alias, draft.direct, draft.tag, draft.interactiveShell);
       host.flash("ok", `Added ${saved.displayName} (${saved.direct ? `${saved.direct.user}@${saved.direct.host}:${saved.direct.port}` : saved.alias}).`);
       await host.loadFleet();
       host.navigate("overview", saved.id);
@@ -173,5 +173,22 @@ export async function installHelperOp(host: OpsHost, p: ServerProfile): Promise<
   } finally {
     host.ctx.helperBusy = false;
     host.renderBody();
+  }
+}
+
+export async function enableInteractiveShellOp(host: OpsHost): Promise<void> {
+  const snap = host.currentSnapshot();
+  if (!snap) return;
+  host.ctx.busy = true;
+  host.renderHeaderAndChrome();
+  try {
+    await api.setAccess(snap.profile, { ...snap.profile.access, interactiveShell: true });
+    host.flash("ok", `Interactive shell enabled for ${snap.profile.displayName}.`);
+    await Promise.all([host.loadFleet(), host.loadDetail(snap.profile.id)]);
+  } catch (err) {
+    host.flash("err", errMsg(err));
+  } finally {
+    host.ctx.busy = false;
+    host.renderHeaderAndChrome();
   }
 }

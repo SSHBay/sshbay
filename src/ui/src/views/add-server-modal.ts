@@ -36,6 +36,14 @@ export function openAddServerDialog(
   const errBox = el("div", { className: "banner err", role: "alert", hidden: true });
   const tabBar = el("div", { className: "tabs" });
   const bodyHost = el("div", { style: "display:flex;flex-direction:column;gap:12px;" });
+  const allowShell = el("input", { type: "checkbox", checked: true }) as HTMLInputElement;
+  const shellRow = el(
+    "label",
+    { className: "row-actions", style: "cursor:pointer;padding:6px 2px;" },
+    allowShell,
+    el("span", null, "Allow interactive SSH terminal"),
+    el("span", { className: "muted" }, "(Guided actions stay opt-in under Access & checks.)"),
+  );
   const footHost = el("div", { className: "modal-foot" });
   const dialog = el(
     "dialog",
@@ -46,7 +54,7 @@ export function openAddServerDialog(
       el("h3", null, "Add server"),
       el("button", { type: "button", className: "icon-btn", "aria-label": "Close", onClick: closeDialog }, icon("close", 16)),
     ),
-    el("div", { className: "modal-body" }, tabBar, bodyHost, errBox),
+    el("div", { className: "modal-body" }, tabBar, bodyHost, shellRow, errBox),
     footHost,
   );
 
@@ -58,6 +66,10 @@ export function openAddServerDialog(
   function showErr(err: unknown): void {
     errBox.textContent = err instanceof Error ? err.message : String(err);
     errBox.hidden = false;
+  }
+
+  function buildDraft(displayName: string, alias: string, tag: string, direct?: ServerImportDraft["direct"]): ServerImportDraft {
+    return { displayName, alias, ...(direct ? { direct } : {}), ...(tag ? { tag } : {}), interactiveShell: allowShell.checked };
   }
 
   // Shared direct-mode inputs
@@ -179,11 +191,7 @@ export function openAddServerDialog(
                   errBox.hidden = true;
                   addOneBtn.disabled = true;
                   try {
-                    await cb.onAddOne({
-                      displayName: humanizeAlias(host.alias),
-                      alias: host.alias,
-                      ...(discTag.value ? { tag: discTag.value } : {}),
-                    });
+                    await cb.onAddOne(buildDraft(humanizeAlias(host.alias), host.alias, discTag.value));
                     closeDialog();
                   } catch (err) {
                     showErr(err);
@@ -235,13 +243,7 @@ export function openAddServerDialog(
       errBox.hidden = true;
       bulkBtn.disabled = true;
       try {
-        await cb.onImportBatch(
-          picks.map((h) => ({
-            displayName: humanizeAlias(h.alias),
-            alias: h.alias,
-            ...(discTag.value ? { tag: discTag.value } : {}),
-          })),
-        );
+        await cb.onImportBatch(picks.map((h) => buildDraft(humanizeAlias(h.alias), h.alias, discTag.value)));
         closeDialog();
       } catch (err) {
         showErr(err);
@@ -306,18 +308,13 @@ export function openAddServerDialog(
           try {
             const port = Number(dPort.value);
             if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("Port must be between 1 and 65535.");
-            await cb.onAddOne({
-              displayName: dName.value.trim(),
-              alias: dHandle.value.trim(),
-              direct: {
-                host: dHost.value.trim(),
-                user: dUser.value.trim(),
-                port,
-                identityFile: dKey.value.trim() || null,
-                proxyJump: dJump.value.trim() || null,
-              },
-              ...(dTag.value ? { tag: dTag.value } : {}),
-            });
+            await cb.onAddOne(buildDraft(dName.value.trim(), dHandle.value.trim(), dTag.value, {
+              host: dHost.value.trim(),
+              user: dUser.value.trim(),
+              port,
+              identityFile: dKey.value.trim() || null,
+              proxyJump: dJump.value.trim() || null,
+            }));
             closeDialog();
           } catch (err) {
             showErr(err);
@@ -378,11 +375,7 @@ export function openAddServerDialog(
           errBox.hidden = true;
           saveBtn.disabled = true;
           try {
-            await cb.onAddOne({
-              displayName: aName.value.trim(),
-              alias: aAlias.value.trim(),
-              ...(aTag.value ? { tag: aTag.value } : {}),
-            });
+            await cb.onAddOne(buildDraft(aName.value.trim(), aAlias.value.trim(), aTag.value));
             closeDialog();
           } catch (err) {
             showErr(err);
@@ -457,7 +450,7 @@ export function openAddServerDialog(
       errBox.hidden = true;
       importBtn.disabled = true;
       try {
-        await cb.onImportBatch(parsedImport.items);
+        await cb.onImportBatch(parsedImport.items.map((i) => ({ ...i, interactiveShell: allowShell.checked })));
         closeDialog();
       } catch (err) {
         showErr(err);
