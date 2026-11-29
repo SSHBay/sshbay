@@ -68,6 +68,7 @@ const ICONS: Record<string, string> = {
   close: "M6 6l12 12M18 6 6 18",
   folder: "M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Z",
   file: "M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9l-6-6Zm0 0v6h6",
+  help: "M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3m.08 4h.01M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z",
   network: "M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20ZM2 12h20M12 2a15 15 0 0 1 4 10 15 15 0 0 1-4 10 15 15 0 0 1-4-10 15 15 0 0 1 4-10Z",
   pro: "M12 3l2.6 5.8L21 9.7l-4.6 4.4 1.1 6.3L12 17.4l-5.5 3 1.1-6.3L3 9.7l6.4-.9L12 3Z",
 };
@@ -170,26 +171,13 @@ export function sparkline(samples: (number | null)[]): SVGSVGElement {
   return svg;
 }
 
+import { getLocale } from "./i18n";
 import type { TimezonePref } from "./types";
 
-const dateFmt = new Intl.DateTimeFormat("en-GB", {
-  day: "2-digit",
-  month: "short",
-  year: "numeric",
-  hour: "2-digit",
-  minute: "2-digit",
-  second: "2-digit",
-});
-
-const utcDateFmt = new Intl.DateTimeFormat("en-GB", {
-  day: "2-digit",
-  month: "short",
-  year: "numeric",
-  hour: "2-digit",
-  minute: "2-digit",
-  second: "2-digit",
-  timeZone: "UTC",
-});
+function activeIntlLocale(): string {
+  const code = getLocale();
+  return code === "en" ? "en-GB" : code;
+}
 
 let timezonePref: TimezonePref = "local";
 
@@ -205,7 +193,16 @@ export function formatTimestamp(iso: string | null | undefined): string {
   if (!iso) return "Unknown";
   const d = new Date(iso);
   if (!Number.isFinite(d.valueOf())) return "Unknown";
-  return timezonePref === "utc" ? `${utcDateFmt.format(d)} UTC` : dateFmt.format(d);
+  const fmt = new Intl.DateTimeFormat(activeIntlLocale(), {
+    day: "2-digit",
+    month: "short",
+    year: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    ...(timezonePref === "utc" ? { timeZone: "UTC" } : {}),
+  });
+  return timezonePref === "utc" ? `${fmt.format(d)} UTC` : fmt.format(d);
 }
 
 export function formatAge(iso: string | null | undefined, now = Date.now()): string {
@@ -221,7 +218,7 @@ export function formatAge(iso: string | null | undefined, now = Date.now()): str
 
 export function formatBytes(bytes: number): string {
   const gib = bytes / 1024 ** 3;
-  return `${gib.toLocaleString("en-GB", { maximumFractionDigits: 2 })} GiB`;
+  return `${gib.toLocaleString(activeIntlLocale(), { maximumFractionDigits: 2 })} GiB`;
 }
 
 export function formatUptime(seconds: number | null | undefined): string {

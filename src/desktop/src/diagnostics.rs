@@ -77,7 +77,7 @@ except OSError: pass
 try:
     c, s = run(['/usr/bin/ps','-eo','pid=,user:20=,pcpu=,pmem=,comm=','--sort=-pcpu'])
     if c == 0:
-        for line in s.splitlines()[:12]:
+        for line in s.splitlines()[:30]:
             parts = line.split(None, 4)
             if len(parts) == 5:
                 try:

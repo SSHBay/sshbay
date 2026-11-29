@@ -1,5 +1,6 @@
 import { copyTextSafe } from "../app-actions";
 import { el, icon, statusPill } from "../dom";
+import { t } from "../i18n";
 import type {
   AlertThresholds,
   AppUpdateCheckResult,
@@ -15,6 +16,7 @@ import type {
 } from "../types";
 import { renderProSettingsSections, type ProSettingsCallbacks } from "./pro-settings";
 import {
+  renderLanguageRow,
   renderTimezoneRow,
   renderUpdaterGroup,
   renderWorkspaceBackupGroup,
@@ -24,6 +26,7 @@ import {
 
 export interface SettingsExtraState {
   timezone: TimezonePref;
+  locale: string;
   updateSettings: AppUpdateSettings | null;
   updateResult: AppUpdateCheckResult | null;
   updateChecking: boolean;
@@ -38,6 +41,8 @@ export interface SettingsCallbacks extends ProSettingsCallbacks, UpdaterCallback
   onOpenInBrowser: () => Promise<void>;
   onThemeChange: (theme: "dark" | "light" | "system") => void;
   onTimezoneChange: (timezone: TimezonePref) => Promise<void>;
+  onLocaleChange: (locale: string) => Promise<void>;
+  onImportLocale: (jsonText: string) => Promise<void>;
   onSaveThresholds: (thresholds: AlertThresholds) => Promise<void>;
   onExplorePro: () => void;
   onOpenProUrl: () => Promise<void>;
@@ -228,11 +233,11 @@ export function renderSettingsView(
   const appearanceGroup = el(
     "section",
     { className: "settings-group" },
-    el("div", { className: "settings-group-title" }, "Appearance"),
+    el("div", { className: "settings-group-title" }, t("settings.appearance")),
     el(
       "div",
       { className: "settings-row" },
-      el("div", { className: "settings-meta" }, el("strong", null, "Theme"), el("small", null, "Calm dark-first workspace or crisp light mode.")),
+      el("div", { className: "settings-meta" }, el("strong", null, t("settings.theme")), el("small", null, "Calm dark-first workspace or crisp light mode.")),
       el(
         "div",
         { className: "tabs" },
@@ -250,6 +255,7 @@ export function renderSettingsView(
         ),
       ),
     ),
+    renderLanguageRow(extra.locale, cb.onLocaleChange, cb.onImportLocale),
     renderTimezoneRow(extra.timezone, cb.onTimezoneChange),
   );
 

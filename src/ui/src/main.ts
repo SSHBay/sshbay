@@ -1,19 +1,23 @@
 import "./styles.css";
 import { api, buildPaletteItems, errMsg } from "./app-actions";
 import * as appOps from "./app-ops";
+import * as appOpsExtra from "./app-ops-extra";
 import { checkUpdateOp } from "./app-tools";
 import { renderSidebar, renderTopbar, type ThemePref, type ViewId } from "./chrome";
 import { el, icon, setTimezonePref } from "./dom";
+import { loadStoredLocale, setLocale } from "./i18n";
 import { initTransport, subscribeEvents } from "./ipc";
 import { openCommandPalette } from "./palette";
 import type { CommandSnippet, LiveServerSnapshot, ProStatus, ServerProfile, WebAccessStatus } from "./types";
 import { createInitialContext, loadMetricHistory, loadProExtras, loadTunnelPresets, renderActiveView, resetServerContext, type RouterContext } from "./view-router";
+import { openHelpModal } from "./views/help-panel";
 import { TerminalController } from "./views/terminal";
 
 class App {
   private readonly ctx: RouterContext = createInitialContext(
     ((localStorage.getItem("sshbay_theme") || localStorage.getItem("hostward_theme") || localStorage.getItem("vps_theme")) as ThemePref) || "dark",
     localStorage.getItem("sshbay_tz") === "utc" ? "utc" : "local",
+    loadStoredLocale(),
   );
 
   private snippets: CommandSnippet[] = [];
@@ -277,7 +281,7 @@ class App {
     if (web.status === "fulfilled") this.ctx.webAccess = web.value;
     if (ret.status === "fulfilled") this.ctx.retention = ret.value;
     if (ed.status === "fulfilled") this.ctx.edition = ed.value;
-    if (ui.status === "fulfilled") { this.ctx.timezone = ui.value.timezone; setTimezonePref(ui.value.timezone); }
+    if (ui.status === "fulfilled") { this.ctx.timezone = ui.value.timezone; setTimezonePref(ui.value.timezone); if (ui.value.locale) this.ctx.locale = setLocale(ui.value.locale); }
     if (upd.status === "fulfilled") this.ctx.updateSettings = upd.value;
   }
 
@@ -299,6 +303,7 @@ class App {
       void this.loadDetail(id).then(() => {
         if (this.ctx.serverId !== id) return;
         const connected = this.currentSnapshot()?.connection.state === "connected";
+        if (this.ctx.view === "workloads" && connected && !this.ctx.containerState.inventory) void appOpsExtra.loadContainersOp(this.extraHost(), id);
         if (this.ctx.view === "access") void this.loadAccessExtras(id, false);
         if (this.ctx.view === "network") {
           void this.loadTunnels();
@@ -391,6 +396,7 @@ class App {
       },
       onAddServer: () => { void appOps.openAddServerModal(ops); },
       onOpenPalette: () => this.openPalette(),
+      onOpenHelp: () => openHelpModal((this.ctx.view === "network" || this.ctx.view === "workloads" || this.ctx.view === "terminal" || this.ctx.view === "files" || this.ctx.view === "access" || this.ctx.view === "settings") ? this.ctx.view : "fleet"),
       onToggleTheme: () => this.setTheme(this.resolvedTheme() === "light" ? "dark" : "light"),
       onTogglePause: () => { this.paused = !this.paused; this.renderHeaderAndChrome(); },
       onRefresh: (id: string) => {
@@ -424,6 +430,10 @@ class App {
     };
   }
 
+  private extraHost(): appOpsExtra.ExtraOpsHost {
+    return { ctx: this.ctx, flash: (t, m) => this.flash(t, m), renderBody: () => this.renderBody(), navigate: (v, id) => this.navigate(v, id), loadDiagnostics: (id) => this.loadDiagnostics(id), attachTerminal: (info) => this.terminalCtrl.attach(info) };
+  }
+
   private renderBody(fromBackground = false): void {
     const isTerminal = this.ctx.view === "terminal";
     this.terminalCtrl.element().hidden = !isTerminal;
@@ -431,6 +441,7 @@ class App {
     if (isTerminal) return;
     if (fromBackground) {
       if (this.ctx.view === "settings" || this.ctx.view === "pro" || this.ctx.view === "files" || this.ctx.view === "network") return;
+      if (this.ctx.view === "workloads" && this.ctx.workloadsState.subtab === "containers") return;
       if (this.ctx.view === "access" && this.ctx.accessDraft) return;
       const active = document.activeElement;
       const editingForm = active instanceof HTMLElement && this.contentSlot.contains(active)
@@ -467,6 +478,7 @@ class App {
         cancelPlan: (plan) => appOps.cancelPlanOp(ops, plan),
         approvePlan: (plan) => appOps.approvePlanOp(ops, plan),
         installHelper: (p) => appOps.installHelperOp(ops, p),
+        attachTerminal: (info) => this.terminalCtrl.attach(info),
         onServerDeleted: () => { this.ctx.serverId = null; this.ctx.detail = null; this.ctx.view = "fleet"; },
       }),
     );

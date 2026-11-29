@@ -96,3 +96,104 @@ export interface AppUpdateCheckResult {
   notes: string | null;
   detail: string;
 }
+
+export interface ProcessDetail {
+  pid: number;
+  ppid: number;
+  user: string;
+  state: string;
+  cpuPercent: number;
+  memPercent: number;
+  rssKb: number;
+  elapsed: string;
+  command: string;
+  cmdline: string;
+  cgroup: string;
+  sockets: string[];
+  protected: boolean;
+  protectedReason: string | null;
+}
+
+export interface ProcessSignalResult {
+  pid: number;
+  action: string;
+  signal: string;
+  detail: string;
+}
+
+export interface ContainerItem {
+  id: string;
+  name: string;
+  runtime: "docker" | "podman" | string;
+  image: string;
+  state: string;
+  status: string;
+  ports: string;
+  createdAt: string;
+  composeProject: string;
+}
+
+export interface ComposeStackItem {
+  name: string;
+  runtime: string;
+  services: number;
+  running: number;
+  status: string;
+}
+
+export interface ContainerImageItem {
+  id: string;
+  repository: string;
+  tag: string;
+  size: string;
+  createdSince: string;
+  runtime: string;
+}
+
+export interface ContainerVolumeItem {
+  name: string;
+  driver: string;
+  mountpoint: string;
+  runtime: string;
+}
+
+export interface ContainerNetworkItem {
+  id: string;
+  name: string;
+  driver: string;
+  scope: string;
+  runtime: string;
+}
+
+export interface ContainerInventory {
+  observedAt: string;
+  runtimes: string[];
+  containers: ContainerItem[];
+  stacks: ComposeStackItem[];
+  images: ContainerImageItem[];
+  volumes: ContainerVolumeItem[];
+  networks: ContainerNetworkItem[];
+}
+
+export interface ContainerInspect {
+  id: string;
+  name: string;
+  runtime: string;
+  image: string;
+  state: string;
+  restartPolicy: string;
+  createdAt: string;
+  ports: string[];
+  mounts: string[];
+  networks: string[];
+  env: string[];
+}
+
+export interface ContainerLogs {
+  containerId: string;
+  runtime: string;
+  tail: number;
+  timestamps: boolean;
+  observedAt: string;
+  lines: string[];
+}

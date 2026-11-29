@@ -88,6 +88,24 @@ function mockState(options = {}) {
     { id: "builtin-journal-err", title: "Recent system errors", category: "Logs", command: "journalctl -p err -n 40 --no-pager", builtin: true },
   ];
   let timezone = "local";
+  let locale = "en";
+  let diagProcesses = [
+    { pid: 412, user: "root", cpuPercent: 4.2, memPercent: 2.1, command: "dockerd" },
+    { pid: 2841, user: "ops", cpuPercent: 9.4, memPercent: 3.1, command: "node worker.js" },
+  ];
+  let containerState = "running";
+  const containerList = () => ({
+    observedAt: now,
+    runtimes: ["docker", "podman"],
+    containers: [
+      { id: "c1001deadbeef", name: "web-api", runtime: "docker", image: "ghcr.io/sshbay/web:1.4", state: containerState, status: containerState === "running" ? "Up 3 hours (healthy)" : "Exited (0) 2s", ports: "127.0.0.1:8080->8080/tcp", createdAt: now, composeProject: "prod-stack" },
+      { id: "c2002cafebabe", name: "redis-cache", runtime: "podman", image: "docker.io/library/redis:7-alpine", state: "exited", status: "Exited (0) 2 hours ago", ports: "", createdAt: now, composeProject: "" },
+    ],
+    stacks: [{ name: "prod-stack", runtime: "docker", services: 2, running: 2, status: "running" }],
+    images: [{ id: "sha256:1234", repository: "ghcr.io/sshbay/web", tag: "1.4", size: "142 MB", createdSince: "2 days ago", runtime: "docker" }],
+    volumes: [{ name: "pgdata", driver: "local", mountpoint: "/var/lib/docker/volumes/pgdata/_data", runtime: "docker" }],
+    networks: [{ id: "net-1", name: "prod-net", driver: "bridge", scope: "local", runtime: "docker" }],
+  });
   let updateSettings = { autoCheckUpdates: false, currentVersion: "0.1.0", lastCheckedAt: null, endpoint: "https://github.com/SSHBay/sshbay/releases/latest/download/latest.json" };
   const calls = [];
   let seq = 1;
@@ -161,8 +179,12 @@ function mockState(options = {}) {
         servers = servers.map((s) => s.profile.id === args.serverId ? { ...s, profile: { ...s.profile, notes: args.notes || null } } : s);
         return servers.find((s) => s.profile.id === args.serverId).profile;
       }
-      if (cmd === "get_ui_prefs") return { timezone };
-      if (cmd === "set_ui_prefs") { timezone = args.timezone; return { timezone }; }
+      if (cmd === "get_ui_prefs") return { timezone, locale };
+      if (cmd === "set_ui_prefs") {
+        if (args.timezone !== undefined) timezone = args.timezone;
+        if (args.locale !== undefined) locale = args.locale;
+        return { timezone, locale };
+      }
       if (cmd === "get_update_settings") return updateSettings;
       if (cmd === "set_update_settings") {
         updateSettings = { ...updateSettings, autoCheckUpdates: Boolean(args.autoCheckUpdates) };
@@ -269,9 +291,51 @@ function mockState(options = {}) {
           firewall: "UFW: Status: active",
           sessions: ["ops pts/0 2026-11-25 18:10"],
           ports: [{ proto: "tcp", address: "0.0.0.0", port: "7819", state: "LISTEN" }],
-          topProcesses: [{ pid: 412, user: "root", cpuPercent: 4.2, memPercent: 2.1, command: "dockerd" }],
+          topProcesses: diagProcesses,
           containerStats: [{ name: "caddy", cpuPercent: "0.40%", memUsage: "32MiB / 8GiB", memPercent: "0.39%", netIo: "12MB / 8MB" }],
         };
+      }
+      if (cmd === "inspect_process") {
+        const prot = args.pid === 412;
+        return {
+          pid: args.pid, ppid: 1, user: prot ? "root" : "ops", state: "S",
+          cpuPercent: prot ? 4.2 : 9.4, memPercent: prot ? 2.1 : 3.1, rssKb: 65536, elapsed: "02:14:00",
+          command: prot ? "dockerd" : "node worker.js",
+          cmdline: prot ? "/usr/bin/dockerd -H fd://" : "node /srv/app/worker.js --port 9000",
+          cgroup: prot ? "/system.slice/docker.service" : "/system.slice/app-worker.service",
+          sockets: prot ? ["tcp LISTEN 0 128 0.0.0.0:7819"] : ["tcp LISTEN 0 128 127.0.0.1:9000"],
+          protected: prot,
+          protectedReason: prot ? "Core system daemon (dockerd) is protected from process signals." : null,
+        };
+      }
+      if (cmd === "signal_process") {
+        if (args.action === "term" || args.action === "kill") {
+          diagProcesses = diagProcesses.filter((p) => p.pid !== args.pid);
+        }
+        return { pid: args.pid, action: args.action, signal: args.action.toUpperCase(), detail: `Sent ${args.action.toUpperCase()} to PID ${args.pid}.` };
+      }
+      if (cmd === "list_containers") return containerList();
+      if (cmd === "inspect_container") {
+        return {
+          id: args.containerId,
+          name: args.containerId === "c1001deadbeef" ? "web-api" : "redis-cache",
+          runtime: args.runtime, image: "ghcr.io/sshbay/web:1.4", state: containerState,
+          restartPolicy: "unless-stopped", createdAt: now,
+          ports: ["127.0.0.1:8080->8080/tcp"], mounts: ["/srv/config -> /etc/app (ro)"], networks: ["prod-net"],
+          env: ["NODE_ENV=production", "API_TOKEN=[REDACTED]"],
+        };
+      }
+      if (cmd === "read_container_logs") {
+        return { containerId: args.containerId, runtime: args.runtime, tail: args.tail || 120, timestamps: Boolean(args.timestamps), observedAt: now, lines: ["2026-11-29T11:00:00Z INFO listening on 127.0.0.1:8080", "2026-11-29T11:01:00Z GET /healthz 200"] };
+      }
+      if (cmd === "container_action") {
+        if (args.action === "stop") containerState = "exited";
+        if (args.action === "start" || args.action === "restart" || args.action === "unpause") containerState = "running";
+        if (args.action === "pause") containerState = "paused";
+        return { containerId: args.containerId, runtime: args.runtime, action: args.action, detail: `Executed ${args.action}` };
+      }
+      if (cmd === "open_container_exec") {
+        return { sessionId: `exec-${args.containerId}`, serverId: args.serverId, displayName: `Primary VPS / ${args.containerId}`, alias: "prod-web-01", account: "ops", endpoint: "203.0.113.10:2222", cols: 110, rows: 32 };
       }
       if (cmd === "list_remote_dir") {
         return {
@@ -698,4 +762,99 @@ test("interactive shell onboarding supports Add Server opt-in checkbox and one-c
   await expect(page.getByText("Interactive shell enabled for Wsl Dev.")).toBeVisible();
   await expect(page.getByRole("button", { name: "Open SSH terminal for Wsl Dev" })).toBeVisible();
   expect(mock.calls.some((c) => c.cmd === "set_access" && c.args?.access?.interactiveShell === true)).toBe(true);
+});
+
+test("contextual help, process manager, Docker/Podman containers, and multi-language i18n work accessibly", async ({ page }) => {
+  const fs = await import("node:fs");
+  const path = await import("node:path");
+  const distDir = path.resolve(fileURLToPath(new URL("../../src/ui/dist", import.meta.url)));
+  const mock = mockState();
+
+  await page.route("http://127.0.0.1:47323/**", async (route) => {
+    const url = new URL(route.request().url());
+    if (url.pathname === "/api/invoke") {
+      const body = route.request().postDataJSON();
+      return route.fulfill({ json: mock.handle(body.cmd, body.args ?? {}) });
+    }
+    const rel = url.pathname === "/" ? "index.html" : url.pathname.slice(1);
+    const file = path.join(distDir, rel);
+    if (!fs.existsSync(file)) return route.fulfill({ status: 404, body: "not found" });
+    const ct = rel.endsWith(".html") ? "text/html" : rel.endsWith(".js") ? "application/javascript" : rel.endsWith(".svg") ? "image/svg+xml" : "text/css";
+    return route.fulfill({ contentType: ct, body: fs.readFileSync(file) });
+  });
+
+  await page.goto(`http://127.0.0.1:47323/#token=${token}`);
+
+  // 1. Help modal via Topbar & inline guide on Network & tunnels
+  await page.getByRole("button", { name: "Help & SSH guides" }).click();
+  const helpDlg = page.getByRole("dialog", { name: "SSHBay Help & Guides" });
+  await expect(helpDlg).toBeVisible();
+  await helpDlg.getByLabel("Filter help topics").fill("SOCKS5");
+  await expect(helpDlg.locator("pre.command-box").getByText(/socks5h:\/\/127\.0\.0\.1:1080/)).toBeVisible();
+  await helpDlg.getByRole("button", { name: "Close" }).last().click();
+  await expect(helpDlg).toBeHidden();
+
+  await page.getByRole("button", { name: "Network & tunnels" }).click();
+  const guideSummary = page.locator("details.help-drawer summary");
+  await guideSummary.click();
+  await expect(page.getByText(/GatewayPorts yes/)).toBeVisible();
+  const axeNet = await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa"]).analyze();
+  expect(axeNet.violations).toEqual([]);
+
+  // 2. Process manager: inspect protected daemon & terminate worker process
+  await page.getByRole("button", { name: "Inspect PID 412 dockerd" }).click();
+  await expect(page.getByText(/Core system daemon \(dockerd\) is protected/)).toBeVisible();
+  await page.getByLabel("Filter processes").fill("worker");
+  await page.getByRole("button", { name: "Inspect PID 2841 node worker.js" }).click();
+  await expect(page.getByText(/127\.0\.0\.1:9000/)).toBeVisible();
+  await page.getByRole("button", { name: "Send SIGTERM" }).click();
+  await expect(page.getByText("Sent TERM to PID 2841.")).toBeVisible();
+
+  // 3. Workloads -> Containers & Stacks (Docker & Podman)
+  await page.getByRole("button", { name: "Workloads", exact: true }).click();
+  await page.getByRole("tab", { name: "Containers & Stacks" }).click();
+  await expect(page.getByText("web-api")).toBeVisible();
+  await expect(page.getByText("redis-cache")).toBeVisible();
+  const axeContainers = await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa"]).analyze();
+  expect(axeContainers.violations).toEqual([]);
+
+  await page.getByRole("button", { name: /^Compose stacks/ }).click();
+  await expect(page.getByText("2/2 running")).toBeVisible();
+  await page.getByRole("button", { name: /^Images/ }).click();
+  await expect(page.getByText("142 MB")).toBeVisible();
+  await page.getByRole("button", { name: /^Volumes/ }).click();
+  await expect(page.getByText("pgdata", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: /^Networks/ }).click();
+  await expect(page.getByText("prod-net")).toBeVisible();
+
+  await page.getByRole("button", { name: /^Containers \d+/ }).click();
+  await page.getByRole("button", { name: "Inspect" }).first().click();
+  await expect(page.getByText(/API_TOKEN=\[REDACTED\]/)).toBeVisible();
+  await page.getByRole("button", { name: "Logs" }).first().click();
+  await expect(page.getByText(/GET \/healthz 200/)).toBeVisible();
+  await page.getByRole("button", { name: "Restart" }).first().click();
+  await expect(page.getByText("Executed restart on container c1001deadbeef.")).toBeVisible();
+  await page.getByRole("button", { name: "Exec shell" }).first().click();
+  await expect(page.getByText("Primary VPS / c1001deadbeef (prod-web-01)")).toBeVisible();
+
+  // 4. Settings -> Multi-language UI (de, ar RTL, custom JSON import, back to en)
+  await page.getByRole("button", { name: "Settings" }).click();
+  const langSelect = page.getByLabel("Interface language");
+  await langSelect.selectOption("de");
+  await expect(page.getByRole("heading", { name: "Einstellungen" })).toBeVisible();
+
+  await langSelect.selectOption("ar");
+  expect(await page.evaluate(() => document.documentElement.getAttribute("dir"))).toBe("rtl");
+
+  await page.locator('input[type="file"]').first().setInputFiles({
+    name: "sv.json",
+    mimeType: "application/json",
+    buffer: Buffer.from(JSON.stringify({ code: "sv", name: "Swedish", nativeName: "Svenska", dir: "ltr", strings: { "nav.settings": "Installningar" } })),
+  });
+  await expect(page.getByRole("button", { name: "Installningar" })).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.getAttribute("dir"))).toBe("ltr");
+
+  await langSelect.selectOption("en");
+  const axeSettings = await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa"]).analyze();
+  expect(axeSettings.violations).toEqual([]);
 });

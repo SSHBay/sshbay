@@ -36,6 +36,10 @@ import type {
   WorkloadItem,
   WorkspaceBackupImportResult,
 } from "./types";
+import type { TerminalSessionInfo } from "./types";
+import * as appOpsExtra from "./app-ops-extra";
+import { createInitialContainerState, type ContainerPanelState } from "./views/containers-panel";
+import { createInitialProcessState, type ProcessPanelState } from "./views/processes-panel";
 import { renderAccessView } from "./views/access-settings";
 import { openEditProfileDialog } from "./views/edit-server-modal";
 import { renderFilesView } from "./views/files";
@@ -83,6 +87,9 @@ export interface RouterContext {
   busy: boolean;
   theme: ThemePref;
   timezone: TimezonePref;
+  locale: string;
+  processState: ProcessPanelState;
+  containerState: ContainerPanelState;
   updateSettings: AppUpdateSettings | null;
   updateResult: AppUpdateCheckResult | null;
   updateChecking: boolean;
@@ -122,10 +129,15 @@ export interface RouterActions {
   cancelPlan: (plan: ChangePlan) => Promise<void>;
   approvePlan: (plan: ChangePlan) => Promise<void>;
   installHelper: (p: ServerProfile) => Promise<void>;
+  attachTerminal: (info: TerminalSessionInfo) => void;
   onServerDeleted: () => void;
 }
 
-export function createInitialContext(theme: ThemePref, timezone: TimezonePref = "local"): RouterContext {
+const toExtraHost = (ctx: RouterContext, act: RouterActions): appOpsExtra.ExtraOpsHost => ({
+  ctx, flash: act.flash, renderBody: act.renderBody, navigate: act.navigate, loadDiagnostics: act.loadDiagnostics, attachTerminal: act.attachTerminal,
+});
+
+export function createInitialContext(theme: ThemePref, timezone: TimezonePref = "local", locale = "en"): RouterContext {
   return {
     view: "fleet", serverId: null, fleet: [], discoveredHosts: [], detail: null, plans: new Map<string, ChangePlan>(),
     helperStatus: null, helperLoading: false, helperBusy: false, helperSelected: [], helperResult: null,
@@ -134,8 +146,9 @@ export function createInitialContext(theme: ThemePref, timezone: TimezonePref = 
     remoteDir: null, remotePreview: null, filesLoading: false, serverTags: {},
     thresholds: { ...DEFAULT_THRESHOLDS }, webAccess: null, retention: null,
     fleetSearch: "", fleetTagFilter: "",
-    workloadsState: { filter: "all", search: "", openIds: new Set<string>(), logsByTarget: {} },
-    updatesState: { group: "security", selected: [] }, busy: false, theme, timezone,
+    workloadsState: { subtab: "all", filter: "all", search: "", openIds: new Set<string>(), logsByTarget: {} },
+    updatesState: { group: "security", selected: [] }, busy: false, theme, timezone, locale,
+    processState: createInitialProcessState(), containerState: createInitialContainerState(),
     updateSettings: null, updateResult: null, updateChecking: false, updateInstalling: false,
     lastBackupImport: null, backupBusy: false, edition: FALLBACK_EDITION_INFO,
     extensions: [], proStatus: null, proWebhooks: [], proLastExport: null,
@@ -147,8 +160,9 @@ export function resetServerContext(ctx: RouterContext, serverId: string): void {
   ctx.detail = null; ctx.helperStatus = null; ctx.helperResult = null; ctx.accessDraft = null;
   ctx.checks = null; ctx.hostDiag = null; ctx.remoteDir = null; ctx.remotePreview = null;
   ctx.metricHistory = null; ctx.metricHistoryLoading = false;
-  ctx.workloadsState = { filter: "all", search: "", openIds: new Set<string>(), logsByTarget: {} };
+  ctx.workloadsState = { subtab: "all", filter: "all", search: "", openIds: new Set<string>(), logsByTarget: {} };
   ctx.updatesState = { group: "security", selected: [] };
+  ctx.processState = createInitialProcessState(); ctx.containerState = createInitialContainerState();
 }
 
 /** Loads rollup history for the chart; failures leave the previous chart in place (the chart is optional). */
@@ -224,7 +238,7 @@ export function renderActiveView(ctx: RouterContext, act: RouterActions): HTMLEl
     const toolsHost: appTools.ToolsHost = { ctx, flash: act.flash, render: act.render, renderBody: act.renderBody, loadFleet: act.loadFleet, loadSettings: act.loadSettings };
     return renderSettingsView(
       ctx.webAccess, ctx.retention, ctx.thresholds, ctx.theme, ctx.edition, ctx.proStatus, ctx.proWebhooks, ctx.proLastExport,
-      { timezone: ctx.timezone, updateSettings: ctx.updateSettings, updateResult: ctx.updateResult, updateChecking: ctx.updateChecking, updateInstalling: ctx.updateInstalling, lastBackupImport: ctx.lastBackupImport, backupBusy: ctx.backupBusy },
+      { timezone: ctx.timezone, locale: ctx.locale, updateSettings: ctx.updateSettings, updateResult: ctx.updateResult, updateChecking: ctx.updateChecking, updateInstalling: ctx.updateInstalling, lastBackupImport: ctx.lastBackupImport, backupBusy: ctx.backupBusy },
       {
         onToggleWebAccess: async (enabled, port) => {
           try {
@@ -249,6 +263,7 @@ export function renderActiveView(ctx: RouterContext, act: RouterActions): HTMLEl
         },
         onThemeChange: (t) => act.setTheme(t),
         onTimezoneChange: (tz) => appTools.setTimezoneOp(toolsHost, tz),
+        onLocaleChange: (loc) => appTools.setLocaleOp(toolsHost, loc), onImportLocale: (txt) => appTools.importCustomLocaleOp(toolsHost, txt),
         onToggleAutoUpdate: (en) => appTools.toggleAutoUpdateOp(toolsHost, en),
         onCheckUpdate: () => appTools.checkUpdateOp(toolsHost),
         onInstallUpdate: () => appTools.installUpdateOp(toolsHost),
@@ -342,12 +357,15 @@ export function renderActiveView(ctx: RouterContext, act: RouterActions): HTMLEl
     });
   }
   if (ctx.view === "workloads") {
+    const eh = toExtraHost(ctx, act);
     return renderWorkloadsView(detail, ctx.workloadsState, {
+      onSubtab: (tab) => { ctx.workloadsState.subtab = tab; if (tab === "containers" && connected && !ctx.containerState.inventory && !ctx.containerState.loading) void appOpsExtra.loadContainersOp(eh, p.id); else act.renderBody(); },
       onFilter: (f) => { ctx.workloadsState.filter = f; },
       onSearch: (s) => { ctx.workloadsState.search = s; },
       onLoadLogs: (item) => { void act.loadLogs(p.id, item); },
       onPreviewRestart: (item) => { void act.previewAction(p, "serviceRestart", [item.id]); },
       onOpenAccess: () => act.navigate("access"),
+      containerState: ctx.containerState, containerCb: appOpsExtra.buildContainerCallbacks(eh, p.id, p.generation),
     });
   }
   if (ctx.view === "updates") {
@@ -365,7 +383,7 @@ export function renderActiveView(ctx: RouterContext, act: RouterActions): HTMLEl
     });
   }
   if (ctx.view === "network") {
-    return renderNetworkView(connected, ctx.hostDiag, ctx.diagLoading, ctx.tunnels.filter((t) => t.serverId === p.id), ctx.tunnelPresets.filter((t) => t.serverId === p.id), {
+    return renderNetworkView(connected, p.access.interactiveShell, ctx.hostDiag, ctx.diagLoading, ctx.tunnels.filter((t) => t.serverId === p.id), ctx.tunnelPresets.filter((t) => t.serverId === p.id), ctx.processState, {
       onRefreshDiag: () => { void act.loadDiagnostics(p.id); },
       onSavePreset: async (lp, rh, rp, label, mode) => {
         const saved = await api.saveTunnelPreset(p.id, lp, rh, rp, label, mode);
@@ -389,7 +407,7 @@ export function renderActiveView(ctx: RouterContext, act: RouterActions): HTMLEl
           await act.loadTunnels();
         } catch (err) { act.flash("err", errMsg(err)); }
       },
-    });
+    }, appOpsExtra.buildProcessCallbacks(toExtraHost(ctx, act), p.id));
   }
   if (ctx.view === "files") {
     return renderFilesView(connected, ctx.remoteDir, ctx.remotePreview, ctx.filesLoading, {

@@ -2,16 +2,19 @@
 
 use crate::backup;
 use crate::commands::make_dispatch;
+use crate::containers;
 use crate::error::{AppError, AppResult};
 use crate::file_transfer;
+use crate::processes;
 use crate::ssh_diagnostics;
 use crate::ssh_discovery::DirectSshConfig;
 use crate::state::AppState;
 use crate::storage_v3;
 use crate::updater;
+use regex::Regex;
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 pub async fn dispatch_tools(state: Arc<AppState>, cmd: &str, args: Value) -> Option<AppResult<Value>> {
     match cmd {
@@ -73,18 +76,41 @@ pub async fn dispatch_tools(state: Arc<AppState>, cmd: &str, args: Value) -> Opt
         }
         "get_ui_prefs" => {
             let db_path = state.data_dir.join("control.sqlite3");
-            Some(storage_v3::get_meta_string(&db_path, "ui_timezone").map(|tz| json!({ "timezone": tz.unwrap_or_else(|| "local".into()) })))
+            let res = (|| {
+                let tz = storage_v3::get_meta_string(&db_path, "ui_timezone")?.unwrap_or_else(|| "local".into());
+                let locale = storage_v3::get_meta_string(&db_path, "ui_locale")?.unwrap_or_else(|| "en".into());
+                Ok(json!({ "timezone": tz, "locale": locale }))
+            })();
+            Some(res)
         }
         "set_ui_prefs" => {
             #[derive(Deserialize)]
             #[serde(rename_all = "camelCase")]
-            struct Input { timezone: String }
+            struct Input {
+                timezone: Option<String>,
+                locale: Option<String>,
+            }
             let input: Input = match parse(args) { Ok(v) => v, Err(e) => return Some(Err(e)) };
-            let clean = if input.timezone == "utc" { "utc" } else if input.timezone == "local" { "local" } else {
-                return Some(Err(AppError::bad_request("invalidTimezone", "Timezone must be local or utc.")));
-            };
             let db_path = state.data_dir.join("control.sqlite3");
-            Some(storage_v3::set_meta_string(&db_path, "ui_timezone", clean).map(|()| json!({ "timezone": clean })))
+            let res = (|| {
+                if let Some(ref tz) = input.timezone {
+                    if tz != "utc" && tz != "local" {
+                        return Err(AppError::bad_request("invalidTimezone", "Timezone must be local or utc."));
+                    }
+                    storage_v3::set_meta_string(&db_path, "ui_timezone", tz)?;
+                }
+                if let Some(ref loc) = input.locale {
+                    let clean = loc.trim();
+                    if !is_valid_locale_tag(clean) {
+                        return Err(AppError::bad_request("invalidLocale", "Invalid BCP-47 locale tag."));
+                    }
+                    storage_v3::set_meta_string(&db_path, "ui_locale", clean)?;
+                }
+                let tz = storage_v3::get_meta_string(&db_path, "ui_timezone")?.unwrap_or_else(|| "local".into());
+                let locale = storage_v3::get_meta_string(&db_path, "ui_locale")?.unwrap_or_else(|| "en".into());
+                Ok(json!({ "timezone": tz, "locale": locale }))
+            })();
+            Some(res)
         }
         "get_update_settings" => {
             let db_path = state.data_dir.join("control.sqlite3");
@@ -100,11 +126,123 @@ pub async fn dispatch_tools(state: Arc<AppState>, cmd: &str, args: Value) -> Opt
         }
         "check_app_update" => Some(updater::check_for_update(&state).await.map(|r| serde_json::to_value(r).unwrap_or(Value::Null))),
         "install_app_update" => Some(updater::install_update(&state).await),
+        "inspect_process" => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct Input { server_id: String, pid: u32 }
+            let input: Input = match parse(args) { Ok(v) => v, Err(e) => return Some(Err(e)) };
+            Some(
+                processes::inspect_process(&state.data_dir, &state.store, &state.observations, &input.server_id, input.pid)
+                    .await
+                    .map(|d| serde_json::to_value(d).unwrap_or(Value::Null)),
+            )
+        }
+        "signal_process" => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct Input { server_id: String, pid: u32, action: String, nice_value: Option<i32> }
+            let input: Input = match parse(args) { Ok(v) => v, Err(e) => return Some(Err(e)) };
+            Some(
+                processes::signal_process(&state.data_dir, &state.store, &state.observations, &input.server_id, input.pid, &input.action, input.nice_value)
+                    .await
+                    .map(|r| serde_json::to_value(r).unwrap_or(Value::Null)),
+            )
+        }
+        "list_containers" => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct Input { server_id: String }
+            let input: Input = match parse(args) { Ok(v) => v, Err(e) => return Some(Err(e)) };
+            Some(
+                containers::list_containers(&state.data_dir, &state.store, &state.observations, &input.server_id)
+                    .await
+                    .map(|r| serde_json::to_value(r).unwrap_or(Value::Null)),
+            )
+        }
+        "inspect_container" => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct Input { server_id: String, runtime: String, container_id: String }
+            let input: Input = match parse(args) { Ok(v) => v, Err(e) => return Some(Err(e)) };
+            Some(
+                containers::inspect_container(&state.data_dir, &state.store, &state.observations, &input.server_id, &input.runtime, &input.container_id)
+                    .await
+                    .map(|r| serde_json::to_value(r).unwrap_or(Value::Null)),
+            )
+        }
+        "read_container_logs" => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct Input {
+                server_id: String,
+                runtime: String,
+                container_id: String,
+                #[serde(default = "default_tail")]
+                tail: u16,
+                #[serde(default)]
+                timestamps: bool,
+            }
+            let input: Input = match parse(args) { Ok(v) => v, Err(e) => return Some(Err(e)) };
+            Some(
+                containers::read_container_logs(&state, &input.server_id, &input.runtime, &input.container_id, input.tail, input.timestamps)
+                    .await
+                    .map(|r| serde_json::to_value(r).unwrap_or(Value::Null)),
+            )
+        }
+        "container_action" => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct Input { server_id: String, runtime: String, container_id: String, action: String }
+            let input: Input = match parse(args) { Ok(v) => v, Err(e) => return Some(Err(e)) };
+            Some(
+                containers::run_container_action(&state.data_dir, &state.store, &state.observations, &input.server_id, &input.runtime, &input.container_id, &input.action)
+                    .await,
+            )
+        }
+        "open_container_exec" => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct Input {
+                server_id: String,
+                generation: i64,
+                runtime: String,
+                container_id: String,
+                cols: Option<u16>,
+                rows: Option<u16>,
+            }
+            let input: Input = match parse(args) { Ok(v) => v, Err(e) => return Some(Err(e)) };
+            let res = async {
+                let remote_cmd = containers::build_exec_remote_cmd(&input.runtime, &input.container_id)?;
+                let suffix = format!("exec:{}", input.container_id.trim());
+                let info = state
+                    .terminals
+                    .open_with_command(
+                        &input.server_id,
+                        input.generation,
+                        input.cols.unwrap_or(110),
+                        input.rows.unwrap_or(32),
+                        Some(&remote_cmd),
+                        Some(&suffix),
+                    )
+                    .await?;
+                Ok(serde_json::to_value(info).unwrap_or(Value::Null))
+            }
+            .await;
+            Some(res)
+        }
         _ => {
             let _ = make_dispatch;
             None
         }
     }
+}
+
+fn default_tail() -> u16 { 120 }
+
+fn is_valid_locale_tag(tag: &str) -> bool {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    let re = RE.get_or_init(|| Regex::new(r"^[a-zA-Z]{2,3}(?:-[a-zA-Z0-9]{2,8}){0,3}$").unwrap());
+    tag.len() <= 24 && re.is_match(tag)
 }
 
 fn parse<T: serde::de::DeserializeOwned>(args: Value) -> AppResult<T> {

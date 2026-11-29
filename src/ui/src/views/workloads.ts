@@ -1,8 +1,12 @@
 import { copyTextSafe } from "../app-actions";
 import { el, formatAge, icon, statusPill } from "../dom";
+import { t } from "../i18n";
 import type { ServerDetailPayload, WorkloadItem, WorkloadLogs } from "../types";
+import { renderContainersPanel, type ContainerPanelCallbacks, type ContainerPanelState } from "./containers-panel";
+import { renderInlineHelp } from "./help-panel";
 
 export interface WorkloadsState {
+  subtab?: "all" | "containers";
   filter: string;
   search: string;
   openIds: Set<string>;
@@ -10,11 +14,14 @@ export interface WorkloadsState {
 }
 
 export interface WorkloadsCallbacks {
+  onSubtab?: (tab: "all" | "containers") => void;
   onFilter: (filter: string) => void;
   onSearch: (search: string) => void;
   onLoadLogs: (item: WorkloadItem) => void;
   onPreviewRestart: (item: WorkloadItem) => void;
   onOpenAccess?: () => void;
+  containerState?: ContainerPanelState;
+  containerCb?: ContainerPanelCallbacks;
 }
 
 export function renderWorkloadsView(
@@ -23,12 +30,64 @@ export function renderWorkloadsView(
   cb: WorkloadsCallbacks,
 ): HTMLElement {
   const { snapshot } = detail;
+  const subtab = state.subtab ?? "all";
+  const switcher = cb.onSubtab
+    ? el(
+        "div",
+        { className: "seg", role: "tablist", "aria-label": "Workload views" },
+        el(
+          "button",
+          {
+            type: "button",
+            role: "tab",
+            "aria-selected": String(subtab === "all"),
+            className: subtab === "all" ? "active" : "",
+            onClick: () => cb.onSubtab?.("all"),
+          },
+          t("workloads.tabAll"),
+        ),
+        el(
+          "button",
+          {
+            type: "button",
+            role: "tab",
+            "aria-selected": String(subtab === "containers"),
+            className: subtab === "containers" ? "active" : "",
+            onClick: () => cb.onSubtab?.("containers"),
+          },
+          t("workloads.tabContainers"),
+        ),
+      )
+    : null;
+  const helpBox = renderInlineHelp("workloads");
+
+  if (subtab === "containers" && cb.containerState && cb.containerCb) {
+    return el(
+      "div",
+      { className: "main-inner" },
+      switcher,
+      helpBox,
+      renderContainersPanel(
+        snapshot.connection.state === "connected",
+        snapshot.profile.access.interactiveShell,
+        cb.containerState,
+        cb.containerCb,
+      ),
+    );
+  }
+
   const w = snapshot.workloads;
   if (!w) {
     return el(
       "div",
-      { className: "card" },
-      el("div", { className: "empty-state" }, el("strong", null, "No workload inventory yet"), el("p", null, "Connect this server to inspect systemd services and Docker containers.")),
+      { className: "main-inner" },
+      switcher,
+      helpBox,
+      el(
+        "div",
+        { className: "card" },
+        el("div", { className: "empty-state" }, el("strong", null, "No workload inventory yet"), el("p", null, "Connect this server to inspect systemd services and Docker containers.")),
+      ),
     );
   }
 
@@ -167,7 +226,7 @@ export function renderWorkloadsView(
       )
     : null;
 
-  return el("div", { className: "main-inner" }, helperHint, el("section", { className: "card" }, toolbar, listHost));
+  return el("div", { className: "main-inner" }, switcher, helperHint, el("section", { className: "card" }, toolbar, listHost), helpBox);
 }
 
 function renderLogSection(

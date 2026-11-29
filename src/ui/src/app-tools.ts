@@ -1,5 +1,6 @@
 import { api, errMsg } from "./app-actions";
 import { setTimezonePref } from "./dom";
+import { importCustomLocaleJson, setLocale } from "./i18n";
 import type { RouterContext } from "./view-router";
 import type { TimezonePref } from "./types";
 
@@ -30,10 +31,35 @@ export async function setTimezoneOp(host: ToolsHost, next: TimezonePref): Promis
   host.ctx.timezone = next;
   host.render();
   try {
-    const res = await api.setUiPrefs(next);
+    const res = await api.setUiPrefs({ timezone: next });
     host.ctx.timezone = res.timezone;
     setTimezonePref(res.timezone);
   } catch { /* fallback persists in localStorage */ }
+}
+
+export async function setLocaleOp(host: ToolsHost, code: string): Promise<void> {
+  const active = setLocale(code);
+  host.ctx.locale = active;
+  host.render();
+  try {
+    const res = await api.setUiPrefs({ locale: active });
+    if (res.locale) {
+      host.ctx.locale = setLocale(res.locale);
+      host.render();
+    }
+  } catch { /* persists in localStorage */ }
+}
+
+export async function importCustomLocaleOp(host: ToolsHost, jsonText: string): Promise<void> {
+  try {
+    const pack = importCustomLocaleJson(jsonText);
+    host.ctx.locale = pack.code;
+    host.flash("ok", `Loaded language "${pack.nativeName}" (${pack.code}).`);
+    host.render();
+    await api.setUiPrefs({ locale: pack.code }).catch(() => {});
+  } catch (err) {
+    host.flash("err", errMsg(err));
+  }
 }
 
 export async function exportWorkspaceBackupOp(host: ToolsHost): Promise<void> {

@@ -1,4 +1,6 @@
+import { triggerTextDownload } from "../app-tools";
 import { el, formatTimestamp, icon, statusPill } from "../dom";
+import { exportEnglishTemplateJson, listLocales, t } from "../i18n";
 import type {
   AppUpdateCheckResult,
   AppUpdateSettings,
@@ -17,6 +19,61 @@ export interface BackupCallbacks {
   onImportBackup: (jsonText: string) => Promise<void>;
 }
 
+export function renderLanguageRow(
+  locale: string,
+  onLocaleChange: (next: string) => Promise<void>,
+  onImportLocale: (jsonText: string) => Promise<void>,
+): HTMLElement {
+  const locales = listLocales();
+  const sel = el(
+    "select",
+    {
+      className: "select",
+      "aria-label": "Interface language",
+      onChange: (ev: Event) => {
+        const next = (ev.currentTarget as HTMLSelectElement).value;
+        void onLocaleChange(next);
+      },
+    },
+    ...locales.map((p) =>
+      el(
+        "option",
+        { value: p.code, selected: p.code.toLowerCase() === locale.toLowerCase() },
+        `${p.nativeName} (${p.name} - ${p.code})`,
+      ),
+    ),
+  );
+  const langFileIn = el("input", {
+    type: "file",
+    accept: "application/json,.json",
+    hidden: true,
+    onChange: () => {
+      const f = langFileIn.files?.[0];
+      langFileIn.value = "";
+      if (!f) return;
+      void f.text().then((txt) => onImportLocale(txt));
+    },
+  });
+  return el(
+    "div",
+    { className: "settings-row" },
+    langFileIn,
+    el(
+      "div",
+      { className: "settings-meta" },
+      el("strong", null, t("settings.language")),
+      el("small", null, t("settings.languageDesc")),
+    ),
+    el(
+      "div",
+      { className: "settings-ctrl" },
+      sel,
+      el("button", { type: "button", className: "btn sm", onClick: () => triggerTextDownload("sshbay-lang-template.json", exportEnglishTemplateJson(), "application/json") }, t("settings.exportLang")),
+      el("button", { type: "button", className: "btn sm", onClick: () => langFileIn.click() }, t("settings.importLang")),
+    ),
+  );
+}
+
 export function renderTimezoneRow(
   tz: TimezonePref,
   onChange: (next: TimezonePref) => Promise<void>,
@@ -27,7 +84,7 @@ export function renderTimezoneRow(
     el(
       "div",
       { className: "settings-meta" },
-      el("strong", null, "Timestamp display"),
+      el("strong", null, t("settings.timezone")),
       el("small", null, "Choose local workstation time or explicit UTC across charts, logs, and activity."),
     ),
     el(

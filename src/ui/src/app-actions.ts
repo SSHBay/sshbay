@@ -9,6 +9,9 @@ import type {
   ChangeOperation,
   ChangePlan,
   CommandSnippet,
+  ContainerInspect,
+  ContainerInventory,
+  ContainerLogs,
   DirectSshConfig,
   DiscoveredSshHost,
   EditionInfo,
@@ -18,6 +21,8 @@ import type {
   LiveServerSnapshot,
   MetricHistoryResponse,
   MetricRange,
+  ProcessDetail,
+  ProcessSignalResult,
   ProductionHelperInstallResult,
   ProductionHelperStatus,
   ProStatus,
@@ -133,8 +138,22 @@ export const api = {
   setServerNotes: (serverId: string, notes: string) => call<ServerProfile>("set_server_notes", { serverId, notes }),
   exportWorkspaceBackup: () => call<Record<string, unknown>>("export_workspace_backup"),
   importWorkspaceBackup: (payload: unknown) => call<WorkspaceBackupImportResult>("import_workspace_backup", payload as Record<string, unknown>),
-  getUiPrefs: () => call<{ timezone: TimezonePref }>("get_ui_prefs"),
-  setUiPrefs: (timezone: TimezonePref) => call<{ timezone: TimezonePref }>("set_ui_prefs", { timezone }),
+  getUiPrefs: () => call<{ timezone: TimezonePref; locale?: string }>("get_ui_prefs"),
+  setUiPrefs: (patch: { timezone?: TimezonePref; locale?: string }) =>
+    call<{ timezone: TimezonePref; locale: string }>("set_ui_prefs", patch),
+  inspectProcess: (serverId: string, pid: number) =>
+    call<ProcessDetail>("inspect_process", { serverId, pid }),
+  signalProcess: (serverId: string, pid: number, action: "term" | "hup" | "kill" | "renice", niceValue?: number) =>
+    call<ProcessSignalResult>("signal_process", { serverId, pid, action, ...(niceValue !== undefined ? { niceValue } : {}) }),
+  listContainers: (serverId: string) => call<ContainerInventory>("list_containers", { serverId }),
+  inspectContainer: (serverId: string, runtime: string, containerId: string) =>
+    call<ContainerInspect>("inspect_container", { serverId, runtime, containerId }),
+  readContainerLogs: (serverId: string, runtime: string, containerId: string, tail: number, timestamps: boolean) =>
+    call<ContainerLogs>("read_container_logs", { serverId, runtime, containerId, tail, timestamps }),
+  containerAction: (serverId: string, runtime: string, containerId: string, action: string) =>
+    call("container_action", { serverId, runtime, containerId, action }),
+  openContainerExec: (serverId: string, generation: number, runtime: string, containerId: string) =>
+    call<TerminalSessionInfo>("open_container_exec", { serverId, generation, runtime, containerId, cols: 110, rows: 32 }),
   getUpdateSettings: () => call<AppUpdateSettings>("get_update_settings"),
   setUpdateSettings: (autoCheckUpdates: boolean) => call<AppUpdateSettings>("set_update_settings", { autoCheckUpdates }),
   checkAppUpdate: () => call<AppUpdateCheckResult>("check_app_update"),

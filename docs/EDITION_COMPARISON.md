@@ -45,8 +45,8 @@ Status values: `Implemented (OS)`, `Planned (OS)`, `Planned (Pro)`.
 | Capability | Open Source (Apache-2.0) | SSHBay Pro | Status |
 | --- | --- | --- | --- |
 | Systemd and Docker workload inventory, bounded 60-line logs | Yes | Same | Implemented (OS) |
-| Interactive process management (inspect sockets/FDs/cmdline, allowlisted signals via helper guard) | Yes | Same (plus fleet bulk signals) | Planned (OS-06) |
-| Single-host Docker & Podman management (lifecycle, streaming logs, exec shell, inspect, images, volumes, networks, Compose) | Yes | Same (plus multi-host Compose/GitOps rollouts & drift) | Planned (OS-07 / PRO-10) |
+| Interactive process management (inspect sockets/cmdline/cgroup, guarded signals protecting system daemons) | Yes | Same (plus fleet bulk signals) | Implemented (OS) |
+| Single-host Docker & Podman management (lifecycle, tail logs, exec shell, inspect, images, volumes, networks, Compose) | Yes | Same (plus multi-host Compose/GitOps rollouts & drift) | Implemented (OS) / Planned (PRO-10) |
 | APT update view (security / Ubuntu / third-party / held) | Yes | Same | Implemented (OS) |
 | Guided allowlisted restarts and version-pinned package updates (up to 20 packages) with dry-run, SHA-256 manifest, approval and verification via the root-owned helper | Yes | Same | Implemented (OS) |
 | Scheduled maintenance windows and unattended allowlisted automation | No | Yes | Planned (Pro) |
@@ -81,7 +81,7 @@ Status values: `Implemented (OS)`, `Planned (OS)`, `Planned (Pro)`.
 | Capability | Open Source (Apache-2.0) | SSHBay Pro | Status |
 | --- | --- | --- | --- |
 | Command palette (`Ctrl+K`), dark / light / system themes | Yes | Same | Implemented (OS) |
-| Multi-language Settings selector (extensible i18n catalogs across all languages) & built-in contextual help (`?` tunnel/workflow guides) | Yes | Same | Planned (UX-05 / UX-06) |
+| Multi-language Settings selector (extensible i18n catalogs across all languages) & built-in contextual help (`?` tunnel/workflow guides) | Yes | Same | Implemented (OS) |
 | Loopback-only "Serve in browser" with a 256-bit ephemeral token | Yes | Same | Implemented (OS) |
 | Encrypted multi-device settings sync (E2EE), shared zero-secret baseline/policy packs | No | Yes | Planned (Pro) |
 | Self-hosted 24/7 headless monitor & team RBAC server + external HTTPS probes | No | Yes | Planned (Pro) |

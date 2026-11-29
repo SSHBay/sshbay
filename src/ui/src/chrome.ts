@@ -1,4 +1,5 @@
 import { brandMark, el, icon, statusPill } from "./dom";
+import { t } from "./i18n";
 import type { LiveServerSnapshot, ServerProfile, WebAccessStatus } from "./types";
 
 export type ViewId =
@@ -19,18 +20,19 @@ export type ThemePref = "dark" | "light" | "system";
 
 export const SERVER_NAV: {
   id: ViewId;
+  key: string;
   label: string;
   icon: "overview" | "workloads" | "updates" | "network" | "folder" | "review" | "activity" | "terminal" | "access";
 }[] = [
-  { id: "overview", label: "Overview", icon: "overview" },
-  { id: "workloads", label: "Workloads", icon: "workloads" },
-  { id: "updates", label: "Updates", icon: "updates" },
-  { id: "network", label: "Network & tunnels", icon: "network" },
-  { id: "files", label: "Files", icon: "folder" },
-  { id: "review", label: "Change review", icon: "review" },
-  { id: "activity", label: "Activity", icon: "activity" },
-  { id: "terminal", label: "Terminal", icon: "terminal" },
-  { id: "access", label: "Access & checks", icon: "access" },
+  { id: "overview", key: "nav.overview", label: "Overview", icon: "overview" },
+  { id: "workloads", key: "nav.workloads", label: "Workloads", icon: "workloads" },
+  { id: "updates", key: "nav.updates", label: "Updates", icon: "updates" },
+  { id: "network", key: "nav.network", label: "Network & tunnels", icon: "network" },
+  { id: "files", key: "nav.files", label: "Files", icon: "folder" },
+  { id: "review", key: "nav.review", label: "Change review", icon: "review" },
+  { id: "activity", key: "nav.activity", label: "Activity", icon: "activity" },
+  { id: "terminal", key: "nav.terminal", label: "Terminal", icon: "terminal" },
+  { id: "access", key: "nav.access", label: "Access & checks", icon: "access" },
 ];
 
 export interface ChromeState {
@@ -56,6 +58,7 @@ export interface ChromeCallbacks {
   onToggleServerNav: () => void;
   onAddServer: () => void;
   onOpenPalette: () => void;
+  onOpenHelp: () => void;
   onToggleTheme: () => void;
   onTogglePause: () => void;
   onRefresh: (serverId: string) => void;
@@ -106,14 +109,14 @@ export function renderSidebar(target: HTMLElement, s: ChromeState, cb: ChromeCal
       el(
         "div",
         { className: "nav-heading" },
-        "Servers",
+        t("nav.servers"),
         el("button", { type: "button", className: "icon-btn", title: "Add server", "aria-label": "Add server", onClick: cb.onAddServer }, icon("plus", 14)),
       ),
       el(
         "button",
         { type: "button", className: "nav-btn", "aria-current": s.view === "fleet" ? "page" : undefined, onClick: () => cb.onNavigate("fleet") },
         icon("server", 15),
-        "All servers",
+        t("nav.allServers"),
         el("span", { className: "spacer" }),
         el("span", { className: "nav-badge" }, String(s.fleet.length)),
       ),
@@ -141,7 +144,7 @@ export function renderSidebar(target: HTMLElement, s: ChromeState, cb: ChromeCal
               onClick: () => cb.onNavigate(item.id),
             },
             icon(item.icon, 15),
-            item.label,
+            t(item.key),
             el("span", { className: "spacer" }),
             item.id === "updates" && eligibleUpdates > 0 ? el("span", { className: "nav-badge" }, String(eligibleUpdates)) : null,
             item.id === "network" && s.activeTunnelCount > 0 ? el("span", { className: "nav-badge" }, String(s.activeTunnelCount)) : null,
@@ -177,7 +180,7 @@ export function renderSidebar(target: HTMLElement, s: ChromeState, cb: ChromeCal
         "button",
         { type: "button", className: "nav-btn", "aria-current": s.view === "pro" ? "page" : undefined, onClick: () => cb.onNavigate("pro") },
         icon("pro", 15),
-        "SSHBay Pro",
+        t("nav.pro"),
         el("span", { className: "spacer" }),
         el("span", { className: "nav-badge" }, "Pro"),
       ),
@@ -185,7 +188,7 @@ export function renderSidebar(target: HTMLElement, s: ChromeState, cb: ChromeCal
         "button",
         { type: "button", className: "nav-btn", "aria-current": s.view === "settings" ? "page" : undefined, onClick: () => cb.onNavigate("settings") },
         icon("settings", 15),
-        "Settings",
+        t("nav.settings"),
         el("span", { className: "spacer" }),
         s.webAccess?.running ? statusPill("ok", "Web") : null,
       ),
@@ -207,14 +210,15 @@ export function renderSidebar(target: HTMLElement, s: ChromeState, cb: ChromeCal
 
 export function renderTopbar(target: HTMLElement, s: ChromeState, cb: ChromeCallbacks): void {
   const isGlobalView = s.view === "fleet" || s.view === "settings" || s.view === "pro";
+  const navEntry = SERVER_NAV.find((n) => n.id === s.view);
   const pageTitle =
     s.view === "fleet"
-      ? "Server overview"
+      ? t("topbar.overview")
       : s.view === "pro"
-        ? "SSHBay Pro"
+        ? t("nav.pro")
         : s.view === "settings"
-          ? "Settings"
-          : `${s.snap?.profile.displayName ?? "Server"} · ${SERVER_NAV.find((n) => n.id === s.view)?.label ?? ""}`;
+          ? t("nav.settings")
+          : `${s.snap?.profile.displayName ?? "Server"} · ${navEntry ? t(navEntry.key) : ""}`;
 
   const connActions: HTMLElement[] = [];
   if (s.snap && !isGlobalView) {
@@ -223,7 +227,7 @@ export function renderTopbar(target: HTMLElement, s: ChromeState, cb: ChromeCall
     const isConnecting = snap.connection.state === "connecting";
     if (isConn) {
       connActions.push(
-        el("button", { type: "button", className: "btn sm", onClick: () => cb.onRefresh(snap.profile.id) }, icon("refresh", 14), "Refresh"),
+        el("button", { type: "button", className: "btn sm", onClick: () => cb.onRefresh(snap.profile.id) }, icon("refresh", 14), t("topbar.refresh")),
       );
     }
     connActions.push(
@@ -235,7 +239,7 @@ export function renderTopbar(target: HTMLElement, s: ChromeState, cb: ChromeCall
           disabled: isConnecting || s.busy,
           onClick: () => (isConn ? cb.onDisconnect(snap.profile) : cb.onConnect(snap.profile)),
         },
-        isConn ? "Disconnect" : isConnecting ? "Connecting..." : "Connect",
+        isConn ? t("topbar.disconnect") : isConnecting ? t("topbar.connecting") : t("topbar.connect"),
       ),
     );
   }
@@ -254,6 +258,12 @@ export function renderTopbar(target: HTMLElement, s: ChromeState, cb: ChromeCall
       { className: "topbar-actions" },
       el(
         "button",
+        { type: "button", className: "btn ghost sm", title: t("help.title"), "aria-label": "Help & SSH guides", onClick: cb.onOpenHelp },
+        icon("help", 14),
+        t("topbar.help"),
+      ),
+      el(
+        "button",
         { type: "button", className: "btn ghost sm", title: "Command palette (Ctrl+K)", onClick: cb.onOpenPalette },
         icon("search", 13),
         "Ctrl+K",
@@ -261,7 +271,7 @@ export function renderTopbar(target: HTMLElement, s: ChromeState, cb: ChromeCall
       el(
         "button",
         { type: "button", className: "btn ghost sm", "aria-pressed": s.paused ? "true" : "false", onClick: cb.onTogglePause },
-        s.paused ? "Resume updates" : "Pause",
+        s.paused ? t("topbar.resume") : t("topbar.pause"),
       ),
       ...connActions,
     ),

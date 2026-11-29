@@ -1,5 +1,8 @@
 import { el, formatAge, icon, statusPill } from "../dom";
+import { t } from "../i18n";
 import type { HostDiagnostics, TunnelInfo, TunnelMode, TunnelPreset } from "../types";
+import { renderInlineHelp } from "./help-panel";
+import { renderProcessesPanel, type ProcessPanelCallbacks, type ProcessPanelState } from "./processes-panel";
 
 export interface NetworkCallbacks {
   onRefreshDiag: () => void;
@@ -107,16 +110,21 @@ function renderPresetsCard(connected: boolean, tunnels: TunnelInfo[], presets: T
 
 export function renderNetworkView(
   connected: boolean,
+  interactiveShell: boolean,
   diag: HostDiagnostics | null,
   diagLoading: boolean,
   tunnels: TunnelInfo[],
   presets: TunnelPreset[],
+  procState: ProcessPanelState,
   cb: NetworkCallbacks,
+  procCb: ProcessPanelCallbacks,
 ): HTMLElement {
+  const helpBox = renderInlineHelp("network");
   if (!connected) {
     return el(
       "div",
       { className: "main-inner" },
+      helpBox,
       el("section", { className: "card" }, el("div", { className: "empty-state" }, el("strong", null, "Server disconnected"), el("p", null, "Connect this server to inspect listening ports, live processes, Docker stats, and manage SSH tunnels."))),
       presets.length > 0 ? renderPresetsCard(false, tunnels, presets, cb) : null,
     );
@@ -163,7 +171,7 @@ export function renderNetworkView(
     el(
       "div",
       { className: "card-head" },
-      el("div", null, el("h2", null, `SSH tunnels (${tunnels.length})`), el("div", { className: "muted" }, "Loopback-only (-L, -R, or SOCKS5 -D) over pinned OpenSSH with local port-conflict preflight.")),
+      el("div", null, el("h2", null, `${t("network.tunnels")} (${tunnels.length})`), el("div", { className: "muted" }, "Loopback-only (-L, -R, or SOCKS5 -D) over pinned OpenSSH with local port-conflict preflight.")),
       statusPill("ok", "Loopback only"),
     ),
     tunnels.length > 0
@@ -240,42 +248,22 @@ export function renderNetworkView(
           : null,
         el(
           "div",
-          { className: "two-col" },
-          el(
-            "div",
-            { className: "card", style: "background:var(--surface-subtle);padding:12px 14px;" },
-            el("h3", null, `Listening sockets (${diag.ports.length})`),
-            diag.ports.length > 0
-              ? el(
-                  "div",
-                  { className: "table-wrap" },
-                  el(
-                    "table",
-                    { className: "data-table" },
-                    el("thead", null, el("tr", null, el("th", null, "Proto"), el("th", null, "Bind"), el("th", null, "Port"))),
-                    el("tbody", null, ...diag.ports.slice(0, 30).map((p) => el("tr", null, el("td", null, el("code", null, p.proto)), el("td", null, el("code", null, p.address)), el("td", null, el("strong", null, el("code", null, p.port)))))),
-                  ),
-                )
-              : el("p", { className: "muted" }, "No listening sockets returned."),
-          ),
-          el(
-            "div",
-            { className: "card", style: "background:var(--surface-subtle);padding:12px 14px;" },
-            el("h3", null, "Top CPU processes"),
-            diag.topProcesses.length > 0
-              ? el(
-                  "div",
-                  { className: "table-wrap" },
-                  el(
-                    "table",
-                    { className: "data-table" },
-                    el("thead", null, el("tr", null, el("th", null, "Command"), el("th", null, "User"), el("th", null, "CPU"), el("th", null, "Mem"))),
-                    el("tbody", null, ...diag.topProcesses.map((p) => el("tr", null, el("td", null, el("code", null, p.command)), el("td", { className: "muted" }, p.user), el("td", null, `${p.cpuPercent.toFixed(1)}%`), el("td", null, `${p.memPercent.toFixed(1)}%`)))),
-                  ),
-                )
-              : el("p", { className: "muted" }, "No process data returned."),
-          ),
+          { className: "card", style: "background:var(--surface-subtle);padding:12px 14px;" },
+          el("h3", null, `Listening sockets (${diag.ports.length})`),
+          diag.ports.length > 0
+            ? el(
+                "div",
+                { className: "table-wrap" },
+                el(
+                  "table",
+                  { className: "data-table" },
+                  el("thead", null, el("tr", null, el("th", null, "Proto"), el("th", null, "Bind"), el("th", null, "Port"))),
+                  el("tbody", null, ...diag.ports.slice(0, 30).map((p) => el("tr", null, el("td", null, el("code", null, p.proto)), el("td", null, el("code", null, p.address)), el("td", null, el("strong", null, el("code", null, p.port)))))),
+                ),
+              )
+            : el("p", { className: "muted" }, "No listening sockets returned."),
         ),
+        renderProcessesPanel(diag.topProcesses, interactiveShell, procState, procCb),
         diag.containerStats.length > 0
           ? el(
               "div",
@@ -295,5 +283,5 @@ export function renderNetworkView(
           : null,
       );
 
-  return el("div", { className: "main-inner" }, tunnelsCard, renderPresetsCard(true, tunnels, presets, cb), el("section", { className: "card" }, diagHeader, diagBody));
+  return el("div", { className: "main-inner" }, helpBox, tunnelsCard, renderPresetsCard(true, tunnels, presets, cb), el("section", { className: "card" }, diagHeader, diagBody));
 }

@@ -77,6 +77,19 @@ impl TerminalManager {
         cols: u16,
         rows: u16,
     ) -> AppResult<TerminalSessionInfo> {
+        self.open_with_command(server_id, generation, cols, rows, None, None)
+            .await
+    }
+
+    pub async fn open_with_command(
+        &self,
+        server_id: &str,
+        generation: i64,
+        cols: u16,
+        rows: u16,
+        remote_cmd: Option<&str>,
+        label_suffix: Option<&str>,
+    ) -> AppResult<TerminalSessionInfo> {
         let profile = self.store.get_server(server_id)?;
         if profile.generation != generation {
             return Err(AppError::conflict("staleGeneration", "The server profile has changed."));
@@ -130,6 +143,9 @@ impl TerminalManager {
         for arg in target_args {
             cmd.arg(arg);
         }
+        if let Some(rc) = remote_cmd {
+            cmd.arg(rc);
+        }
         cmd.env_remove("SSH_ASKPASS");
         cmd.env_remove("SSH_SK_PROVIDER");
         cmd.env("SSH_ASKPASS_REQUIRE", "never");
@@ -151,10 +167,14 @@ impl TerminalManager {
             .map_err(|e| AppError::unavailable("terminalUnavailable", format!("Could not attach PTY writer: {e}")))?;
 
         let session_id = Uuid::new_v4().to_string();
+        let label = match label_suffix.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(sfx) => format!("{} · {sfx}", profile.display_name),
+            None => profile.display_name,
+        };
         let info = TerminalSessionInfo {
             session_id: session_id.clone(),
             server_id: profile.id,
-            display_name: profile.display_name,
+            display_name: label,
             alias: profile.alias,
             account: target.account,
             endpoint: target.endpoint,
