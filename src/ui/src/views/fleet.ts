@@ -1,4 +1,5 @@
 import { el, formatAge, icon, statusPill } from "../dom";
+import { t } from "../i18n";
 import { discoveredSubtitle, humanizeAlias, type AddServerTab } from "../server-import";
 import type {
   AlertThresholds,
@@ -124,7 +125,7 @@ export function renderFleetView(
           el("td", null, metricCell(metrics?.cpuPercent, thresholds.cpuPercent)),
           el("td", null, metricCell(metrics?.memoryPercent, thresholds.memoryPercent)),
           el("td", null, metricCell(metrics?.diskPercent, thresholds.diskPercent)),
-          el("td", { className: "muted" }, metrics ? formatAge(metrics.identity.observedAt) : "—"),
+          el("td", { className: "muted" }, metrics ? formatAge(metrics.identity.observedAt) : "-"),
           el(
             "td",
             null,
@@ -186,8 +187,9 @@ export function renderFleetView(
 
   const searchInput = el("input", {
     type: "search",
-    className: "input",
-    placeholder: "Filter by name, alias, or tag...",
+    className: "input input-search",
+    placeholder: t("fleet.searchPlaceholder"),
+    title: t("fleet.searchPlaceholder"),
     "aria-label": "Filter servers",
     value: search,
     onInput: (ev: Event) => {
@@ -337,7 +339,7 @@ function renderEmptyOnboarding(discovered: DiscoveredSshHost[], cb: FleetCallbac
 }
 
 function metricCell(value: number | null | undefined, threshold: number): HTMLElement | string {
-  if (value == null) return "—";
+  if (value == null) return "-";
   const rounded = Math.round(value);
   return rounded >= threshold ? statusPill("warn", `${rounded} %`) : `${rounded} %`;
 }

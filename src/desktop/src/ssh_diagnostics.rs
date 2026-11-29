@@ -3,12 +3,10 @@
 use crate::error::{AppError, AppResult};
 use crate::ssh::{acquire_pinned_known_hosts, is_valid_host, resolve_alias, resolve_binding, run_ssh, ssh_executable, SshAliasBinding};
 use crate::ssh_discovery::{discover_ssh_config_hosts, validate_direct_config, DirectSshConfig};
-use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::path::Path;
 use std::process::Stdio;
-use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 use tokio::process::Command;
 
@@ -31,22 +29,52 @@ pub struct SshConnectionDiagnostic {
 
 pub fn validate_proxy_jump(raw: &str) -> AppResult<String> {
     let trimmed = raw.trim();
-    if trimmed.is_empty() || trimmed.len() > 253 || trimmed.starts_with('-') {
+    if trimmed.is_empty() || trimmed.len() > 253 {
         return Err(AppError::bad_request(
             "invalidProxyJump",
             "Enter valid ProxyJump hops (e.g. bastion or ops@198.51.100.2:2222).",
         ));
     }
-    static HOP_RE: OnceLock<Regex> = OnceLock::new();
-    let re = HOP_RE.get_or_init(|| {
-        Regex::new(r"^([A-Za-z0-9._-]{1,64}@)?[A-Za-z0-9._:\-\[\]]{1,253}(:[0-9]{1,5})?$").unwrap()
-    });
     let hops: Vec<&str> = trimmed.split(',').map(str::trim).collect();
-    if hops.is_empty() || hops.len() > 4 || hops.iter().any(|h| h.is_empty() || !re.is_match(h)) {
+    if hops.is_empty() || hops.len() > 4 {
         return Err(AppError::bad_request(
             "invalidProxyJump",
-            "ProxyJump must list 1 to 4 valid OpenSSH hops separated by commas (no whitespace).",
+            "ProxyJump must list 1 to 4 valid OpenSSH hops separated by commas.",
         ));
+    }
+    for hop in &hops {
+        if hop.is_empty() || hop.starts_with('-') || hop.chars().any(char::is_whitespace) {
+            return Err(AppError::bad_request("invalidProxyJump", "Invalid ProxyJump hop syntax."));
+        }
+        let host_port = match hop.split_once('@') {
+            Some((u, rest)) => {
+                if !crate::ssh::is_valid_account(u) {
+                    return Err(AppError::bad_request("invalidProxyJump", "Invalid user in ProxyJump hop."));
+                }
+                rest
+            }
+            None => *hop,
+        };
+        let (host_part, port_part) = if host_port.starts_with('[') {
+            match host_port.rsplit_once("]:") {
+                Some((h, p)) => (format!("{h}]"), Some(p)),
+                None if host_port.ends_with(']') => (host_port.to_string(), None),
+                None => return Err(AppError::bad_request("invalidProxyJump", "Invalid bracketed IPv6 host in ProxyJump.")),
+            }
+        } else {
+            match host_port.split_once(':') {
+                Some((h, p)) => (h.to_string(), Some(p)),
+                None => (host_port.to_string(), None),
+            }
+        };
+        if !is_valid_host(&host_part) {
+            return Err(AppError::bad_request("invalidProxyJump", "Invalid hostname in ProxyJump hop."));
+        }
+        if let Some(p) = port_part {
+            if !p.parse::<u16>().is_ok_and(|n| n >= 1) {
+                return Err(AppError::bad_request("invalidProxyJump", "ProxyJump port must be between 1 and 65535."));
+            }
+        }
     }
     Ok(hops.join(","))
 }
@@ -81,7 +109,7 @@ pub async fn test_connection_spec(
         None => None,
     };
 
-    if lease.is_none() {
+    if lease.is_none() && known_status != "hashed" {
         let endpoint = binding.endpoint();
         return Ok(SshConnectionDiagnostic {
             reachable: false,
@@ -103,7 +131,7 @@ pub async fn test_connection_spec(
     }
 
     let started = Instant::now();
-    let probe_cmd = "printf 'ID='; grep '^ID=' /etc/os-release 2>/dev/null | head -n1 | cut -d= -f2 | tr -d '\"'; printf 'PRETTY='; grep '^PRETTY_NAME=' /etc/os-release 2>/dev/null | head -n1 | cut -d= -f2- | tr -d '\"'";
+    let probe_cmd = "printf 'ID=%s\\nPRETTY=%s\\n' \"$(grep '^ID=' /etc/os-release 2>/dev/null | head -n1 | cut -d= -f2 | tr -d '\"')\" \"$(grep '^PRETTY_NAME=' /etc/os-release 2>/dev/null | head -n1 | cut -d= -f2- | tr -d '\"')\"";
     let out = run_ssh(
         &binding,
         lease.as_ref().map(|l| l.path.as_path()),
@@ -238,7 +266,7 @@ fn find_matching_known_host_fp(binding: &SshAliasBinding) -> Option<String> {
             }
             let matches = hosts_field.split(',').any(|p| {
                 let pat = p.trim().to_ascii_lowercase();
-                pat == target_plain || pat == target_bracket
+                if binding.port == 22 { pat == target_plain || pat == target_bracket } else { pat == target_bracket }
             });
             if matches {
                 if let Some(fp) = crate::ssh::known_host_line_fingerprint(line) {

@@ -1,169 +1,28 @@
-import { api, DEFAULT_THRESHOLDS, errMsg } from "./app-actions";
-import * as appTools from "./app-tools";
-import type { ThemePref, ViewId } from "./chrome";
-import { el } from "./dom";
-import { FALLBACK_EDITION_INFO } from "./pro-catalog";
-import type { AddServerTab } from "./server-import";
-import type {
-  AlertThresholds,
-  AppUpdateCheckResult,
-  AppUpdateSettings,
-  AuditExportResult,
-  ChangePlan,
-  DiscoveredSshHost,
-  EditionInfo,
-  ExtensionDescriptor,
-  HostDiagnostics,
-  LiveServerSnapshot,
-  MetricHistoryResponse,
-  MetricRange,
-  ProductionHelperInstallResult,
-  ProductionHelperStatus,
-  ProStatus,
-  ProWebhook,
-  RemoteDirListing,
-  RemoteFilePreview,
-  RetentionStatus,
-  ServerAccess,
-  ServerChecksDoc,
-  ServerDetailPayload,
-  ServerImportDraft,
-  ServerProfile,
-  TimezonePref,
-  TunnelInfo,
-  TunnelPreset,
-  WebAccessStatus,
-  WorkloadItem,
-  WorkspaceBackupImportResult,
-} from "./types";
-import type { TerminalSessionInfo } from "./types";
+import { api, errMsg } from "./app-actions";
+import { runLocalProbeOp } from "./app-events";
 import * as appOpsExtra from "./app-ops-extra";
-import { createInitialContainerState, type ContainerPanelState } from "./views/containers-panel";
-import { createInitialProcessState, type ProcessPanelState } from "./views/processes-panel";
+import * as appTools from "./app-tools";
+import type { ViewId } from "./chrome";
+import { el, isProductionTag } from "./dom";
+import type { LiveServerSnapshot, MetricHistoryResponse, MetricRange } from "./types";
+import {
+  toExtraHost,
+  type RouterActions,
+  type RouterContext,
+} from "./view-context";
 import { renderAccessView } from "./views/access-settings";
 import { openEditProfileDialog } from "./views/edit-server-modal";
 import { renderFilesView } from "./views/files";
 import { renderFleetView } from "./views/fleet";
 import { renderNetworkView } from "./views/network";
 import { renderOverviewView } from "./views/overview";
-import { renderActivityView, renderReviewView } from "./views/review-activity";
 import { renderProView } from "./views/pro";
+import { renderActivityView, renderReviewView } from "./views/review-activity";
 import { renderSettingsView } from "./views/settings";
-import { renderUpdatesView, type PackageGroup, type UpdatesState } from "./views/updates";
-import { renderWorkloadsView, type WorkloadsState } from "./views/workloads";
+import { renderUpdatesView, type PackageGroup } from "./views/updates";
+import { renderWorkloadsView } from "./views/workloads";
 
-export interface RouterContext {
-  view: ViewId;
-  serverId: string | null;
-  fleet: LiveServerSnapshot[];
-  discoveredHosts: DiscoveredSshHost[];
-  detail: ServerDetailPayload | null;
-  plans: Map<string, ChangePlan>;
-  helperStatus: ProductionHelperStatus | null;
-  helperLoading: boolean;
-  helperBusy: boolean;
-  helperSelected: string[];
-  helperResult: ProductionHelperInstallResult | null;
-  accessDraft: ServerAccess | null;
-  checks: ServerChecksDoc | null;
-  tunnels: TunnelInfo[];
-  tunnelPresets: TunnelPreset[];
-  metricRange: MetricRange;
-  metricHistory: MetricHistoryResponse | null;
-  metricHistoryLoading: boolean;
-  hostDiag: HostDiagnostics | null;
-  diagLoading: boolean;
-  remoteDir: RemoteDirListing | null;
-  remotePreview: RemoteFilePreview | null;
-  filesLoading: boolean;
-  serverTags: Record<string, string>;
-  thresholds: AlertThresholds;
-  webAccess: WebAccessStatus | null;
-  retention: RetentionStatus | null;
-  fleetSearch: string;
-  fleetTagFilter: string;
-  workloadsState: WorkloadsState;
-  updatesState: UpdatesState;
-  busy: boolean;
-  theme: ThemePref;
-  timezone: TimezonePref;
-  locale: string;
-  processState: ProcessPanelState;
-  containerState: ContainerPanelState;
-  updateSettings: AppUpdateSettings | null;
-  updateResult: AppUpdateCheckResult | null;
-  updateChecking: boolean;
-  updateInstalling: boolean;
-  lastBackupImport: WorkspaceBackupImportResult | null;
-  backupBusy: boolean;
-  edition: EditionInfo;
-  extensions: ExtensionDescriptor[];
-  proStatus: ProStatus | null;
-  proWebhooks: ProWebhook[];
-  proLastExport: AuditExportResult | null;
-}
-
-export interface RouterActions {
-  render: () => void;
-  renderBody: () => void;
-  navigate: (view: ViewId, serverId?: string) => void;
-  flash: (tone: "ok" | "err" | "warn", text: string) => void;
-  setTheme: (theme: ThemePref) => void;
-  openProUrl: () => Promise<void>;
-  openAddModal: (tab?: AddServerTab) => void;
-  quickImportHost: (draft: ServerImportDraft) => Promise<void>;
-  importAllDiscovered: (hosts: DiscoveredSshHost[]) => Promise<void>;
-  connect: (p: ServerProfile) => void;
-  disconnect: (p: ServerProfile) => void;
-  loadFleet: () => Promise<void>;
-  loadDetail: (id: string) => Promise<void>;
-  loadSettings: () => Promise<void>;
-  loadTunnels: () => Promise<void>;
-  loadDiagnostics: (id: string) => Promise<void>;
-  openRemoteDir: (id: string, path: string) => Promise<void>;
-  openRemoteFile: (id: string, path: string) => Promise<void>;
-  downloadRemoteFile: (id: string, path: string) => Promise<void>;
-  loadAccessExtras: (id: string, refresh: boolean) => Promise<void>;
-  loadLogs: (serverId: string, item: WorkloadItem) => Promise<void>;
-  previewAction: (p: ServerProfile, kind: string, targets: string[]) => Promise<void>;
-  cancelPlan: (plan: ChangePlan) => Promise<void>;
-  approvePlan: (plan: ChangePlan) => Promise<void>;
-  installHelper: (p: ServerProfile) => Promise<void>;
-  attachTerminal: (info: TerminalSessionInfo) => void;
-  onServerDeleted: () => void;
-}
-
-const toExtraHost = (ctx: RouterContext, act: RouterActions): appOpsExtra.ExtraOpsHost => ({
-  ctx, flash: act.flash, renderBody: act.renderBody, navigate: act.navigate, loadDiagnostics: act.loadDiagnostics, attachTerminal: act.attachTerminal,
-});
-
-export function createInitialContext(theme: ThemePref, timezone: TimezonePref = "local", locale = "en"): RouterContext {
-  return {
-    view: "fleet", serverId: null, fleet: [], discoveredHosts: [], detail: null, plans: new Map<string, ChangePlan>(),
-    helperStatus: null, helperLoading: false, helperBusy: false, helperSelected: [], helperResult: null,
-    accessDraft: null, checks: null, tunnels: [], hostDiag: null, diagLoading: false,
-    tunnelPresets: [], metricRange: "1h", metricHistory: null, metricHistoryLoading: false,
-    remoteDir: null, remotePreview: null, filesLoading: false, serverTags: {},
-    thresholds: { ...DEFAULT_THRESHOLDS }, webAccess: null, retention: null,
-    fleetSearch: "", fleetTagFilter: "",
-    workloadsState: { subtab: "all", filter: "all", search: "", openIds: new Set<string>(), logsByTarget: {} },
-    updatesState: { group: "security", selected: [] }, busy: false, theme, timezone, locale,
-    processState: createInitialProcessState(), containerState: createInitialContainerState(),
-    updateSettings: null, updateResult: null, updateChecking: false, updateInstalling: false,
-    lastBackupImport: null, backupBusy: false, edition: FALLBACK_EDITION_INFO,
-    extensions: [], proStatus: null, proWebhooks: [], proLastExport: null,
-  };
-}
-
-export function resetServerContext(ctx: RouterContext, serverId: string): void {
-  ctx.serverId = serverId;
-  ctx.detail = null; ctx.helperStatus = null; ctx.helperResult = null; ctx.accessDraft = null;
-  ctx.checks = null; ctx.hostDiag = null; ctx.remoteDir = null; ctx.remotePreview = null;
-  ctx.metricHistory = null; ctx.metricHistoryLoading = false;
-  ctx.workloadsState = { subtab: "all", filter: "all", search: "", openIds: new Set<string>(), logsByTarget: {} };
-  ctx.updatesState = { group: "security", selected: [] };
-  ctx.processState = createInitialProcessState(); ctx.containerState = createInitialContainerState();
-}
+export { createInitialContext, resetServerContext, type RouterActions, type RouterContext } from "./view-context";
 
 /** Loads rollup history for the chart; failures leave the previous chart in place (the chart is optional). */
 export async function loadMetricHistory(ctx: RouterContext, serverId: string, range: MetricRange, onDone: () => void): Promise<void> {
@@ -358,6 +217,7 @@ export function renderActiveView(ctx: RouterContext, act: RouterActions): HTMLEl
   }
   if (ctx.view === "workloads") {
     const eh = toExtraHost(ctx, act);
+    const isProd = isProductionTag(ctx.serverTags[p.id]);
     return renderWorkloadsView(detail, ctx.workloadsState, {
       onSubtab: (tab) => { ctx.workloadsState.subtab = tab; if (tab === "containers" && connected && !ctx.containerState.inventory && !ctx.containerState.loading) void appOpsExtra.loadContainersOp(eh, p.id); else act.renderBody(); },
       onFilter: (f) => { ctx.workloadsState.filter = f; },
@@ -365,7 +225,7 @@ export function renderActiveView(ctx: RouterContext, act: RouterActions): HTMLEl
       onLoadLogs: (item) => { void act.loadLogs(p.id, item); },
       onPreviewRestart: (item) => { void act.previewAction(p, "serviceRestart", [item.id]); },
       onOpenAccess: () => act.navigate("access"),
-      containerState: ctx.containerState, containerCb: appOpsExtra.buildContainerCallbacks(eh, p.id, p.generation),
+      containerState: ctx.containerState, containerCb: { ...appOpsExtra.buildContainerCallbacks(eh, p.id, p.generation), isProd },
     });
   }
   if (ctx.view === "updates") {
@@ -383,6 +243,7 @@ export function renderActiveView(ctx: RouterContext, act: RouterActions): HTMLEl
     });
   }
   if (ctx.view === "network") {
+    const isProd = isProductionTag(ctx.serverTags[p.id]);
     return renderNetworkView(connected, p.access.interactiveShell, ctx.hostDiag, ctx.diagLoading, ctx.tunnels.filter((t) => t.serverId === p.id), ctx.tunnelPresets.filter((t) => t.serverId === p.id), ctx.processState, {
       onRefreshDiag: () => { void act.loadDiagnostics(p.id); },
       onSavePreset: async (lp, rh, rp, label, mode) => {
@@ -407,7 +268,7 @@ export function renderActiveView(ctx: RouterContext, act: RouterActions): HTMLEl
           await act.loadTunnels();
         } catch (err) { act.flash("err", errMsg(err)); }
       },
-    }, appOpsExtra.buildProcessCallbacks(toExtraHost(ctx, act), p.id));
+    }, { ...appOpsExtra.buildProcessCallbacks(toExtraHost(ctx, act), p.id, p.generation), isProd });
   }
   if (ctx.view === "files") {
     return renderFilesView(connected, ctx.remoteDir, ctx.remotePreview, ctx.filesLoading, {
@@ -417,7 +278,13 @@ export function renderActiveView(ctx: RouterContext, act: RouterActions): HTMLEl
     });
   }
   if (ctx.view === "review") {
-    return renderReviewView(ctx.plans.get(p.id) ?? null, ctx.busy, (pl) => { void act.cancelPlan(pl); }, (pl) => { void act.approvePlan(pl); });
+    return renderReviewView(
+      ctx.plans.get(p.id) ?? null,
+      ctx.busy,
+      (pl) => { void act.cancelPlan(pl); },
+      (pl) => { void act.approvePlan(pl); },
+      isProductionTag(ctx.serverTags[p.id]),
+    );
   }
   if (ctx.view === "activity") {
     return renderActivityView(detail.operations);
@@ -433,6 +300,9 @@ export function renderActiveView(ctx: RouterContext, act: RouterActions): HTMLEl
       helperSelected: ctx.helperSelected,
       helperResult: ctx.helperResult,
       checks: ctx.checks,
+      localProbeResult: ctx.localProbeResult,
+      localProbeUrl: ctx.localProbeUrl,
+      localProbeBusy: ctx.localProbeBusy,
     },
     {
       onEditProfile: (prof) => openEditProfileDialog(prof, ctx.discoveredHosts.map((d) => d.alias), async (name, alias, direct) => {
@@ -483,6 +353,7 @@ export function renderActiveView(ctx: RouterContext, act: RouterActions): HTMLEl
       onRunChecks: async () => {
         try { ctx.checks = await api.runChecks(p.id); act.renderBody(); } catch (err) { act.flash("err", errMsg(err)); }
       },
+      onRunLocalProbe: (url) => runLocalProbeOp(ctx, p.id, url, act.flash, act.renderBody),
       onSaveRecovery: async (recovery) => {
         ctx.checks = await api.saveRecovery(p.id, recovery);
         act.flash("ok", "Recovery attestations updated.");

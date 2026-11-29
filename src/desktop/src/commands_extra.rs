@@ -157,6 +157,9 @@ pub async fn dispatch_extra(state: Arc<AppState>, cmd: &str, args: Value) -> Opt
             #[serde(rename_all = "camelCase")]
             struct Input { server_id: String, tag: String }
             let input: Input = match parse(args) { Ok(v) => v, Err(e) => return Some(Err(e)) };
+            if let Err(e) = state.store.get_server(&input.server_id) {
+                return Some(Err(e));
+            }
             Some(state.prefs.set_tag(&input.server_id, &input.tag).map(|t| serde_json::to_value(t).unwrap_or(Value::Null)))
         }
         "get_checks" => {
@@ -252,7 +255,7 @@ pub async fn dispatch_extra(state: Arc<AppState>, cmd: &str, args: Value) -> Opt
             let list = state.extensions.descriptors(&state.extension_context());
             Some(Ok(serde_json::to_value(list).unwrap_or(Value::Array(vec![]))))
         }
-        _ => state.extensions.dispatch(state.extension_context(), cmd, args).await,
+        _ => None,
     }
 }
 
@@ -267,24 +270,23 @@ fn parse<T: for<'de> Deserialize<'de>>(args: Value) -> AppResult<T> {
 }
 
 fn open_url_in_browser(url: &str) -> AppResult<()> {
-    if !url.starts_with("http://127.0.0.1:") {
+    let parsed = reqwest::Url::parse(url)
+        .map_err(|_| AppError::forbidden("unsafeUrl", "Invalid loopback URL."))?;
+    let safe_chars = !url.chars().any(|c| {
+        c.is_whitespace()
+            || c.is_control()
+            || matches!(c, '&' | '|' | '<' | '>' | '^' | '%' | '"' | '\'' | '\\')
+    });
+    if parsed.scheme() != "http"
+        || parsed.host_str() != Some("127.0.0.1")
+        || parsed.port().is_none()
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || !safe_chars
+    {
         return Err(AppError::forbidden("unsafeUrl", "Only loopback URLs can be opened."));
     }
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        std::process::Command::new("cmd")
-            .args(["/C", "start", "", url])
-            .creation_flags(CREATE_NO_WINDOW)
-            .spawn()
-            .map_err(|e| AppError::internal(format!("Could not open browser: {e}")))?;
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = std::process::Command::new("xdg-open").arg(url).spawn();
-    }
-    Ok(())
+    crate::edition::launch_browser_url(url)
 }
 
 #[cfg(test)]

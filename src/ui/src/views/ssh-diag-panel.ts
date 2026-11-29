@@ -6,10 +6,22 @@ export function renderSshDiagBanner(res: SshConnectionDiagnostic): HTMLElement {
   const tone = res.reachable ? "ok" : "warn";
   const agentLabel = res.agentAvailable
     ? `ssh-agent (${res.agentKeyCount} key${res.agentKeyCount === 1 ? "" : "s"})`
-    : "ssh-agent unreachable";
+    : res.reachable
+      ? "ssh-agent: off (key file used)"
+      : "ssh-agent unreachable";
   const osLabel = res.distroPretty ?? (res.distroId ? res.distroId.toUpperCase() : "Linux");
+  const copyLabel = el("span", null, "Copy command");
   const copyBtn = res.remediation
-    ? el("button", { type: "button", className: "btn sm", onClick: () => { void copyTextSafe(res.remediation!); } }, icon("copy", 13), "Copy command")
+    ? el(
+        "button",
+        {
+          type: "button",
+          className: "btn sm",
+          onClick: () => { void copyTextSafe(res.remediation!).then((ok) => { if (ok) copyLabel.textContent = "Copied"; }); },
+        },
+        icon("copy", 13),
+        copyLabel,
+      )
     : null;
 
   return el(

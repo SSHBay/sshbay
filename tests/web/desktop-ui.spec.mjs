@@ -10,6 +10,8 @@ const serverId = "10000000-0000-4000-8000-000000000001";
 
 function mockState(options = {}) {
   const proExtension = Boolean(options.proExtension);
+  const helperInstalled = options.helperInstalled !== false;
+  const agentAvailable = options.agentAvailable !== false;
   const now = new Date().toISOString();
   let servers = [
     {
@@ -164,16 +166,88 @@ function mockState(options = {}) {
       }
       if (cmd === "get_server_detail") {
         const snap = servers.find((s) => s.profile.id === args.serverId);
-        return { snapshot: snap, capabilities: { allowedServices: ["docker.service"], aptRefresh: true, packageUpdate: true, maxPackagesPerOperation: 20, policyHash: "f".repeat(64) }, operations: [] };
+        return {
+          snapshot: snap,
+          capabilities: {
+            allowedServices: helperInstalled ? ["docker.service"] : [],
+            aptRefresh: true,
+            packageUpdate: true,
+            maxPackagesPerOperation: 20,
+            policyHash: "f".repeat(64),
+            capabilityVersion: 2,
+            features: ["serviceRestart", "aptRefresh", "packageUpdate", "localProbe"],
+            allowedLocalProbes: ["http://127.0.0.1:8080/healthz"],
+          },
+          operations: [],
+        };
       }
       if (cmd === "read_workload_logs") {
         return { targetId: args.targetId, kind: args.kind, source: `journalctl -u ${args.targetId} -n 60`, truncated: false, observedAt: now, lines: ["2026-11-25T19:00:00Z systemd[1]: Started Docker Application Container Engine."] };
       }
       if (cmd === "get_production_helper") {
-        return { installed: true, allowedServices: ["docker.service"], candidateServices: ["cron.service", "docker.service"], aptRefresh: true, packageUpdate: true, maxPackagesPerOperation: 20, policyHash: "f".repeat(64), distroId: "ubuntu", distroPretty: "Ubuntu 24.04.1 LTS", ubuntuSupported: true, setupCommand: "sudo ./Install-UbuntuProductionActions.sh" };
+        return {
+          installed: helperInstalled,
+          allowedServices: helperInstalled ? ["docker.service"] : [],
+          candidateServices: ["cron.service", "docker.service"],
+          aptRefresh: true,
+          packageUpdate: true,
+          maxPackagesPerOperation: 20,
+          policyHash: helperInstalled ? "f".repeat(64) : null,
+          distroId: "ubuntu",
+          distroPretty: "Ubuntu 24.04.1 LTS",
+          ubuntuSupported: true,
+          setupCommand: "pwsh -NoProfile -File 'Install-UbuntuProductionActions.ps1' -Alias 'prod-web-01' -AllowedServices 'cron.service' -Apply",
+        };
+      }
+      if (cmd === "run_local_probe") {
+        return { url: args.url, status: 200, ok: true, latencyMs: 7, detail: "HTTP 200 OK", bodyPreview: "ok" };
+      }
+      if (cmd === "preview_action") {
+        return {
+          id: "plan-1",
+          operationId: "op-1",
+          serverId: args.serverId,
+          generation: 1,
+          policyRevision: 1,
+          displayName: "Primary VPS",
+          alias: "prod-web-01",
+          endpoint: "203.0.113.10:2222",
+          account: "ops",
+          hostKey: "SHA256:" + "A".repeat(43),
+          machineId: "b".repeat(32),
+          kind: args.kind,
+          targets: args.targets,
+          manifestHash: "e".repeat(64),
+          expiresAt: new Date(Date.now() + 300_000).toISOString(),
+          executable: true,
+          status: "ready",
+          blockers: [],
+          impact: [`Restart ${args.targets.join(", ")}`],
+          preconditions: ["Helper verified"],
+          verification: ["ActiveState=active"],
+          recovery: `systemctl status ${args.targets[0] ?? "docker.service"}`,
+          packages: [],
+          workload: null,
+          executionDescription: "Restart allowlisted unit.",
+          adapterVersion: "ubuntu-prod-v2",
+          evidenceRevision: "rev-1",
+        };
       }
       if (cmd === "test_ssh_connection") {
-        return { reachable: true, latencyMs: 14, resolvedAccount: "ops", resolvedEndpoint: "203.0.113.55:2222", knownHostsStatus: "pinned", agentAvailable: true, agentKeyCount: 1, distroId: "ubuntu", distroPretty: "Ubuntu 24.04.1 LTS", ubuntuSupported: true, detail: "SSH handshake succeeded on 203.0.113.55:2222.", remediation: null };
+        return {
+          reachable: true,
+          latencyMs: 14,
+          resolvedAccount: "ops",
+          resolvedEndpoint: "203.0.113.55:2222",
+          knownHostsStatus: "pinned",
+          agentAvailable,
+          agentKeyCount: agentAvailable ? 1 : 0,
+          distroId: "ubuntu",
+          distroPretty: "Ubuntu 24.04.1 LTS",
+          ubuntuSupported: true,
+          detail: "SSH handshake succeeded on 203.0.113.55:2222.",
+          remediation: null,
+        };
       }
       if (cmd === "set_server_notes") {
         servers = servers.map((s) => s.profile.id === args.serverId ? { ...s, profile: { ...s.profile, notes: args.notes || null } } : s);
@@ -434,8 +508,8 @@ test("plain TypeScript desktop UI covers fleet, Wave 1 features (tunnels, files,
   await page.getByRole("button", { name: /Ctrl\+K/ }).click();
   const palette = page.getByRole("dialog", { name: "Command palette" });
   await expect(palette).toBeVisible();
-  await palette.getByRole("searchbox", { name: "Command palette search" }).fill("Settings");
-  await palette.getByRole("button", { name: /Settings/ }).click();
+  await palette.getByRole("combobox", { name: "Command palette search" }).fill("Settings");
+  await palette.getByRole("option", { name: /Settings/ }).click();
   await expect(page.getByText("Serve in browser")).toBeVisible();
 
   // Settings: Web access toggle, local alert thresholds, Edition & licensing card, and axe check.
@@ -585,11 +659,14 @@ test("plain TypeScript desktop UI covers fleet, Wave 1 features (tunnels, files,
   await page.getByRole("button", { name: /Save snippet/ }).click();
   await expect(page.getByText("Check disk")).toBeVisible();
 
-  // Access & checks -> tag selector + failed unit cron.service + Remove button.
+  // Access & checks -> tag selector + failed unit cron.service + two-click Remove server confirm.
   await page.getByRole("button", { name: "Access & checks", exact: true }).click();
   await expect(page.getByLabel("Server environment tag")).toHaveValue("Production");
   await expect(page.getByText("cron.service")).toBeVisible();
-  await expect(page.getByRole("button", { name: "Remove", exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Remove server" }).click();
+  await expect(page.getByRole("button", { name: "Confirm remove Primary VPS" })).toBeVisible();
+  await page.getByRole("button", { name: "Cancel" }).click();
+  await expect(page.getByRole("button", { name: "Remove server" })).toBeVisible();
 
   // Backup & recovery attestations: add one, check axe, then remove it.
   await page.getByLabel("Recovery workload").fill("docker.service");
@@ -795,7 +872,7 @@ test("contextual help, process manager, Docker/Podman containers, and multi-lang
   await expect(helpDlg).toBeHidden();
 
   await page.getByRole("button", { name: "Network & tunnels" }).click();
-  const guideSummary = page.locator("details.help-drawer summary");
+  const guideSummary = page.locator("main > div:not([hidden]) details.help-drawer summary").first();
   await guideSummary.click();
   await expect(page.getByText(/GatewayPorts yes/)).toBeVisible();
   const axeNet = await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa"]).analyze();
@@ -857,4 +934,78 @@ test("contextual help, process manager, Docker/Podman containers, and multi-lang
   await langSelect.selectOption("en");
   const axeSettings = await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa"]).analyze();
   expect(axeSettings.violations).toEqual([]);
+});
+
+test("Production safety UX, Workloads tab/health fixes, Helper Wizard dynamic PS command, ssh-agent copy, and OS-05 local probes", async ({ page }) => {
+  const fs = await import("node:fs");
+  const path = await import("node:path");
+  const distDir = path.resolve(fileURLToPath(new URL("../../src/ui/dist", import.meta.url)));
+  const mock = mockState({ helperInstalled: false, agentAvailable: false });
+
+  await page.route("http://127.0.0.1:47323/**", async (route) => {
+    const url = new URL(route.request().url());
+    if (url.pathname === "/api/invoke") {
+      const body = route.request().postDataJSON();
+      return route.fulfill({ json: mock.handle(body.cmd, body.args ?? {}) });
+    }
+    const rel = url.pathname === "/" ? "index.html" : url.pathname.slice(1);
+    const file = path.join(distDir, rel);
+    if (!fs.existsSync(file)) return route.fulfill({ status: 404, body: "not found" });
+    const ct = rel.endsWith(".html") ? "text/html" : rel.endsWith(".js") ? "application/javascript" : rel.endsWith(".svg") ? "image/svg+xml" : "text/css";
+    return route.fulfill({ contentType: ct, body: fs.readFileSync(file) });
+  });
+
+  await page.goto(`http://127.0.0.1:47323/#token=${token}`);
+  await page.getByRole("button", { name: "Open", exact: true }).click();
+
+  // 1. Production Safety UX in Topbar & Sidebar
+  await expect(page.locator("header.topbar.env-prod")).toBeVisible();
+  await expect(page.locator("header.topbar .pill-warn", { hasText: "Production" })).toBeVisible();
+  await expect(page.locator("aside .prod-badge", { hasText: "PROD" })).toBeVisible();
+
+  // 2. Workloads: styled .tab-btn, no raw "unconfigured", search input width + title tooltip
+  await page.getByRole("button", { name: "Workloads", exact: true }).click();
+  await expect(page.locator(".tabs .tab-btn[role='tab']")).toHaveCount(2);
+  await expect(page.locator("#main").getByText("unconfigured")).toHaveCount(0);
+  await expect(page.locator("#main").getByText("Allowlisted", { exact: true })).toBeVisible();
+  await expect(page.locator("#main").getByText("Read-only", { exact: true })).toBeVisible();
+  const searchBox = page.getByLabel("Search workloads");
+  await expect(searchBox).toHaveClass(/input-search/);
+  await expect(searchBox).toHaveAttribute("title", "Search units or containers...");
+  const axeWorkloads = await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa"]).analyze();
+  expect(axeWorkloads.violations).toEqual([]);
+
+  // 3. Change review Production warning & primary confirm label
+  await page.locator("details.workload-row summary").first().click();
+  await page.getByRole("button", { name: "Review restart" }).click();
+  await expect(page.locator("main > div:not([hidden]) .card.env-prod")).toBeVisible();
+  await expect(page.getByText(/Production server - verify every target/)).toBeVisible();
+  await expect(page.getByRole("button", { name: "Approve & run on Production" })).toBeVisible();
+  const axeReview = await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa"]).analyze();
+  expect(axeReview.violations).toEqual([]);
+
+  // 4. Terminal Production context
+  await page.getByRole("button", { name: "Terminal", exact: true }).click();
+  await expect(page.locator("main > div:not([hidden]) .card.env-prod .pill-warn", { hasText: "Production" })).toBeVisible();
+
+  // 5. Access & checks: ssh-agent off copy, Helper Wizard dedupe + dynamic PS command + inline help + OS-05 probes
+  await page.getByRole("button", { name: "Access & checks", exact: true }).click();
+  await page.getByRole("button", { name: "Test SSH & agent" }).click();
+  await expect(page.getByText("ssh-agent: off (key file used)")).toBeVisible();
+
+  await expect(page.getByText("Helper not installed")).toHaveCount(0);
+  await page.locator(".service-grid").getByLabel("docker.service").check();
+  await expect(page.locator(".command-box").first()).toContainText("-AllowedServices 'docker.service'");
+
+  const accessGuide = page.locator("main > div:not([hidden]) details.help-drawer summary").first();
+  await accessGuide.click();
+  await expect(page.getByText(/\/usr\/local\/libexec\/sshbay-action/).first()).toBeVisible();
+  await expect(page.getByText(/Install-UbuntuProductionActions\.ps1/).first()).toBeVisible();
+
+  await page.getByRole("button", { name: "Run probe" }).click();
+  await expect(page.getByText(/200 · 7 ms/)).toBeVisible();
+  expect(mock.calls.some((c) => c.cmd === "run_local_probe" && c.args?.url === "http://127.0.0.1:8080/healthz")).toBe(true);
+
+  const axeAccessProd = await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa"]).analyze();
+  expect(axeAccessProd.violations).toEqual([]);
 });

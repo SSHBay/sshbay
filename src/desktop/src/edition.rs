@@ -82,20 +82,31 @@ fn validate_https_url(url: &'static str) -> AppResult<&'static str> {
 
 pub fn open_external_link(key: &str) -> AppResult<&'static str> {
     let url = resolve_external_link(key)?;
-    launch_https_browser(url)?;
+    launch_browser_url(url)?;
     Ok(url)
 }
 
-fn launch_https_browser(url: &str) -> AppResult<()> {
+pub(crate) fn launch_browser_url(url: &str) -> AppResult<()> {
     #[cfg(windows)]
     {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        std::process::Command::new("cmd")
-            .args(["/C", "start", "", url])
-            .creation_flags(CREATE_NO_WINDOW)
-            .spawn()
-            .map_err(|e| AppError::internal(format!("Could not open browser: {e}")))?;
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::UI::Shell::ShellExecuteW;
+        use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+        let op: Vec<u16> = std::ffi::OsStr::new("open").encode_wide().chain(Some(0)).collect();
+        let target: Vec<u16> = std::ffi::OsStr::new(url).encode_wide().chain(Some(0)).collect();
+        let res = unsafe {
+            ShellExecuteW(
+                std::ptr::null_mut(),
+                op.as_ptr(),
+                target.as_ptr(),
+                std::ptr::null(),
+                std::ptr::null(),
+                SW_SHOWNORMAL,
+            )
+        } as isize;
+        if res <= 32 {
+            return Err(AppError::internal(format!("Could not open browser (ShellExecuteW code {res}).")));
+        }
     }
     #[cfg(not(windows))]
     {

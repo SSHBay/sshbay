@@ -117,10 +117,28 @@ class ProductionAptBackend:
             }
 
     def perform_refresh(self, manifest: dict) -> None:
-        current = self.inspect_refresh()
+        try:
+            current = self.inspect_refresh()
+        except EffectNotStarted:
+            raise
+        except Rejected as error:
+            raise EffectNotStarted(error.code, "preconditions") from error
         if current != manifest["baseline"]:
             raise EffectNotStarted("evidenceChanged", "preconditions")
-        run(["/usr/bin/apt-get", "-q", "update"], timeout=120, output_limit=512 * 1024)
+        try:
+            run(["/usr/bin/apt-get", "-q", "update"], timeout=120, output_limit=512 * 1024)
+        except Rejected as error:
+            try:
+                self.require_clean_dpkg()
+                cache = self._open_readonly_cache()
+                if (self.holds(cache) == manifest["baseline"]["holds"]
+                        and self.sources_hash() == manifest["baseline"]["aptSourcesSha256"]):
+                    raise EffectNotStarted(error.code, "execution") from error
+            except EffectNotStarted:
+                raise
+            except Rejected:
+                pass
+            raise
         self.require_clean_dpkg()
         cache = self._open_readonly_cache()
         require(self.holds(cache) == manifest["baseline"]["holds"], "verificationFailed")
@@ -128,7 +146,12 @@ class ProductionAptBackend:
 
     def perform_packages(self, manifest: dict) -> None:
         targets = manifest["targets"]
-        current = self.inspect_packages(targets)
+        try:
+            current = self.inspect_packages(targets)
+        except EffectNotStarted:
+            raise
+        except Rejected as error:
+            raise EffectNotStarted(error.code, "preconditions") from error
         if current != manifest["baseline"]:
             raise EffectNotStarted("evidenceChanged", "preconditions")
         rows = manifest["baseline"]["packages"]

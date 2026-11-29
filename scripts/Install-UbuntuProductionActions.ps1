@@ -1,11 +1,31 @@
-[CmdletBinding()]
+[CmdletBinding(DefaultParameterSetName = 'ByAlias')]
 param(
-    [Parameter(Mandatory)]
+    [Parameter(Mandatory, ParameterSetName = 'ByAlias')]
     [ValidatePattern('^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$')]
     [string]$Alias,
 
+    [Parameter(Mandatory, ParameterSetName = 'ByDirect')]
+    [ValidatePattern('^[A-Za-z0-9.\[\]:-]{1,253}$')]
+    [string]$HostName,
+
+    [Parameter(Mandatory, ParameterSetName = 'ByDirect')]
+    [ValidatePattern('^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$')]
+    [string]$User,
+
+    [Parameter(ParameterSetName = 'ByDirect')]
+    [ValidateRange(1, 65535)]
+    [int]$Port = 22,
+
+    [Parameter(ParameterSetName = 'ByDirect')]
+    [string]$IdentityFile,
+
+    [Parameter(ParameterSetName = 'ByDirect')]
+    [string]$ProxyJump,
+
     [Parameter(Mandatory)]
     [string[]]$AllowedServices,
+
+    [string[]]$LocalProbes,
 
     [switch]$Apply
 )
@@ -47,20 +67,50 @@ foreach ($name in $modules) {
 }
 $manifestEntries['Install-UbuntuProductionActions.sh'] = (Get-FileHash -LiteralPath $installerSh -Algorithm SHA256).Hash.ToLowerInvariant()
 
-$sshG = & $sshExe -G -- $Alias
-if ($LASTEXITCODE -ne 0) { throw "ssh -G failed for alias $Alias." }
-$resolvedUser = ($sshG | Where-Object { $_ -match '^user\s+' } | Select-Object -First 1) -replace '^user\s+', ''
-$resolvedHost = ($sshG | Where-Object { $_ -match '^hostname\s+' } | Select-Object -First 1) -replace '^hostname\s+', ''
-$resolvedPort = ($sshG | Where-Object { $_ -match '^port\s+' } | Select-Object -First 1) -replace '^port\s+', ''
-if ($resolvedUser -notmatch '^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$' -or -not $resolvedHost) {
-    throw "Could not resolve valid user/hostname for alias $Alias."
+if ($PSCmdlet.ParameterSetName -eq 'ByDirect') {
+    if ($HostName.StartsWith('-')) { throw 'Invalid HostName.' }
+    $resolvedUser = $User
+    $resolvedHost = $HostName
+    $resolvedPort = [string]$Port
+    $sshTargetArgs = @('-F', 'none', '-p', $resolvedPort)
+    if ($IdentityFile) {
+        if ($IdentityFile.StartsWith('-')) { throw 'Invalid IdentityFile.' }
+        $sshTargetArgs += @('-i', $IdentityFile)
+    }
+    if ($ProxyJump) {
+        if ($ProxyJump.StartsWith('-') -or $ProxyJump -match '\s') { throw 'Invalid ProxyJump.' }
+        $sshTargetArgs += @('-J', $ProxyJump)
+    }
+    $sshTarget = "${resolvedUser}@${resolvedHost}"
+} else {
+    $sshG = & $sshExe -G -- $Alias
+    if ($LASTEXITCODE -ne 0) { throw "ssh -G failed for alias $Alias." }
+    $resolvedUser = ($sshG | Where-Object { $_ -match '^user\s+' } | Select-Object -First 1) -replace '^user\s+', ''
+    $resolvedHost = ($sshG | Where-Object { $_ -match '^hostname\s+' } | Select-Object -First 1) -replace '^hostname\s+', ''
+    $resolvedPort = ($sshG | Where-Object { $_ -match '^port\s+' } | Select-Object -First 1) -replace '^port\s+', ''
+    if ($resolvedUser -notmatch '^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$' -or -not $resolvedHost) {
+        throw "Could not resolve valid user/hostname for alias $Alias."
+    }
+    $sshTargetArgs = @()
+    $sshTarget = $Alias
+}
+
+$uniqueProbes = @()
+if ($LocalProbes) {
+    $uniqueProbes = @($LocalProbes | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ } | Select-Object -Unique)
+    foreach ($u in $uniqueProbes) {
+        if ($u -notmatch '^https?://(127\.0\.0\.1|localhost):[1-9][0-9]{0,4}(/[^\s#]*)?$') {
+            throw "Invalid loopback local probe URL: $u"
+        }
+    }
 }
 
 $plan = [ordered]@{
     mode             = if ($Apply) { 'APPLY' } else { 'DRY_RUN' }
-    alias            = $Alias
+    target           = $sshTarget
     endpoint         = "${resolvedUser}@${resolvedHost}:${resolvedPort}"
     allowedServices  = $uniqueServices
+    localProbes      = $uniqueProbes
     aptPolicy        = [ordered]@{
         allowRefresh            = $true
         allowPackageUpdate      = $true
@@ -108,12 +158,13 @@ try {
     }
 
     $tarB64 = [Convert]::ToBase64String([IO.File]::ReadAllBytes($tarTemp))
-    $uploadCmd = "umask 077 && mkdir '$remoteStage' && base64 -d | tar -xf - -C '$remoteStage'"
-    $tarB64 | & $sshExe -o BatchMode=yes -o StrictHostKeyChecking=yes -o UpdateHostKeys=no -- $Alias $uploadCmd
+    $uploadCmd = "umask 077 && mkdir '$remoteStage' && { base64 -d | tar -xf - -C '$remoteStage'; } || { rc=`$?; rm -rf '$remoteStage'; exit `$rc; }"
+    $tarB64 | & $sshExe @sshTargetArgs -o BatchMode=yes -o StrictHostKeyChecking=yes -o UpdateHostKeys=no -- $sshTarget $uploadCmd
     if ($LASTEXITCODE -ne 0) { throw 'Failed to stage installation files on target host.' }
 
-    $installCmd = "sudo /bin/sh '$remoteStage/Install-UbuntuProductionActions.sh' '$resolvedUser' '$remoteStage' '$servicesCsv'; rc=`$?; rm -rf '$remoteStage'; exit `$rc"
-    & $sshExe -tt -o StrictHostKeyChecking=yes -o UpdateHostKeys=no -- $Alias $installCmd
+    $probesCsv = ($uniqueProbes -join ',')
+    $installCmd = "sudo /bin/sh '$remoteStage/Install-UbuntuProductionActions.sh' '$resolvedUser' '$remoteStage' '$servicesCsv' '$probesCsv'; rc=`$?; rm -rf '$remoteStage'; exit `$rc"
+    & $sshExe @sshTargetArgs -tt -o StrictHostKeyChecking=yes -o UpdateHostKeys=no -- $sshTarget $installCmd
     if ($LASTEXITCODE -ne 0) { throw "Remote production helper installation failed (exit $LASTEXITCODE)." }
 } finally {
     Remove-Item -LiteralPath $tarTemp -Force -ErrorAction SilentlyContinue

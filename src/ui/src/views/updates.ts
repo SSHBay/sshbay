@@ -111,7 +111,10 @@ export function renderUpdatesView(
     ),
   );
 
-  const summaryLine = `${counts.map(([k, c]) => `${c} ${GROUPS[k]}`).join(" · ")} — ${eligibleTotal} eligible to update (up to ${maxPkg} per operation).`;
+  const summaryLine = `${counts.map(([k, c]) => `${c} ${GROUPS[k]}`).join(" · ")} - ${eligibleTotal} eligible to update (up to ${maxPkg} per operation).`;
+  const capBanner = selectableInGroup.length > maxPkg || (validSelection.length >= maxPkg && eligibleTotal > maxPkg)
+    ? el("div", { className: "banner", role: "status" }, `Safety cap active: each guided operation updates up to ${maxPkg} packages at once. Run multiple batches if needed.`)
+    : null;
 
   const tbody = el("tbody", null);
   for (const item of currentItems) {
@@ -142,7 +145,7 @@ export function renderUpdatesView(
         ),
         el("td", null, el("strong", null, el("code", null, item.name)), el("div", { className: "muted" }, item.origin)),
         el("td", null, el("code", null, item.installed)),
-        el("td", null, el("code", null, item.candidate ?? "—")),
+        el("td", null, el("code", null, item.candidate ?? "-")),
         el(
           "td",
           null,
@@ -206,6 +209,7 @@ export function renderUpdatesView(
             )
           : null,
         tabs,
+        capBanner,
         selectableInGroup.length > 0
           ? el(
               "div",

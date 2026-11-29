@@ -17,11 +17,11 @@ pub fn prepare_data_dir() -> AppResult<PathBuf> {
         for legacy in ["Hostward", "VpsControl"] {
             let legacy_dir = base.join(legacy);
             let legacy_db = legacy_dir.join("control.sqlite3");
-            if legacy_db.is_file() {
+            if check_regular_file(&legacy_db).is_ok() && legacy_db.is_file() {
                 let _ = fs::copy(&legacy_db, &target_db);
                 for side in ["control.sqlite3-wal", "control.sqlite3-shm", "web-server.json"] {
                     let src = legacy_dir.join(side);
-                    if src.is_file() {
+                    if check_regular_file(&src).is_ok() && src.is_file() {
                         let _ = fs::copy(&src, path.join(side));
                     }
                 }
@@ -36,13 +36,6 @@ pub fn prepare_data_dir() -> AppResult<PathBuf> {
 pub fn ensure_private_dir(dir: &Path) -> AppResult<()> {
     if !dir.exists() {
         fs::create_dir_all(dir)?;
-        #[cfg(windows)]
-        apply_windows_private_acl(dir, true)?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
-        }
     }
     let meta = fs::symlink_metadata(dir)?;
     if !meta.is_dir() || is_reparse_point(&meta) {
@@ -50,6 +43,13 @@ pub fn ensure_private_dir(dir: &Path) -> AppResult<()> {
             "unsafeDataDir",
             "Application data directory must be a regular non-reparse directory.",
         ));
+    }
+    #[cfg(windows)]
+    apply_windows_private_acl(dir, true)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
     }
     Ok(())
 }
@@ -108,19 +108,20 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> AppResult<()> {
             return Err(err);
         }
     }
-    if let Err(err) = fs::rename(&tmp, path) {
-        // On Windows fs::rename can fail if destination exists; remove & retry once atomically.
-        #[cfg(windows)]
-        {
-            let _ = fs::remove_file(path);
-            if fs::rename(&tmp, path).is_ok() {
-                return Ok(());
+    let mut last_err = None;
+    for attempt in 0..4 {
+        match fs::rename(&tmp, path) {
+            Ok(()) => return Ok(()),
+            Err(err) => {
+                last_err = Some(err);
+                if attempt < 3 {
+                    std::thread::sleep(std::time::Duration::from_millis(15));
+                }
             }
         }
-        let _ = fs::remove_file(&tmp);
-        return Err(err.into());
     }
-    Ok(())
+    let _ = fs::remove_file(&tmp);
+    Err(last_err.unwrap_or_else(|| std::io::Error::other("atomic rename failed")).into())
 }
 
 #[cfg(windows)]

@@ -1,5 +1,6 @@
 import { renderHistoryChartCard } from "../charts";
 import { el, formatAge, formatBytes, formatUptime, sparkline, statusPill } from "../dom";
+import { t } from "../i18n";
 import type { AlertThresholds, MetricHistoryResponse, MetricRange, ServerDetailPayload } from "../types";
 import { renderNotesCard } from "./notes-card";
 
@@ -143,7 +144,7 @@ export function renderOverviewView(
   const fsCard = el(
     "section",
     { className: "card" },
-    el("div", { className: "card-head" }, el("h2", null, "Filesystems"), el("span", { className: "muted" }, `Observed ${formatAge(m.identity.observedAt)}`)),
+    el("div", { className: "card-head" }, el("h2", null, t("overview.disks")), el("span", { className: "muted" }, `Observed ${formatAge(m.identity.observedAt)}`)),
     el(
       "div",
       { className: "fs-grid" },

@@ -1,5 +1,6 @@
 import { el, formatAge, icon, statusPill } from "../dom";
-import type { RecoveryAttestation, ServerChecksDoc } from "../types";
+import { t } from "../i18n";
+import type { LocalProbeResult, RecoveryAttestation, ServerChecksDoc } from "../types";
 
 const MAX_RECOVERY = 8;
 
@@ -7,14 +8,92 @@ export interface ChecksCallbacks {
   onAddCheck: (name: string, url: string, expectedStatus: number) => Promise<void>;
   onRemoveCheck: (endpointId: string) => Promise<void>;
   onRunChecks: () => Promise<void>;
+  onRunLocalProbe?: (url: string) => Promise<void>;
   onSaveRecovery: (recovery: RecoveryAttestation[]) => Promise<void>;
 }
 
-export function renderChecksCard(doc: ServerChecksDoc | null, cb: ChecksCallbacks): HTMLElement {
-  const nameIn = el("input", { className: "input", placeholder: "Health endpoint name (e.g. API)", "aria-label": "Health endpoint name", maxLength: 80 });
-  const urlIn = el("input", { className: "input", placeholder: "https://example.com/health", "aria-label": "Health endpoint URL", type: "url" });
+export interface LocalProbeData {
+  allowedLocalProbes: string[];
+  result: LocalProbeResult | null;
+  activeUrl: string | null;
+  busy: boolean;
+}
+
+export function renderChecksCard(doc: ServerChecksDoc | null, cb: ChecksCallbacks, probeData?: LocalProbeData): HTMLElement {
+  const nameIn = el("input", {
+    className: "input input-search",
+    placeholder: "Health endpoint name (e.g. API)",
+    title: "Health endpoint name (e.g. API)",
+    "aria-label": "Health endpoint name",
+    maxLength: 80,
+    onInput: () => { nameIn.dataset.dirty = nameIn.value.trim() ? "true" : "false"; },
+  });
+  const urlIn = el("input", {
+    className: "input input-search",
+    placeholder: "https://example.com/health",
+    title: "Public HTTPS health check URL",
+    "aria-label": "Health endpoint URL",
+    type: "url",
+    onInput: () => { urlIn.dataset.dirty = urlIn.value.trim() ? "true" : "false"; },
+  });
   const statusIn = el("input", { className: "input", type: "number", value: "200", min: "200", max: "299", "aria-label": "Expected HTTP status code", style: "width:92px;" });
-  const addErr = el("div", { className: "banner err", hidden: true });
+  const addErr = el("div", { className: "banner err", role: "alert", hidden: true });
+
+  const localProbeSection = probeData && probeData.allowedLocalProbes.length > 0 && cb.onRunLocalProbe
+    ? el(
+        "div",
+        { style: "display:flex;flex-direction:column;gap:8px;padding-top:8px;border-top:1px solid var(--border);" },
+        el(
+          "div",
+          { className: "card-head" },
+          el("strong", null, t("access.localProbes")),
+          statusPill("accent", `${probeData.allowedLocalProbes.length} allowlisted`),
+        ),
+        el(
+          "div",
+          { className: "table-wrap" },
+          el(
+            "table",
+            { className: "data-table" },
+            el("thead", null, el("tr", null, el("th", null, "Loopback URL"), el("th", null, "Last probe"), el("th", null, el("span", { className: "sr-only" }, "Actions")))),
+            el(
+              "tbody",
+              null,
+              ...probeData.allowedLocalProbes.map((url) => {
+                const match = probeData.result?.url === url ? probeData.result : null;
+                return el(
+                  "tr",
+                  null,
+                  el("td", null, el("code", null, url)),
+                  el(
+                    "td",
+                    null,
+                    match
+                      ? statusPill(match.ok ? "ok" : "warn", `${match.status ?? "err"} · ${match.latencyMs} ms`)
+                      : statusPill("muted", "Not run"),
+                    match?.detail ? el("div", { className: "muted" }, match.detail) : null,
+                  ),
+                  el(
+                    "td",
+                    null,
+                    el(
+                      "button",
+                      {
+                        type: "button",
+                        className: "btn sm",
+                        disabled: probeData.busy,
+                        onClick: () => { void cb.onRunLocalProbe?.(url); },
+                      },
+                      probeData.busy && probeData.activeUrl === url ? t("common.loading") : t("access.runProbe"),
+                    ),
+                  ),
+                );
+              }),
+            ),
+          ),
+        ),
+      )
+    : null;
 
   return el(
     "section",
@@ -32,7 +111,7 @@ export function renderChecksCard(doc: ServerChecksDoc | null, cb: ChecksCallback
           el(
             "table",
             { className: "data-table" },
-            el("thead", null, el("tr", null, el("th", null, "Name"), el("th", null, "URL"), el("th", null, "Status"), el("th", null, ""))),
+            el("thead", null, el("tr", null, el("th", null, "Name"), el("th", null, "URL"), el("th", null, "Status"), el("th", null, el("span", { className: "sr-only" }, "Actions")))),
             el(
               "tbody",
               null,
@@ -68,6 +147,8 @@ export function renderChecksCard(doc: ServerChecksDoc | null, cb: ChecksCallback
             await cb.onAddCheck(nameIn.value.trim(), urlIn.value.trim(), Number(statusIn.value) || 200);
             nameIn.value = "";
             urlIn.value = "";
+            nameIn.dataset.dirty = "false";
+            urlIn.dataset.dirty = "false";
           } catch (err) {
             addErr.textContent = err instanceof Error ? err.message : String(err);
             addErr.hidden = false;
@@ -80,6 +161,7 @@ export function renderChecksCard(doc: ServerChecksDoc | null, cb: ChecksCallback
       el("button", { type: "submit", className: "btn sm" }, icon("plus", 14), "Enroll endpoint"),
     ),
     addErr,
+    localProbeSection,
   );
 }
 
@@ -128,7 +210,7 @@ export function renderRecoveryCard(
         el(
           "table",
           { className: "data-table" },
-          el("thead", null, el("tr", null, ...["Workload", "Coverage", "Artifact reference", "Backup date", "Restore drill", ""].map((h) => el("th", null, h)))),
+          el("thead", null, el("tr", null, el("th", null, "Workload"), el("th", null, "Coverage"), el("th", null, "Artifact reference"), el("th", null, "Backup date"), el("th", null, "Restore drill"), el("th", null, el("span", { className: "sr-only" }, "Actions")))),
           el(
             "tbody",
             null,

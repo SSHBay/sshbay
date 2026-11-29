@@ -185,11 +185,11 @@ pub async fn dispatch_command(state: Arc<AppState>, cmd: &str, args: Value) -> A
                 generation: i64,
             }
             let input: Input = parse_args(args)?;
+            state.store.delete_server(&input.server_id, input.generation)?;
             state.observations.disconnect(&input.server_id);
             state.terminals.close_for_server(&input.server_id);
             state.tunnels.stop_for_server(&input.server_id);
             state.actions.invalidate_server(&input.server_id);
-            state.store.delete_server(&input.server_id, input.generation)?;
             state.emit("fleet-changed", json!({ "serverId": input.server_id }));
             Ok(json!({ "deleted": true }))
         }
@@ -217,6 +217,7 @@ pub async fn dispatch_command(state: Arc<AppState>, cmd: &str, args: Value) -> A
                 state.tunnels.stop_for_server(&input.server_id);
             } else if !profile.access.interactive_shell {
                 state.terminals.close_for_server(&input.server_id);
+                state.tunnels.stop_non_local_for_server(&input.server_id);
             }
             state.emit("fleet-changed", json!({ "serverId": profile.id }));
             Ok(serde_json::to_value(profile).unwrap_or(Value::Null))
@@ -421,7 +422,13 @@ pub async fn dispatch_command(state: Arc<AppState>, cmd: &str, args: Value) -> A
             state.terminals.close(&input.session_id)?;
             Ok(json!({ "closed": true }))
         }
-        _ => Err(AppError::not_found("unknownCommand", format!("Unknown command: {cmd}"))),
+        _ => {
+            if let Some(res) = state.extensions.dispatch(state.extension_context(), cmd, args).await {
+                res
+            } else {
+                Err(AppError::not_found("unknownCommand", format!("Unknown command: {cmd}")))
+            }
+        }
     }
 }
 

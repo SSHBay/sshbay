@@ -26,6 +26,7 @@ fn disconnect_all_for_power(state: &AppState, reason: &'static str) {
     state.terminals.close_all();
     state.tunnels.stop_all();
     state.observations.disconnect_all();
+    state.actions.cancel_all_reconcilers();
     state.emit("power-locked", serde_json::json!({ "reason": reason }));
 }
 
@@ -58,7 +59,7 @@ mod imp {
         if let Some(reason) = disconnect_reason(msg, wparam) {
             let state = slot().lock().ok().and_then(|g| g.clone());
             if let Some(state) = state {
-                disconnect_all_for_power(&state, reason);
+                std::thread::spawn(move || disconnect_all_for_power(&state, reason));
             }
         } else if msg == WM_DESTROY {
             WTSUnRegisterSessionNotification(hwnd);

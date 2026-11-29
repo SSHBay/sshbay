@@ -99,6 +99,36 @@ pub fn build_powershell_command(project_root: &Path, alias: &str, services: &[St
     )
 }
 
+pub fn build_powershell_command_for_profile(
+    project_root: &Path,
+    profile: &crate::storage::ServerProfile,
+    services: &[String],
+) -> String {
+    let Some(ref direct) = profile.direct else {
+        return build_powershell_command(project_root, &profile.alias, services);
+    };
+    let script = project_root
+        .join("scripts")
+        .join("Install-UbuntuProductionActions.ps1");
+    let script_str = script.to_string_lossy();
+    let script_clean = script_str.strip_prefix(r"\\?\").unwrap_or(&script_str);
+    let mut parts = vec![
+        format!("pwsh -NoProfile -File {}", ps_single_quote(script_clean)),
+        format!("-HostName {}", ps_single_quote(&direct.host)),
+        format!("-User {}", ps_single_quote(&direct.user)),
+        format!("-Port {}", direct.port),
+    ];
+    if let Some(ref id) = direct.identity_file {
+        parts.push(format!("-IdentityFile {}", ps_single_quote(id)));
+    }
+    if let Some(ref pj) = direct.proxy_jump {
+        parts.push(format!("-ProxyJump {}", ps_single_quote(pj)));
+    }
+    parts.push(format!("-AllowedServices {}", ps_single_quote(&services.join(","))));
+    parts.push("-Apply".to_string());
+    parts.join(" ")
+}
+
 pub fn validate_services(requested: &[String]) -> AppResult<Vec<String>> {
     if requested.is_empty() || requested.len() > MAX_SERVICES {
         return Err(AppError::bad_request(
@@ -235,7 +265,7 @@ async fn probe_distro(
     let Ok(lease) = acquire_pinned_known_hosts(data_dir, &binding, &target.host_key) else {
         return (None, None);
     };
-    let cmd = "printf 'ID='; grep '^ID=' /etc/os-release 2>/dev/null | head -n1 | cut -d= -f2 | tr -d '\"'; printf 'PRETTY='; grep '^PRETTY_NAME=' /etc/os-release 2>/dev/null | head -n1 | cut -d= -f2- | tr -d '\"'";
+    let cmd = "printf 'ID=%s\\nPRETTY=%s\\n' \"$(grep '^ID=' /etc/os-release 2>/dev/null | head -n1 | cut -d= -f2 | tr -d '\"')\" \"$(grep '^PRETTY_NAME=' /etc/os-release 2>/dev/null | head -n1 | cut -d= -f2- | tr -d '\"')\"";
     let Ok(out) = run_ssh(&binding, Some(&lease.path), cmd, None, Duration::from_secs(6), 8192).await else {
         return (None, None);
     };
@@ -247,18 +277,7 @@ async fn probe_distro(
 
 fn build_helper_setup_hint(profile: &crate::storage::ServerProfile, services: &[String]) -> Option<String> {
     let root = find_project_root()?;
-    if profile.direct.is_none() {
-        return Some(build_powershell_command(&root, &profile.alias, services));
-    }
-    let sh_path = root.join("scripts/Install-UbuntuProductionActions.sh");
-    let sh_clean = sh_path.to_string_lossy().replace(r"\\?\", "");
-    let account = profile.target.as_ref().map(|t| t.account.as_str()).unwrap_or("ubuntu");
-    Some(format!(
-        "# Run on target Ubuntu server as root (or via ssh with interactive sudo):\nsudo /bin/sh '{}' {} . '{}'",
-        sh_clean,
-        account,
-        services.join(",")
-    ))
+    Some(build_powershell_command_for_profile(&root, profile, services))
 }
 
 pub async fn try_install_helper(
@@ -285,7 +304,7 @@ pub async fn try_install_helper(
             "Local production helper sources could not be located.",
         )
     })?;
-    let fallback_cmd = build_powershell_command(&project_root, &profile.alias, &services);
+    let fallback_cmd = build_powershell_command_for_profile(&project_root, &profile, &services);
 
     let fresh_binding = resolve_binding(&binding).await?;
     if fresh_binding.account != target.account || fresh_binding.endpoint() != target.endpoint {

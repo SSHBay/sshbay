@@ -77,33 +77,54 @@ fn is_disallowed_note_char(c: char) -> bool {
         )
 }
 
-pub fn set_server_notes(db_path: &Path, server_id: &str, notes: &str) -> AppResult<ServerProfile> {
-    let clean = validate_server_notes(notes)?;
+pub fn open_hardened_connection(db_path: &Path) -> AppResult<Connection> {
     let conn = Connection::open(db_path)?;
     conn.busy_timeout(std::time::Duration::from_secs(5))?;
+    conn.execute_batch(
+        "PRAGMA journal_mode = WAL;
+         PRAGMA synchronous = FULL;
+         PRAGMA trusted_schema = OFF;
+         PRAGMA secure_delete = ON;
+         PRAGMA foreign_keys = ON;",
+    )?;
+    Ok(conn)
+}
+
+pub fn set_server_notes(db_path: &Path, server_id: &str, notes: &str) -> AppResult<ServerProfile> {
+    let clean = validate_server_notes(notes)?;
+    let conn = open_hardened_connection(db_path)?;
     let stored: Option<String> = if clean.is_empty() { None } else { Some(clean) };
+    let now = chrono::Utc::now().to_rfc3339();
     let updated = conn.execute(
-        "UPDATE servers SET notes = ?1 WHERE id = ?2",
-        params![stored, server_id],
+        "UPDATE servers SET notes = ?1, updated_at = ?2 WHERE id = ?3",
+        params![stored, now, server_id],
     )?;
     if updated == 0 {
         return Err(AppError::not_found("serverNotFound", "Server profile not found."));
     }
-    drop(conn);
-    crate::storage::Store::open(db_path)?.get_server(server_id)
+    conn.query_row(
+        "SELECT id, display_name, alias, generation, policy_revision,
+                access_view, access_guided, access_shell,
+                target_host_key, target_machine_id, target_account, target_endpoint,
+                direct_host, direct_user, direct_port, direct_identity_file,
+                direct_proxy_jump, notes
+         FROM servers WHERE id = ?1",
+        params![server_id],
+        crate::storage_schema::map_server_row,
+    )
+    .optional()?
+    .ok_or_else(|| AppError::not_found("serverNotFound", "Server profile not found."))
 }
 
 pub fn get_meta_string(db_path: &Path, key: &str) -> AppResult<Option<String>> {
-    let conn = Connection::open(db_path)?;
-    conn.busy_timeout(std::time::Duration::from_secs(5))?;
+    let conn = open_hardened_connection(db_path)?;
     Ok(conn
         .query_row("SELECT value FROM app_meta WHERE key = ?1", params![key], |r| r.get(0))
         .optional()?)
 }
 
 pub fn set_meta_string(db_path: &Path, key: &str, value: &str) -> AppResult<()> {
-    let conn = Connection::open(db_path)?;
-    conn.busy_timeout(std::time::Duration::from_secs(5))?;
+    let conn = open_hardened_connection(db_path)?;
     conn.execute(
         "INSERT OR REPLACE INTO app_meta (key, value) VALUES (?1, ?2)",
         params![key, value],

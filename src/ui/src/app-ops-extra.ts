@@ -14,7 +14,7 @@ export interface ExtraOpsHost {
   attachTerminal: (info: TerminalSessionInfo) => void;
 }
 
-export function buildProcessCallbacks(host: ExtraOpsHost, serverId: string): ProcessPanelCallbacks {
+export function buildProcessCallbacks(host: ExtraOpsHost, serverId: string, generation?: number): ProcessPanelCallbacks {
   return {
     onFilterChange: (v) => { host.ctx.processState.filter = v; },
     onSortChange: (s) => { host.ctx.processState.sort = s; },
@@ -25,7 +25,7 @@ export function buildProcessCallbacks(host: ExtraOpsHost, serverId: string): Pro
       host.ctx.processState.confirmKillPid = null;
       host.renderBody();
     },
-    onSignal: (pid, action, nice) => signalProcessOp(host, serverId, pid, action, nice),
+    onSignal: (pid, action, nice) => signalProcessOp(host, serverId, generation, pid, action, nice),
     onConfirmKillPid: (pid) => { host.ctx.processState.confirmKillPid = pid; host.renderBody(); },
   };
 }
@@ -36,7 +36,7 @@ export function buildContainerCallbacks(host: ExtraOpsHost, serverId: string, ge
     onTabChange: (tab) => { setContainerSubTabOp(host, tab); },
     onInspect: (rt, id) => { void inspectContainerOp(host, serverId, rt, id); },
     onLogs: (rt, id, tail, ts) => { void containerLogsOp(host, serverId, rt, id, tail, ts); },
-    onAction: (rt, id, action) => containerActionOp(host, serverId, rt, id, action),
+    onAction: (rt, id, action) => containerActionOp(host, serverId, generation, rt, id, action),
     onExec: (rt, id) => { void openContainerExecOp(host, serverId, generation, rt, id); },
     onCloseDrawer: () => {
       host.ctx.containerState.inspect = null;
@@ -53,18 +53,24 @@ export async function inspectProcessOp(host: ExtraOpsHost, serverId: string, pid
   host.ctx.processState.confirmKillPid = null;
   host.renderBody();
   try {
-    host.ctx.processState.detail = await api.inspectProcess(serverId, pid);
+    const detail = await api.inspectProcess(serverId, pid);
+    if (host.ctx.serverId !== serverId || host.ctx.processState.inspectingPid !== pid) return;
+    host.ctx.processState.detail = detail;
   } catch (err) {
+    if (host.ctx.serverId !== serverId) return;
     host.flash("err", errMsg(err));
   } finally {
-    host.ctx.processState.loading = false;
-    host.renderBody();
+    if (host.ctx.serverId === serverId) {
+      host.ctx.processState.loading = false;
+      host.renderBody();
+    }
   }
 }
 
 export async function signalProcessOp(
   host: ExtraOpsHost,
   serverId: string,
+  generation: number | undefined,
   pid: number,
   action: "term" | "hup" | "kill" | "renice",
   niceValue?: number,
@@ -73,9 +79,14 @@ export async function signalProcessOp(
   host.ctx.processState.confirmKillPid = null;
   host.renderBody();
   try {
-    const res = await api.signalProcess(serverId, pid, action, niceValue);
+    const expectedStartTime = host.ctx.processState.detail?.pid === pid
+      ? host.ctx.processState.detail.startTime ?? undefined
+      : undefined;
+    const res = await api.signalProcess(serverId, pid, action, niceValue, generation, expectedStartTime);
+    if (host.ctx.serverId !== serverId) return;
     host.flash("ok", res.detail);
     await host.loadDiagnostics(serverId);
+    if (host.ctx.serverId !== serverId) return;
     if (action !== "renice") {
       host.ctx.processState.detail = null;
       host.ctx.processState.inspectingPid = null;
@@ -83,10 +94,13 @@ export async function signalProcessOp(
       await inspectProcessOp(host, serverId, pid);
     }
   } catch (err) {
+    if (host.ctx.serverId !== serverId) return;
     host.flash("err", errMsg(err));
   } finally {
-    host.ctx.processState.busy = false;
-    host.renderBody();
+    if (host.ctx.serverId === serverId) {
+      host.ctx.processState.busy = false;
+      host.renderBody();
+    }
   }
 }
 
@@ -97,23 +111,31 @@ export async function loadContainersOp(host: ExtraOpsHost, serverId: string): Pr
   host.ctx.containerState.loading = true;
   host.renderBody();
   try {
-    host.ctx.containerState.inventory = await api.listContainers(serverId);
+    const inv = await api.listContainers(serverId);
+    if (host.ctx.serverId !== serverId) return;
+    host.ctx.containerState.inventory = inv;
   } catch (err) {
+    if (host.ctx.serverId !== serverId) return;
     host.flash("err", errMsg(err));
   } finally {
-    host.ctx.containerState.loading = false;
-    host.renderBody();
+    if (host.ctx.serverId === serverId) {
+      host.ctx.containerState.loading = false;
+      host.renderBody();
+    }
   }
 }
 
 export async function inspectContainerOp(host: ExtraOpsHost, serverId: string, runtime: string, id: string): Promise<void> {
   host.ctx.containerState.logs = null;
   try {
-    host.ctx.containerState.inspect = await api.inspectContainer(serverId, runtime, id);
+    const inspect = await api.inspectContainer(serverId, runtime, id);
+    if (host.ctx.serverId !== serverId) return;
+    host.ctx.containerState.inspect = inspect;
   } catch (err) {
+    if (host.ctx.serverId !== serverId) return;
     host.flash("err", errMsg(err));
   }
-  host.renderBody();
+  if (host.ctx.serverId === serverId) host.renderBody();
 }
 
 export async function containerLogsOp(
@@ -126,16 +148,20 @@ export async function containerLogsOp(
 ): Promise<void> {
   host.ctx.containerState.inspect = null;
   try {
-    host.ctx.containerState.logs = await api.readContainerLogs(serverId, runtime, id, tail, timestamps);
+    const logs = await api.readContainerLogs(serverId, runtime, id, tail, timestamps);
+    if (host.ctx.serverId !== serverId) return;
+    host.ctx.containerState.logs = logs;
   } catch (err) {
+    if (host.ctx.serverId !== serverId) return;
     host.flash("err", errMsg(err));
   }
-  host.renderBody();
+  if (host.ctx.serverId === serverId) host.renderBody();
 }
 
 export async function containerActionOp(
   host: ExtraOpsHost,
   serverId: string,
+  generation: number,
   runtime: string,
   id: string,
   action: "start" | "stop" | "restart" | "pause" | "unpause" | "rm",
@@ -144,14 +170,18 @@ export async function containerActionOp(
   host.ctx.containerState.confirmKey = null;
   host.renderBody();
   try {
-    await api.containerAction(serverId, runtime, id, action);
+    await api.containerAction(serverId, runtime, id, action, generation);
+    if (host.ctx.serverId !== serverId) return;
     host.flash("ok", `Executed ${action} on container ${id}.`);
     await loadContainersOp(host, serverId);
   } catch (err) {
+    if (host.ctx.serverId !== serverId) return;
     host.flash("err", errMsg(err));
   } finally {
-    host.ctx.containerState.busyId = null;
-    host.renderBody();
+    if (host.ctx.serverId === serverId) {
+      host.ctx.containerState.busyId = null;
+      host.renderBody();
+    }
   }
 }
 

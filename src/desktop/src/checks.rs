@@ -5,7 +5,7 @@ use crate::error::{AppError, AppResult};
 use crate::storage::Store;
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
-use std::net::{IpAddr, ToSocketAddrs};
+use std::net::IpAddr;
 use std::time::{Duration, Instant};
 use uuid::Uuid;
 
@@ -152,8 +152,10 @@ pub async fn run_all_checks(store: &Store, server_id: &str) -> AppResult<ServerC
     for ep in &mut doc.endpoints {
         let started = Instant::now();
         let check_res = async {
-            let (host, resolved) = resolve_and_validate_public_https(&ep.url)?;
-            let mut builder = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none());
+            let (host, resolved) = resolve_and_validate_public_https(&ep.url).await?;
+            let mut builder = reqwest::Client::builder()
+                .no_proxy()
+                .redirect(reqwest::redirect::Policy::none());
             if let Some(addr) = resolved {
                 builder = builder.resolve(&host, addr);
             }
@@ -196,15 +198,35 @@ pub async fn run_all_checks(store: &Store, server_id: &str) -> AppResult<ServerC
 }
 
 pub fn validate_public_https_url(raw: &str) -> AppResult<()> {
-    let _ = parse_and_check_host(raw, false)?;
+    let _ = parse_url_host_static(raw)?;
     Ok(())
 }
 
-pub fn resolve_and_validate_public_https(raw: &str) -> AppResult<(String, Option<std::net::SocketAddr>)> {
-    parse_and_check_host(raw, true)
+pub async fn resolve_and_validate_public_https(raw: &str) -> AppResult<(String, Option<std::net::SocketAddr>)> {
+    let (host, port, is_ip) = parse_url_host_static(raw)?;
+    if is_ip {
+        return Ok((host, None));
+    }
+    let addrs = tokio::time::timeout(
+        Duration::from_millis(2500),
+        tokio::net::lookup_host((host.as_str(), port)),
+    )
+    .await
+    .map_err(|_| AppError::unavailable("probeFailed", "DNS lookup timed out for endpoint hostname."))?
+    .map_err(|_| AppError::unavailable("probeFailed", "Could not resolve endpoint hostname."))?;
+    let list: Vec<std::net::SocketAddr> = addrs.collect();
+    if list.is_empty() {
+        return Err(AppError::unavailable("probeFailed", "Hostname did not resolve to any IP address."));
+    }
+    for addr in &list {
+        if is_non_public_ip(addr.ip()) {
+            return Err(AppError::forbidden("privateEndpointDenied", "Hostname resolves to a private or loopback IP."));
+        }
+    }
+    Ok((host, Some(list[0])))
 }
 
-fn parse_and_check_host(raw: &str, require_dns: bool) -> AppResult<(String, Option<std::net::SocketAddr>)> {
+fn parse_url_host_static(raw: &str) -> AppResult<(String, u16, bool)> {
     let url = reqwest::Url::parse(raw.trim())
         .map_err(|_| AppError::bad_request("invalidEndpointOrigin", "Enter a valid HTTPS URL."))?;
     if url.scheme() != "https" || !url.username().is_empty() || url.password().is_some() {
@@ -220,57 +242,53 @@ fn parse_and_check_host(raw: &str, require_dns: bool) -> AppResult<(String, Opti
     let host = raw_host
         .strip_prefix('[')
         .and_then(|s| s.strip_suffix(']'))
-        .unwrap_or(raw_host);
+        .unwrap_or(raw_host)
+        .trim_end_matches('.');
     if let Ok(ip) = host.parse::<IpAddr>() {
         if is_non_public_ip(ip) {
             return Err(AppError::forbidden("privateEndpointDenied", "Private or loopback IP destinations are denied."));
         }
-        return Ok((host.to_string(), None));
+        return Ok((host.to_string(), port, true));
     }
     if host.eq_ignore_ascii_case("localhost") || host.ends_with(".local") || host.ends_with(".internal") {
         return Err(AppError::forbidden("privateEndpointDenied", "Private or loopback destinations are denied."));
     }
-    match (host, port).to_socket_addrs() {
-        Ok(addrs) => {
-            let list: Vec<std::net::SocketAddr> = addrs.collect();
-            if list.is_empty() {
-                if require_dns {
-                    return Err(AppError::unavailable("probeFailed", "Hostname did not resolve to any IP address."));
-                }
-                return Ok((host.to_string(), None));
-            }
-            for addr in &list {
-                if is_non_public_ip(addr.ip()) {
-                    return Err(AppError::forbidden("privateEndpointDenied", "Hostname resolves to a private or loopback IP."));
-                }
-            }
-            Ok((host.to_string(), Some(list[0])))
-        }
-        Err(_) if require_dns => Err(AppError::unavailable("probeFailed", "Could not resolve endpoint hostname.")),
-        Err(_) => Ok((host.to_string(), None)),
-    }
+    Ok((host.to_string(), port, false))
 }
 
 fn is_non_public_ip(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(v4) => {
+            let o = v4.octets();
             v4.is_loopback()
                 || v4.is_private()
                 || v4.is_link_local()
                 || v4.is_multicast()
                 || v4.is_unspecified()
                 || v4.is_broadcast()
-                || (v4.octets()[0] == 100 && (v4.octets()[1] & 0b1100_0000) == 64)
+                || o[0] == 0
+                || (o[0] == 100 && (o[1] & 0b1100_0000) == 64)
+                || (o[0] == 192 && o[1] == 0 && o[2] == 0)
+                || (o[0] == 198 && (o[1] == 18 || o[1] == 19))
+                || o[0] >= 240
         }
         IpAddr::V6(v6) => {
             if let Some(mapped) = v6.to_ipv4_mapped() {
                 return is_non_public_ip(IpAddr::V4(mapped));
             }
+            if let Some(compat) = v6.to_ipv4() {
+                return is_non_public_ip(IpAddr::V4(compat));
+            }
+            let s = v6.segments();
             v6.is_loopback()
                 || v6.is_unspecified()
                 || v6.is_multicast()
-                || (v6.segments()[0] & 0xfe00) == 0xfc00
-                || (v6.segments()[0] & 0xffc0) == 0xfe80
+                || (s[0] & 0xfe00) == 0xfc00
+                || (s[0] & 0xffc0) == 0xfe80
+                || (s[0] & 0xffc0) == 0xfec0
+                || s[0] == 0x2002
+                || (s[0] == 0x2001 && s[1] == 0)
+                || (s[0] == 0x0064 && s[1] == 0xff9b && (s[2] == 0 || s[2] == 1))
         }
     }
 }

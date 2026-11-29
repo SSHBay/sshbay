@@ -1,17 +1,7 @@
-import { el, icon, statusPill } from "../dom";
-import {
-  discoveredSubtitle,
-  humanizeAlias,
-  parseServerImportText,
-  parseSshCommand,
-  slugifyHandle,
-  type AddServerTab,
-} from "../server-import";
-import type {
-  DiscoveredSshHost,
-  ImportServersResult,
-  ServerImportDraft,
-} from "../types";
+import { el, icon } from "../dom";
+import { humanizeAlias, parseSshCommand, slugifyHandle, type AddServerTab } from "../server-import";
+import type { DiscoveredSshHost, ImportServersResult, ServerImportDraft } from "../types";
+import { renderDiscoverModalTab, renderImportModalTab } from "./add-server-tabs";
 import { createConnectionTester } from "./ssh-diag-panel";
 
 export interface AddServerCallbacks {
@@ -28,6 +18,7 @@ export function openAddServerDialog(
   initialTab: AddServerTab,
   cb: AddServerCallbacks,
 ): void {
+  document.querySelectorAll("dialog.modal").forEach((d) => d.remove());
   let discovered = [...initialDiscovered];
   const hasUnregistered = discovered.some((d) => !d.alreadyRegistered);
   let activeTab: AddServerTab = initialTab === "discover" && !hasUnregistered && aliases.length === 0 ? "direct" : initialTab;
@@ -83,10 +74,13 @@ export function openAddServerDialog(
   const dJump = el("input", { className: "input", maxLength: 253, placeholder: "Optional, e.g. bastion or ops@jump:22" });
   const dTag = tagSelect("Direct connection environment tag");
   let handleEdited = false;
+  let nameEdited = false;
+  dName.addEventListener("input", () => { nameEdited = Boolean(dName.value.trim()); });
   dHandle.addEventListener("input", () => { handleEdited = Boolean(dHandle.value.trim()); });
   dHost.addEventListener("input", () => {
-    if (!handleEdited && dHost.value.trim()) dHandle.value = slugifyHandle(dHost.value);
-    if (!dName.value.trim() && dHost.value.trim()) dName.value = humanizeAlias(dHost.value);
+    const val = dHost.value.trim();
+    if (!handleEdited && val) dHandle.value = slugifyHandle(val);
+    if (!nameEdited && val) dName.value = humanizeAlias(val);
     updatePinPreview();
   });
   dUser.addEventListener("input", updatePinPreview);
@@ -103,10 +97,8 @@ export function openAddServerDialog(
   const aName = el("input", { className: "input", required: true, maxLength: 80, placeholder: "e.g. Production EU" });
   const aAlias = el("input", { className: "input", required: true, maxLength: 63, placeholder: "e.g. prod-web-01" });
   const aTag = tagSelect("OpenSSH alias environment tag");
-
-  // Shared bulk-import state
+  const discTag = tagSelect("Discovered hosts environment tag");
   let importRaw = "";
-  let parsedImport = parseServerImportText("");
 
   function renderTabs(): void {
     const defs: [AddServerTab, string][] = [
@@ -133,125 +125,44 @@ export function openAddServerDialog(
 
   function renderTab(): void {
     renderTabs();
-    if (activeTab === "discover") renderDiscoverTab();
-    else if (activeTab === "direct") renderDirectTab();
+    if (activeTab === "discover") {
+      renderDiscoverModalTab({
+        discovered,
+        selected,
+        discTag,
+        getInteractiveShell: () => allowShell.checked,
+        onAddOne: cb.onAddOne,
+        onImportBatch: cb.onImportBatch,
+        onRefresh: async () => {
+          if (!cb.onRefreshDiscovery) return;
+          try {
+            discovered = await cb.onRefreshDiscovery();
+            renderTab();
+          } catch (err) {
+            showErr(err);
+          }
+        },
+        onClose: closeDialog,
+        onClearErr: () => { errBox.hidden = true; },
+        onError: showErr,
+        bodyHost,
+        footHost,
+      });
+    } else if (activeTab === "direct") renderDirectTab();
     else if (activeTab === "alias") renderAliasTab();
-    else renderImportTab();
-  }
-
-  function renderDiscoverTab(): void {
-    const discTag = tagSelect("Discovered hosts environment tag");
-    const unregistered = discovered.filter((d) => !d.alreadyRegistered);
-    const refreshBtn = el("button", {
-      type: "button",
-      className: "btn sm",
-      onClick: async () => {
-        if (!cb.onRefreshDiscovery) return;
-        refreshBtn.disabled = true;
-        try {
-          discovered = await cb.onRefreshDiscovery();
-          renderTab();
-        } catch (err) {
-          showErr(err);
-        } finally {
-          refreshBtn.disabled = false;
-        }
-      },
-    }, icon("refresh", 14), "Rescan ~/.ssh/config");
-
-    const listEl = discovered.length > 0
-      ? el(
-          "div",
-          { className: "discovery-list" },
-          ...discovered.map((host) => {
-            const keyPill = host.hostKeyStatus === "pinned"
-              ? statusPill("ok", "Pinned key")
-              : host.hostKeyStatus === "hashed"
-                ? statusPill("accent", "Hashed key")
-                : statusPill("warn", "Key not pinned");
-            const check = el("input", {
-              type: "checkbox",
-              disabled: host.alreadyRegistered,
-              checked: !host.alreadyRegistered && selected.has(host.alias),
-              "aria-label": `Select ${host.alias}`,
-              onChange: () => {
-                if (check.checked) selected.add(host.alias);
-                else selected.delete(host.alias);
-                renderDiscoverFoot();
-              },
-            });
-            let actionCell: HTMLElement;
-            if (host.alreadyRegistered) {
-              actionCell = statusPill("muted", "Added");
-            } else {
-              const addOneBtn = el("button", {
-                type: "button",
-                className: "btn primary sm",
-                onClick: async () => {
-                  errBox.hidden = true;
-                  addOneBtn.disabled = true;
-                  try {
-                    await cb.onAddOne(buildDraft(humanizeAlias(host.alias), host.alias, discTag.value));
-                    closeDialog();
-                  } catch (err) {
-                    showErr(err);
-                    addOneBtn.disabled = false;
-                  }
-                },
-              }, "Add");
-              actionCell = addOneBtn;
-            }
-            return el(
-              "div",
-              { className: "discovery-row" },
-              el("label", { className: "row-actions", style: "cursor:pointer;min-width:0;flex:1;" },
-                check,
-                el("div", { style: "min-width:0;" },
-                  el("div", null, el("strong", null, host.alias)),
-                  el("div", { className: "muted" }, discoveredSubtitle(host)),
-                ),
-              ),
-              el("div", { className: "row-actions" }, keyPill, actionCell),
-            );
-          }),
-        )
-      : el(
-          "div",
-          { className: "banner" },
-          el("span", null, "No literal Host entries were found in ~/.ssh/config or Include files yet. Use Quick connect for instant host:port setup, or switch to Import CSV / JSON."),
-        );
-
-    const tagRow = unregistered.length > 0 ? [el("label", { className: "field" }, "Assign tag on import (optional)", discTag)] : [];
-    bodyHost.replaceChildren(
-      el("div", { className: "row-actions", style: "justify-content:space-between;" },
-        el("span", { className: "muted" }, unregistered.length > 0 ? "Detected literal OpenSSH Host entries (read-only)." : "Configure hosts in ~/.ssh/config or add a Direct OpenSSH profile."),
-        refreshBtn,
-      ),
-      listEl,
-      ...tagRow,
-    );
-
-    const bulkBtn = el("button", { type: "button", className: "btn primary" }, "Import selected");
-    function renderDiscoverFoot(): void {
-      const picks = unregistered.filter((h) => selected.has(h.alias));
-      bulkBtn.disabled = picks.length === 0;
-      bulkBtn.textContent = picks.length > 0 ? `Import selected (${picks.length})` : "Import selected";
+    else {
+      renderImportModalTab({
+        getRaw: () => importRaw,
+        setRaw: (r) => { importRaw = r; },
+        getInteractiveShell: () => allowShell.checked,
+        onImportBatch: cb.onImportBatch,
+        onClose: closeDialog,
+        onClearErr: () => { errBox.hidden = true; },
+        onError: showErr,
+        bodyHost,
+        footHost,
+      });
     }
-    bulkBtn.addEventListener("click", async () => {
-      const picks = unregistered.filter((h) => selected.has(h.alias));
-      if (picks.length === 0) return;
-      errBox.hidden = true;
-      bulkBtn.disabled = true;
-      try {
-        await cb.onImportBatch(picks.map((h) => buildDraft(humanizeAlias(h.alias), h.alias, discTag.value)));
-        closeDialog();
-      } catch (err) {
-        showErr(err);
-        bulkBtn.disabled = false;
-      }
-    });
-    renderDiscoverFoot();
-    footHost.replaceChildren(el("button", { type: "button", className: "btn", onClick: closeDialog }, "Cancel"), bulkBtn);
   }
 
   function renderDirectTab(): void {
@@ -273,6 +184,7 @@ export function openAddServerDialog(
           return;
         }
         dName.value = parsed.value.displayName;
+        nameEdited = true;
         dHandle.value = parsed.value.alias;
         handleEdited = true;
         dHost.value = parsed.value.direct.host;
@@ -401,70 +313,6 @@ export function openAddServerDialog(
     bodyHost.replaceChildren(form);
     saveBtn.setAttribute("form", "sshbay-alias-form");
     footHost.replaceChildren(el("button", { type: "button", className: "btn", onClick: closeDialog }, "Cancel"), saveBtn);
-  }
-
-  function renderImportTab(): void {
-    const fileInput = el("input", {
-      type: "file",
-      accept: ".csv,.json,.txt",
-      className: "input",
-      "aria-label": "Choose CSV or JSON server file",
-      onChange: async () => {
-        const f = fileInput.files?.[0];
-        if (!f) return;
-        importRaw = await f.text();
-        textArea.value = importRaw;
-        refreshPreview();
-      },
-    });
-    const textArea = el("textarea", {
-      className: "input textarea",
-      value: importRaw,
-      placeholder: "name,host,user,port,tag\nProduction EU,203.0.113.10,ops,2222,Production\nStaging EU,203.0.113.20,deploy,22,Staging",
-      onInput: () => {
-        importRaw = textArea.value;
-        refreshPreview();
-      },
-    });
-    const previewHost = el("div", null);
-    const importBtn = el("button", { type: "button", className: "btn primary" }, "Import servers");
-
-    function refreshPreview(): void {
-      parsedImport = importRaw.trim() ? parseServerImportText(importRaw) : { items: [], warnings: [], errors: [] };
-      const nodes: HTMLElement[] = [];
-      for (const w of parsedImport.warnings) nodes.push(el("div", { className: "banner warn" }, w));
-      for (const e of parsedImport.errors) nodes.push(el("div", { className: "banner err" }, e));
-      if (parsedImport.items.length > 0) {
-        nodes.push(
-          el("div", { className: "banner ok" },
-            `${parsedImport.items.length} server(s) ready to import (${parsedImport.items.filter((i) => i.direct).length} direct OpenSSH, ${parsedImport.items.filter((i) => !i.direct).length} alias).`),
-        );
-      }
-      previewHost.replaceChildren(...nodes);
-      importBtn.disabled = parsedImport.items.length === 0 || parsedImport.errors.length > 0;
-      importBtn.textContent = parsedImport.items.length > 0 ? `Import ${parsedImport.items.length} servers` : "Import servers";
-    }
-
-    importBtn.addEventListener("click", async () => {
-      if (parsedImport.items.length === 0) return;
-      errBox.hidden = true;
-      importBtn.disabled = true;
-      try {
-        await cb.onImportBatch(parsedImport.items.map((i) => ({ ...i, interactiveShell: allowShell.checked })));
-        closeDialog();
-      } catch (err) {
-        showErr(err);
-        importBtn.disabled = false;
-      }
-    });
-
-    bodyHost.replaceChildren(
-      el("label", { className: "field" }, "Load local .csv or .json file", fileInput),
-      el("label", { className: "field" }, "Or paste CSV / JSON server list (passwords/secrets are always ignored)", textArea),
-      previewHost,
-    );
-    footHost.replaceChildren(el("button", { type: "button", className: "btn", onClick: closeDialog }, "Cancel"), importBtn);
-    refreshPreview();
   }
 
   dialog.addEventListener("cancel", () => dialog.remove());

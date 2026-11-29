@@ -26,14 +26,29 @@ pub struct RemoteFileDownloadResult {
 }
 
 pub fn sanitize_filename_segment(raw: &str, fallback: &str) -> String {
-    let cleaned: String = raw
+    let mut cleaned: String = raw
         .trim()
+        .trim_end_matches('.')
         .chars()
         .map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') { c } else { '_' })
         .take(80)
         .collect();
+    cleaned = cleaned.trim_end_matches('.').to_string();
+    let stem_upper = cleaned
+        .split('.')
+        .next()
+        .unwrap_or("")
+        .to_ascii_uppercase();
+    let reserved = matches!(
+        stem_upper.as_str(),
+        "CON" | "PRN" | "AUX" | "NUL"
+            | "COM1" | "COM2" | "COM3" | "COM4" | "COM5" | "COM6" | "COM7" | "COM8" | "COM9"
+            | "LPT1" | "LPT2" | "LPT3" | "LPT4" | "LPT5" | "LPT6" | "LPT7" | "LPT8" | "LPT9"
+    );
     if cleaned.is_empty() || cleaned == "." || cleaned == ".." || cleaned.chars().all(|c| c == '.') {
         fallback.to_string()
+    } else if reserved {
+        format!("_{cleaned}")
     } else {
         cleaned
     }
@@ -62,6 +77,35 @@ pub fn allocate_non_clobbering_path(dir: &Path, filename: &str) -> AppResult<Pat
     Err(AppError::conflict("downloadPathBusy", "Could not allocate a unique download filename."))
 }
 
+fn write_unique_file(dir: &Path, filename: &str, bytes: &[u8]) -> AppResult<PathBuf> {
+    use std::io::Write;
+    std::fs::create_dir_all(dir)?;
+    let safe = sanitize_filename_segment(filename, "download.bin");
+    let path_obj = Path::new(&safe);
+    let stem = path_obj.file_stem().and_then(|s| s.to_str()).unwrap_or("file");
+    let ext = path_obj.extension().and_then(|s| s.to_str());
+    for i in 0..1000u32 {
+        let name = if i == 0 {
+            safe.clone()
+        } else {
+            match ext {
+                Some(e) if !e.is_empty() => format!("{stem}-{i}.{e}"),
+                _ => format!("{stem}-{i}"),
+            }
+        };
+        let candidate = dir.join(name);
+        match std::fs::OpenOptions::new().write(true).create_new(true).open(&candidate) {
+            Ok(mut f) => {
+                f.write_all(bytes)?;
+                return Ok(candidate);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e.into()),
+        }
+    }
+    Err(AppError::conflict("downloadPathBusy", "Could not allocate a unique download filename."))
+}
+
 pub async fn download_remote_file(
     data_dir: &Path,
     store: &Store,
@@ -81,18 +125,22 @@ pub async fn download_remote_file(
     let py = format!(
         r#"import base64, hashlib, json, os, stat
 target = os.path.realpath(json.loads({path_json:?}))
-st = os.stat(target)
-if not stat.S_ISREG(st.st_mode):
-    raise ValueError('not a regular file')
-if st.st_size > {MAX_DOWNLOAD_BYTES}:
-    raise ValueError('file exceeds 16 MiB cap')
 h = hashlib.sha256()
 chunks = []
+total = 0
 with open(target, 'rb') as f:
+    st = os.fstat(f.fileno())
+    if not stat.S_ISREG(st.st_mode):
+        raise ValueError('not a regular file')
+    if st.st_size > {MAX_DOWNLOAD_BYTES}:
+        raise ValueError('file exceeds 16 MiB cap')
     while True:
         buf = f.read(65536)
         if not buf:
             break
+        total += len(buf)
+        if total > {MAX_DOWNLOAD_BYTES}:
+            raise ValueError('file exceeds 16 MiB cap')
         h.update(buf)
         chunks.append(buf)
 raw = b''.join(chunks)
@@ -125,8 +173,7 @@ print(json.dumps({{'path': target, 'size': len(raw), 'sha256': h.hexdigest(), 'b
     let base_dir = dirs::download_dir().unwrap_or_else(|| data_dir.join("downloads"));
     let alias_dir = sanitize_filename_segment(&profile.alias, "server");
     let raw_name = Path::new(&remote_path).file_name().and_then(|s| s.to_str()).unwrap_or("file.bin");
-    let dest = allocate_non_clobbering_path(&base_dir.join("SSHBay-Downloads").join(alias_dir), raw_name)?;
-    std::fs::write(&dest, &bytes)?;
+    let dest = write_unique_file(&base_dir.join("SSHBay-Downloads").join(alias_dir), raw_name, &bytes)?;
 
     Ok(RemoteFileDownloadResult {
         remote_path,
@@ -145,6 +192,9 @@ mod tests {
         assert_eq!(sanitize_filename_segment("../etc/passwd", "f"), ".._etc_passwd");
         assert_eq!(sanitize_filename_segment("..", "f"), "f");
         assert_eq!(sanitize_filename_segment(".", "f"), "f");
+        assert_eq!(sanitize_filename_segment("CON.txt", "f"), "_CON.txt");
+        assert_eq!(sanitize_filename_segment("NUL", "f"), "_NUL");
+        assert_eq!(sanitize_filename_segment("nginx.conf.", "f"), "nginx.conf");
         assert_eq!(sanitize_filename_segment("nginx.conf", "f"), "nginx.conf");
     }
 

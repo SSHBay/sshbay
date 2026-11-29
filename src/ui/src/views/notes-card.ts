@@ -1,4 +1,5 @@
 import { el, statusPill } from "../dom";
+import { t } from "../i18n";
 
 export function renderNotesCard(
   serverId: string,
@@ -15,10 +16,11 @@ export function renderNotesCard(
   });
   const count = el("span", { className: "muted" }, `${initial.length} / 2000`);
   const err = el("div", { className: "banner err", role: "alert", hidden: true });
-  const saveBtn = el("button", { type: "submit", className: "btn sm" }, "Save notes");
+  const saveBtn = el("button", { type: "submit", className: "btn sm" }, t("overview.saveNotes"));
 
   area.addEventListener("input", () => {
     count.textContent = `${area.value.length} / 2000`;
+    area.dataset.dirty = area.value !== initial ? "true" : "false";
   });
 
   return el(
@@ -27,7 +29,7 @@ export function renderNotesCard(
     el(
       "div",
       { className: "card-head" },
-      el("div", null, el("h2", null, "Operator notes & runbook"), el("div", { className: "muted" }, "Stored locally in SQLite without credentials.")),
+      el("div", null, el("h2", null, `${t("overview.notes")} & runbook`), el("div", { className: "muted" }, "Stored locally in SQLite without credentials.")),
       statusPill("muted", "Secret-free"),
     ),
     el(
@@ -40,6 +42,7 @@ export function renderNotesCard(
           saveBtn.disabled = true;
           try {
             await onSave(area.value);
+            area.dataset.dirty = "false";
           } catch (e) {
             err.textContent = e instanceof Error ? e.message : String(e);
             err.hidden = false;

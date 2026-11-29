@@ -32,16 +32,22 @@ impl Store {
     }
 
     fn conn(&self) -> AppResult<Connection> {
-        let conn = Connection::open(&self.path)?;
-        conn.busy_timeout(std::time::Duration::from_secs(5))?;
-        conn.execute_batch(
-            "PRAGMA journal_mode = WAL;
-             PRAGMA synchronous = FULL;
-             PRAGMA trusted_schema = OFF;
-             PRAGMA secure_delete = ON;
-             PRAGMA foreign_keys = ON;",
-        )?;
-        Ok(conn)
+        crate::storage_v3::open_hardened_connection(&self.path)
+    }
+
+    fn fetch_server_on(conn: &Connection, id: &str) -> AppResult<ServerProfile> {
+        conn.query_row(
+            "SELECT id, display_name, alias, generation, policy_revision,
+                    access_view, access_guided, access_shell,
+                    target_host_key, target_machine_id, target_account, target_endpoint,
+                    direct_host, direct_user, direct_port, direct_identity_file,
+                    direct_proxy_jump, notes
+             FROM servers WHERE id = ?1",
+            params![id],
+            map_server_row,
+        )
+        .optional()?
+        .ok_or_else(|| AppError::not_found("serverNotFound", "Server profile not found."))
     }
 
     pub fn list_servers(&self) -> AppResult<Vec<ServerProfile>> {
@@ -64,18 +70,7 @@ impl Store {
 
     pub fn get_server(&self, id: &str) -> AppResult<ServerProfile> {
         let conn = self.conn()?;
-        conn.query_row(
-            "SELECT id, display_name, alias, generation, policy_revision,
-                    access_view, access_guided, access_shell,
-                    target_host_key, target_machine_id, target_account, target_endpoint,
-                    direct_host, direct_user, direct_port, direct_identity_file,
-                    direct_proxy_jump, notes
-             FROM servers WHERE id = ?1",
-            params![id],
-            map_server_row,
-        )
-        .optional()?
-        .ok_or_else(|| AppError::not_found("serverNotFound", "Server profile not found."))
+        Self::fetch_server_on(&conn, id)
     }
 
     pub fn add_server(&self, display_name: &str, alias: &str) -> AppResult<ServerProfile> {
@@ -90,12 +85,13 @@ impl Store {
     ) -> AppResult<ServerProfile> {
         let (name, alias) = validate_profile_input(display_name, alias)?;
         let direct = validate_direct_opt(direct)?;
-        let conn = self.conn()?;
-        let count: i64 = conn.query_row("SELECT COUNT(*) FROM servers", [], |r| r.get(0))?;
+        let mut conn = self.conn()?;
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let count: i64 = tx.query_row("SELECT COUNT(*) FROM servers", [], |r| r.get(0))?;
         if count as usize >= MAX_SERVERS {
             return Err(AppError::conflict("profileLimit", "The maximum number of registered servers (128) has been reached."));
         }
-        let dup: Option<String> = conn
+        let dup: Option<String> = tx
             .query_row("SELECT id FROM servers WHERE lower(alias) = lower(?1)", params![&alias], |r| r.get(0))
             .optional()?;
         if dup.is_some() {
@@ -103,15 +99,17 @@ impl Store {
         }
         let id = Uuid::new_v4().to_string();
         let now = Utc::now().to_rfc3339();
-        conn.execute(
+        tx.execute(
             "INSERT INTO servers (id, display_name, alias, generation, policy_revision,
               access_view, access_guided, access_shell,
               direct_host, direct_user, direct_port, direct_identity_file, direct_proxy_jump, created_at, updated_at)
              VALUES (?1, ?2, ?3, 1, 1, 1, 0, 0, ?4, ?5, ?6, ?7, ?8, ?9, ?9)",
             params![&id, &name, &alias, direct.as_ref().map(|d| d.host.as_str()), direct.as_ref().map(|d| d.user.as_str()), direct.as_ref().map(|d| i64::from(d.port)), direct.as_ref().and_then(|d| d.identity_file.as_deref()), direct.as_ref().and_then(|d| d.proxy_jump.as_deref()), &now],
         )?;
-        conn.execute("INSERT OR REPLACE INTO app_meta (key, value) VALUES ('seeded_default', '1')", [])?;
-        self.get_server(&id)
+        tx.execute("INSERT OR REPLACE INTO app_meta (key, value) VALUES ('seeded_default', '1')", [])?;
+        let created = Self::fetch_server_on(&tx, &id)?;
+        tx.commit()?;
+        Ok(created)
     }
 
     pub fn edit_server(&self, id: &str, generation: i64, display_name: &str, alias: &str) -> AppResult<(ServerProfile, bool)> {
@@ -129,12 +127,13 @@ impl Store {
     ) -> AppResult<(ServerProfile, bool)> {
         let (name, alias) = validate_profile_input(display_name, alias)?;
         let direct = validate_direct_opt(direct)?;
-        let current = self.get_server(id)?;
+        let mut conn = self.conn()?;
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let current = Self::fetch_server_on(&tx, id)?;
         if current.generation != generation {
             return Err(AppError::conflict("staleGeneration", "The server profile has changed. Reload the server list."));
         }
-        let conn = self.conn()?;
-        let dup: Option<String> = conn
+        let dup: Option<String> = tx
             .query_row("SELECT id FROM servers WHERE lower(alias) = lower(?1) AND id != ?2", params![&alias, id], |r| r.get(0))
             .optional()?;
         if dup.is_some() {
@@ -142,22 +141,30 @@ impl Store {
         }
         let target_changed = current.alias != alias || current.direct != direct;
         let now = Utc::now().to_rfc3339();
-        if target_changed {
-            conn.execute(
+        let rows = if target_changed {
+            tx.execute(
                 "UPDATE servers SET display_name=?1, alias=?2, generation=generation+1, policy_revision=policy_revision+1,
                  access_guided=0, access_shell=0,
                  target_host_key=NULL, target_machine_id=NULL, target_account=NULL, target_endpoint=NULL,
-                 direct_host=?3, direct_user=?4, direct_port=?5, direct_identity_file=?6, direct_proxy_jump=?7, updated_at=?8 WHERE id=?9",
-                params![&name, &alias, direct.as_ref().map(|d| d.host.as_str()), direct.as_ref().map(|d| d.user.as_str()), direct.as_ref().map(|d| i64::from(d.port)), direct.as_ref().and_then(|d| d.identity_file.as_deref()), direct.as_ref().and_then(|d| d.proxy_jump.as_deref()), &now, id],
-            )?;
+                 direct_host=?3, direct_user=?4, direct_port=?5, direct_identity_file=?6, direct_proxy_jump=?7, updated_at=?8
+                 WHERE id=?9 AND generation=?10",
+                params![&name, &alias, direct.as_ref().map(|d| d.host.as_str()), direct.as_ref().map(|d| d.user.as_str()), direct.as_ref().map(|d| i64::from(d.port)), direct.as_ref().and_then(|d| d.identity_file.as_deref()), direct.as_ref().and_then(|d| d.proxy_jump.as_deref()), &now, id, generation],
+            )?
         } else {
-            conn.execute("UPDATE servers SET display_name=?1, updated_at=?2 WHERE id=?3", params![&name, &now, id])?;
+            tx.execute("UPDATE servers SET display_name=?1, updated_at=?2 WHERE id=?3 AND generation=?4", params![&name, &now, id, generation])?
+        };
+        if rows != 1 {
+            return Err(AppError::conflict("staleGeneration", "The server profile has changed."));
         }
-        Ok((self.get_server(id)?, target_changed))
+        let updated = Self::fetch_server_on(&tx, id)?;
+        tx.commit()?;
+        Ok((updated, target_changed))
     }
 
     pub fn set_access(&self, id: &str, generation: i64, policy_revision: i64, access: ServerAccess) -> AppResult<ServerProfile> {
-        let current = self.get_server(id)?;
+        let mut conn = self.conn()?;
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let current = Self::fetch_server_on(&tx, id)?;
         if current.generation != generation {
             return Err(AppError::conflict("staleGeneration", "The server profile has changed."));
         }
@@ -168,52 +175,65 @@ impl Store {
             return Ok(current);
         }
         let now = Utc::now().to_rfc3339();
-        let conn = self.conn()?;
-        conn.execute(
-            "UPDATE servers SET policy_revision=policy_revision+1, access_view=?1, access_guided=?2, access_shell=?3, updated_at=?4 WHERE id=?5",
-            params![i32::from(access.view), i32::from(access.guided_actions), i32::from(access.interactive_shell), &now, id],
+        let rows = tx.execute(
+            "UPDATE servers SET policy_revision=policy_revision+1, access_view=?1, access_guided=?2, access_shell=?3, updated_at=?4
+             WHERE id=?5 AND generation=?6 AND policy_revision=?7",
+            params![i32::from(access.view), i32::from(access.guided_actions), i32::from(access.interactive_shell), &now, id, generation, policy_revision],
         )?;
-        self.get_server(id)
+        if rows != 1 {
+            return Err(AppError::conflict("stalePolicy", "The access policy has changed. Reload the server profile."));
+        }
+        let updated = Self::fetch_server_on(&tx, id)?;
+        tx.commit()?;
+        Ok(updated)
     }
 
     pub fn bind_or_check_target(&self, id: &str, target: &VerifiedTarget) -> AppResult<(ServerProfile, bool)> {
-        let current = self.get_server(id)?;
+        let mut conn = self.conn()?;
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let current = Self::fetch_server_on(&tx, id)?;
         let now = Utc::now().to_rfc3339();
-        let conn = self.conn()?;
         if let Some(existing) = &current.target {
             if existing != target {
-                conn.execute(
+                tx.execute(
                     "UPDATE servers SET generation=generation+1, policy_revision=policy_revision+1,
                      access_guided=0, access_shell=0,
                      target_host_key=?1, target_machine_id=?2, target_account=?3, target_endpoint=?4,
-                     updated_at=?5 WHERE id=?6",
-                    params![&target.host_key, &target.machine_id, &target.account, &target.endpoint, &now, id],
+                     updated_at=?5 WHERE id=?6 AND generation=?7",
+                    params![&target.host_key, &target.machine_id, &target.account, &target.endpoint, &now, id, current.generation],
                 )?;
-                return Ok((self.get_server(id)?, true));
+                let updated = Self::fetch_server_on(&tx, id)?;
+                tx.commit()?;
+                return Ok((updated, true));
             }
             return Ok((current, false));
         }
-        conn.execute(
+        tx.execute(
             "UPDATE servers SET target_host_key=?1, target_machine_id=?2, target_account=?3, target_endpoint=?4,
-             updated_at=?5 WHERE id=?6",
+             updated_at=?5 WHERE id=?6 AND target_host_key IS NULL",
             params![&target.host_key, &target.machine_id, &target.account, &target.endpoint, &now, id],
         )?;
-        Ok((self.get_server(id)?, false))
+        let updated = Self::fetch_server_on(&tx, id)?;
+        tx.commit()?;
+        Ok((updated, false))
     }
 
     pub fn delete_server(&self, id: &str, generation: i64) -> AppResult<()> {
-        let current = self.get_server(id)?;
+        let mut conn = self.conn()?;
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let current = Self::fetch_server_on(&tx, id)?;
         if current.generation != generation {
             return Err(AppError::conflict("staleGeneration", "The server profile has changed. Reload the server list."));
         }
-        let mut conn = self.conn()?;
-        let tx = conn.transaction()?;
         tx.execute("DELETE FROM metric_rollups WHERE server_id = ?1", params![id])?;
         tx.execute("DELETE FROM checks_config WHERE server_id = ?1", params![id])?;
         tx.execute("DELETE FROM operations WHERE server_id = ?1", params![id])?;
         tx.execute("DELETE FROM server_tags WHERE server_id = ?1", params![id])?;
         tx.execute("DELETE FROM tunnel_presets WHERE server_id = ?1", params![id])?;
-        tx.execute("DELETE FROM servers WHERE id = ?1", params![id])?;
+        let deleted = tx.execute("DELETE FROM servers WHERE id = ?1 AND generation = ?2", params![id, generation])?;
+        if deleted != 1 {
+            return Err(AppError::conflict("staleGeneration", "The server profile has changed."));
+        }
         tx.execute("INSERT OR REPLACE INTO app_meta (key, value) VALUES ('seeded_default', '1')", [])?;
         tx.commit()?;
         Ok(())

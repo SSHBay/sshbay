@@ -102,7 +102,7 @@ function renderPresetsCard(connected: boolean, tunnels: TunnelInfo[], presets: T
     ),
     fileIn,
     presets.length > 0
-      ? el("div", { className: "table-wrap" }, el("table", { className: "data-table" }, el("thead", null, el("tr", null, ...["Preset", "Local", "Remote", "Status", ""].map((h) => el("th", null, h)))), el("tbody", null, ...rows)))
+      ? el("div", { className: "table-wrap" }, el("table", { className: "data-table" }, el("thead", null, el("tr", null, el("th", null, "Preset"), el("th", null, "Local"), el("th", null, "Remote"), el("th", null, "Status"), el("th", null, el("span", { className: "sr-only" }, "Actions")))), el("tbody", null, ...rows)))
       : el("p", { className: "muted" }, "No saved tunnel presets for this server yet."),
     err,
   );
@@ -132,21 +132,22 @@ export function renderNetworkView(
 
   const modeSel = el(
     "select",
-    { className: "input", "aria-label": "Tunnel mode", style: "width:165px;" },
+    { className: "select", "aria-label": "Tunnel mode", style: "width:165px;" },
     el("option", { value: "local" }, "Local (-L)"),
     el("option", { value: "remote" }, "Remote (-R)"),
     el("option", { value: "dynamic" }, "Dynamic SOCKS5 (-D)"),
   );
-  const localIn = el("input", { className: "input", type: "number", min: "1", max: "65535", placeholder: "Local port (e.g. 15432)", "aria-label": "Local port", style: "width:170px;" });
-  const rHostIn = el("input", { className: "input", value: "127.0.0.1", placeholder: "Remote host", "aria-label": "Remote host", style: "width:140px;" });
-  const rPortIn = el("input", { className: "input", type: "number", min: "1", max: "65535", placeholder: "Remote port (e.g. 5432)", "aria-label": "Remote port", style: "width:170px;" });
-  const labelIn = el("input", { className: "input", placeholder: "Label (e.g. Postgres)", "aria-label": "Tunnel label", maxLength: 60, style: "width:155px;" });
+  const localIn = el("input", { className: "input", type: "number", min: "1", max: "65535", placeholder: "Local port (e.g. 15432)", title: "Local port on Windows", "aria-label": "Local port", style: "width:175px;" });
+  const rHostIn = el("input", { className: "input", value: "127.0.0.1", placeholder: "127.0.0.1", title: "Target host (127.0.0.1)", "aria-label": "Remote host", style: "width:140px;" });
+  const rPortIn = el("input", { className: "input", type: "number", min: "1", max: "65535", placeholder: "Remote port (e.g. 5432)", title: "Remote service port", "aria-label": "Remote port", style: "width:175px;" });
+  const labelIn = el("input", { className: "input", placeholder: "Label (e.g. Postgres)", title: "Human label for tunnel", "aria-label": "Tunnel label", maxLength: 60, style: "width:160px;" });
   modeSel.addEventListener("change", () => {
     const mode = modeSel.value as TunnelMode;
     const isDyn = mode === "dynamic";
     rHostIn.disabled = isDyn;
     rPortIn.disabled = isDyn;
     localIn.placeholder = isDyn ? "SOCKS5 port (e.g. 1080)" : mode === "remote" ? "Local target port" : "Local port (e.g. 15432)";
+    rHostIn.placeholder = "127.0.0.1";
     rPortIn.placeholder = mode === "remote" ? "Remote bind port (>=1024)" : "Remote port (e.g. 5432)";
   });
   const tunnelErr = el("div", { className: "banner err", role: "alert", hidden: true });
@@ -181,7 +182,7 @@ export function renderNetworkView(
           el(
             "table",
             { className: "data-table" },
-            el("thead", null, el("tr", null, el("th", null, "Tunnel"), el("th", null, "Local"), el("th", null, "Remote"), el("th", null, "Status"), el("th", null, ""))),
+            el("thead", null, el("tr", null, el("th", null, "Tunnel"), el("th", null, "Local"), el("th", null, "Remote"), el("th", null, "Status"), el("th", null, el("span", { className: "sr-only" }, "Actions")))),
             el(
               "tbody",
               null,

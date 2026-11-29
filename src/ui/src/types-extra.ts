@@ -112,6 +112,16 @@ export interface ProcessDetail {
   sockets: string[];
   protected: boolean;
   protectedReason: string | null;
+  startTime?: string | null;
+}
+
+export interface LocalProbeResult {
+  url: string;
+  status: number | null;
+  ok: boolean;
+  latencyMs: number;
+  detail: string;
+  bodyPreview?: string;
 }
 
 export interface ProcessSignalResult {

@@ -19,6 +19,7 @@ import type {
   HostDiagnostics,
   ImportServersResult,
   LiveServerSnapshot,
+  LocalProbeResult,
   MetricHistoryResponse,
   MetricRange,
   ProcessDetail,
@@ -143,15 +144,43 @@ export const api = {
     call<{ timezone: TimezonePref; locale: string }>("set_ui_prefs", patch),
   inspectProcess: (serverId: string, pid: number) =>
     call<ProcessDetail>("inspect_process", { serverId, pid }),
-  signalProcess: (serverId: string, pid: number, action: "term" | "hup" | "kill" | "renice", niceValue?: number) =>
-    call<ProcessSignalResult>("signal_process", { serverId, pid, action, ...(niceValue !== undefined ? { niceValue } : {}) }),
+  signalProcess: (
+    serverId: string,
+    pid: number,
+    action: "term" | "hup" | "kill" | "renice",
+    niceValue?: number,
+    generation?: number,
+    expectedStartTime?: string,
+  ) =>
+    call<ProcessSignalResult>("signal_process", {
+      serverId,
+      pid,
+      action,
+      ...(niceValue !== undefined ? { niceValue } : {}),
+      ...(generation !== undefined ? { generation } : {}),
+      ...(expectedStartTime ? { expectedStartTime } : {}),
+    }),
   listContainers: (serverId: string) => call<ContainerInventory>("list_containers", { serverId }),
   inspectContainer: (serverId: string, runtime: string, containerId: string) =>
     call<ContainerInspect>("inspect_container", { serverId, runtime, containerId }),
   readContainerLogs: (serverId: string, runtime: string, containerId: string, tail: number, timestamps: boolean) =>
     call<ContainerLogs>("read_container_logs", { serverId, runtime, containerId, tail, timestamps }),
-  containerAction: (serverId: string, runtime: string, containerId: string, action: string) =>
-    call("container_action", { serverId, runtime, containerId, action }),
+  containerAction: (
+    serverId: string,
+    runtime: string,
+    containerId: string,
+    action: string,
+    generation?: number,
+  ) =>
+    call("container_action", {
+      serverId,
+      runtime,
+      containerId,
+      action,
+      ...(generation !== undefined ? { generation } : {}),
+    }),
+  runLocalProbe: (serverId: string, url: string) =>
+    call<LocalProbeResult>("run_local_probe", { serverId, url }),
   openContainerExec: (serverId: string, generation: number, runtime: string, containerId: string) =>
     call<TerminalSessionInfo>("open_container_exec", { serverId, generation, runtime, containerId, cols: 110, rows: 32 }),
   getUpdateSettings: () => call<AppUpdateSettings>("get_update_settings"),

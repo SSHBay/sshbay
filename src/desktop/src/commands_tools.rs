@@ -1,7 +1,6 @@
 //! Extended Open Source tool commands (SSH connection tests, downloads, backup, notes, prefs, updater).
 
 use crate::backup;
-use crate::commands::make_dispatch;
 use crate::containers;
 use crate::error::{AppError, AppResult};
 use crate::file_transfer;
@@ -140,12 +139,29 @@ pub async fn dispatch_tools(state: Arc<AppState>, cmd: &str, args: Value) -> Opt
         "signal_process" => {
             #[derive(Deserialize)]
             #[serde(rename_all = "camelCase")]
-            struct Input { server_id: String, pid: u32, action: String, nice_value: Option<i32> }
+            struct Input {
+                server_id: String,
+                generation: Option<i64>,
+                pid: u32,
+                action: String,
+                nice_value: Option<i32>,
+                expected_start_time: Option<String>,
+            }
             let input: Input = match parse(args) { Ok(v) => v, Err(e) => return Some(Err(e)) };
             Some(
-                processes::signal_process(&state.data_dir, &state.store, &state.observations, &input.server_id, input.pid, &input.action, input.nice_value)
-                    .await
-                    .map(|r| serde_json::to_value(r).unwrap_or(Value::Null)),
+                processes::signal_process(
+                    &state.data_dir,
+                    &state.store,
+                    &state.observations,
+                    &input.server_id,
+                    input.generation,
+                    input.pid,
+                    &input.action,
+                    input.nice_value,
+                    input.expected_start_time.as_deref(),
+                )
+                .await
+                .map(|r| serde_json::to_value(r).unwrap_or(Value::Null)),
             )
         }
         "list_containers" => {
@@ -192,12 +208,25 @@ pub async fn dispatch_tools(state: Arc<AppState>, cmd: &str, args: Value) -> Opt
         "container_action" => {
             #[derive(Deserialize)]
             #[serde(rename_all = "camelCase")]
-            struct Input { server_id: String, runtime: String, container_id: String, action: String }
+            struct Input {
+                server_id: String,
+                generation: Option<i64>,
+                runtime: String,
+                container_id: String,
+                action: String,
+            }
             let input: Input = match parse(args) { Ok(v) => v, Err(e) => return Some(Err(e)) };
             Some(
-                containers::run_container_action(&state.data_dir, &state.store, &state.observations, &input.server_id, &input.runtime, &input.container_id, &input.action)
+                containers::run_container_action(&state.data_dir, &state.store, &state.observations, &input.server_id, input.generation, &input.runtime, &input.container_id, &input.action)
                     .await,
             )
+        }
+        "run_local_probe" => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct Input { server_id: String, url: String }
+            let input: Input = match parse(args) { Ok(v) => v, Err(e) => return Some(Err(e)) };
+            Some(state.actions.run_local_probe(&input.server_id, &input.url).await)
         }
         "open_container_exec" => {
             #[derive(Deserialize)]
@@ -230,10 +259,7 @@ pub async fn dispatch_tools(state: Arc<AppState>, cmd: &str, args: Value) -> Opt
             .await;
             Some(res)
         }
-        _ => {
-            let _ = make_dispatch;
-            None
-        }
+        _ => None,
     }
 }
 

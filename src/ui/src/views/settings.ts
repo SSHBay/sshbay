@@ -14,6 +14,7 @@ import type {
   WebAccessStatus,
   WorkspaceBackupImportResult,
 } from "../types";
+import { renderInlineHelp } from "./help-panel";
 import { renderProSettingsSections, type ProSettingsCallbacks } from "./pro-settings";
 import {
   renderLanguageRow,
@@ -75,6 +76,18 @@ export function renderSettingsView(
   const tooltip =
     "Serves this live SSHBay session to a browser with a secret access token. By default it listens only on 127.0.0.1; to reach it from another machine, forward the port over an SSH tunnel.";
 
+  const portErr = el("div", { className: "banner err", role: "alert", hidden: true, style: "margin:0 16px 12px;" });
+  const validatePort = (): number | null => {
+    const p = Number.parseInt(portInput.value, 10);
+    if (!Number.isFinite(p) || p < 0 || p > 65535 || (p > 0 && p < 1024)) {
+      portErr.textContent = "Port must be 0 (automatic) or between 1024 and 65535.";
+      portErr.hidden = false;
+      return null;
+    }
+    portErr.hidden = true;
+    return p;
+  };
+
   const switchBtn = el("button", {
     type: "button",
     role: "switch",
@@ -82,8 +95,8 @@ export function renderSettingsView(
     "aria-checked": enabled ? "true" : "false",
     "aria-label": "Serve in browser",
     onClick: () => {
-      const p = Number.parseInt(portInput.value, 10);
-      void cb.onToggleWebAccess(!enabled, Number.isFinite(p) && p >= 0 && p <= 65535 ? p : 47323);
+      const p = validatePort();
+      if (p !== null) void cb.onToggleWebAccess(!enabled, p);
     },
   });
 
@@ -93,19 +106,19 @@ export function renderSettingsView(
       type: "button",
       className: "btn sm",
       onClick: () => {
-        const p = Number.parseInt(portInput.value, 10);
-        if (!Number.isFinite(p) || p < 0 || p > 65535) return;
-        void cb.onToggleWebAccess(enabled, p);
+        const p = validatePort();
+        if (p !== null) void cb.onToggleWebAccess(enabled, p);
       },
     },
-    "Apply",
+    t("common.apply"),
   );
 
-  const copyUrlBtn = el("button", { type: "button", className: "btn sm" }, icon("copy", 13), "Copy secret link");
+  const copyLbl = el("span", null, "Copy secret link");
+  const copyUrlBtn = el("button", { type: "button", className: "btn sm" }, icon("copy", 13), copyLbl);
   if (web?.url) {
     const url = web.url;
     copyUrlBtn.addEventListener("click", async () => {
-      if (await copyTextSafe(url)) copyUrlBtn.textContent = "Copied";
+      if (await copyTextSafe(url)) copyLbl.textContent = t("common.copied");
     });
   }
 
@@ -165,7 +178,8 @@ export function renderSettingsView(
           ),
         )
       : null,
-    web?.lastError ? el("div", { className: "banner err", style: "margin:12px 16px;" }, web.lastError) : null,
+    web?.lastError ? el("div", { className: "banner err", role: "alert", style: "margin:12px 16px;" }, web.lastError) : null,
+    portErr,
   );
 
   const cpuIn = el("input", {
@@ -241,7 +255,11 @@ export function renderSettingsView(
       el(
         "div",
         { className: "tabs" },
-        ...(["dark", "light", "system"] as const).map((mode) =>
+        ...([
+          ["dark", t("settings.themeDark")],
+          ["light", t("settings.themeLight")],
+          ["system", t("settings.themeSystem")],
+        ] as const).map(([mode, label]) =>
           el(
             "button",
             {
@@ -250,7 +268,7 @@ export function renderSettingsView(
               "aria-pressed": theme === mode ? "true" : "false",
               onClick: () => cb.onThemeChange(mode),
             },
-            mode.charAt(0).toUpperCase() + mode.slice(1),
+            label,
           ),
         ),
       ),
@@ -322,7 +340,7 @@ export function renderSettingsView(
     ? renderProSettingsSections(proStatus, proWebhooks, proLastExport, cb)
     : [editionGroup];
 
-  return el("div", { className: "main-inner" }, webGroup, alertsGroup, appearanceGroup, retentionGroup, updaterGroup, backupGroup, ...proOrEditionSections);
+  return el("div", { className: "main-inner" }, webGroup, alertsGroup, appearanceGroup, retentionGroup, updaterGroup, backupGroup, ...proOrEditionSections, renderInlineHelp("settings"));
 }
 
 function clampPct(raw: string, fallback: number): number {

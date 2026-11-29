@@ -73,6 +73,7 @@ pub struct WebAccessManager {
     asset_loader: Option<AssetFn>,
     events_tx: broadcast::Sender<(String, Value)>,
     state: Mutex<ManagerState>,
+    apply_lock: tokio::sync::Mutex<()>,
 }
 
 impl WebAccessManager {
@@ -89,6 +90,7 @@ impl WebAccessManager {
             asset_loader,
             events_tx,
             state: Mutex::new(ManagerState { config, running: None, last_error: None }),
+            apply_lock: tokio::sync::Mutex::new(()),
         }
     }
 
@@ -132,6 +134,10 @@ impl WebAccessManager {
         port: u16,
         dispatch: DispatchFn,
     ) -> AppResult<WebAccessStatus> {
+        if enabled && port != 0 && port < 1024 {
+            return Err(AppError::bad_request("invalidWebPort", "Web Access port must be 0 (auto) or between 1024 and 65535."));
+        }
+        let _apply_guard = self.apply_lock.lock().await;
         let cfg = WebServerConfig { enabled, port };
         save_config(&self.data_dir, cfg)?;
         if let Some(prev) = self.stop_inner() {

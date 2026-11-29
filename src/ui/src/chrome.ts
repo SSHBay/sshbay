@@ -1,4 +1,4 @@
-import { brandMark, el, icon, statusPill } from "./dom";
+import { brandMark, el, icon, isProductionTag, statusPill } from "./dom";
 import { t } from "./i18n";
 import type { LiveServerSnapshot, ServerProfile, WebAccessStatus } from "./types";
 
@@ -125,6 +125,7 @@ export function renderSidebar(target: HTMLElement, s: ChromeState, cb: ChromeCal
   ];
 
   if (s.snap) {
+    const isProd = isProductionTag(s.serverTags[s.snap.profile.id]);
     const dotColor =
       s.snap.connection.state === "connected"
         ? "var(--ok)"
@@ -164,7 +165,13 @@ export function renderSidebar(target: HTMLElement, s: ChromeState, cb: ChromeCal
             "aria-expanded": s.serverNavOpen ? "true" : "false",
             onClick: cb.onToggleServerNav,
           },
-          el("span", { className: "nav-collapse-label" }, el("span", { className: "dot", style: `color:${dotColor}` }), s.snap.profile.displayName),
+          el(
+            "span",
+            { className: "nav-collapse-label" },
+            el("span", { className: "dot", style: `color:${dotColor}` }),
+            s.snap.profile.displayName,
+            isProd ? el("span", { className: "prod-badge" }, "PROD") : null,
+          ),
           el("span", { "aria-hidden": "true" }, s.serverNavOpen ? "▾" : "▸"),
         ),
         ...navItems,
@@ -172,44 +179,46 @@ export function renderSidebar(target: HTMLElement, s: ChromeState, cb: ChromeCal
     );
   }
 
-  sections.push(
+  const navWrap = el("nav", { "aria-label": "Primary navigation", style: "display:flex;flex-direction:column;gap:14px;flex:1;min-height:0;" }, ...sections);
+
+  const footer = el(
+    "div",
+    { className: "sidebar-footer" },
+    el(
+      "button",
+      { type: "button", className: "nav-btn", "aria-current": s.view === "pro" ? "page" : undefined, onClick: () => cb.onNavigate("pro") },
+      icon("pro", 15),
+      t("nav.pro"),
+      el("span", { className: "spacer" }),
+      el("span", { className: "nav-badge" }, "Pro"),
+    ),
+    el(
+      "button",
+      { type: "button", className: "nav-btn", "aria-current": s.view === "settings" ? "page" : undefined, onClick: () => cb.onNavigate("settings") },
+      icon("settings", 15),
+      t("nav.settings"),
+      el("span", { className: "spacer" }),
+      s.webAccess?.running ? statusPill("ok", "Web") : null,
+    ),
     el(
       "div",
-      { className: "sidebar-footer" },
+      { className: "footer-row" },
+      el("span", { className: "muted" }, "127.0.0.1 · Local"),
       el(
         "button",
-        { type: "button", className: "nav-btn", "aria-current": s.view === "pro" ? "page" : undefined, onClick: () => cb.onNavigate("pro") },
-        icon("pro", 15),
-        t("nav.pro"),
-        el("span", { className: "spacer" }),
-        el("span", { className: "nav-badge" }, "Pro"),
-      ),
-      el(
-        "button",
-        { type: "button", className: "nav-btn", "aria-current": s.view === "settings" ? "page" : undefined, onClick: () => cb.onNavigate("settings") },
-        icon("settings", 15),
-        t("nav.settings"),
-        el("span", { className: "spacer" }),
-        s.webAccess?.running ? statusPill("ok", "Web") : null,
-      ),
-      el(
-        "div",
-        { className: "footer-row" },
-        el("span", { className: "muted" }, "127.0.0.1 · Local"),
-        el(
-          "button",
-          { type: "button", className: "icon-btn", title: "Switch dark / light theme", "aria-label": "Switch theme", onClick: cb.onToggleTheme },
-          icon(s.resolvedTheme === "light" ? "moon" : "sun", 15),
-        ),
+        { type: "button", className: "icon-btn", title: "Switch dark / light theme", "aria-label": "Switch theme", onClick: cb.onToggleTheme },
+        icon(s.resolvedTheme === "light" ? "moon" : "sun", 15),
       ),
     ),
   );
 
-  target.replaceChildren(...sections);
+  target.replaceChildren(navWrap, footer);
 }
 
 export function renderTopbar(target: HTMLElement, s: ChromeState, cb: ChromeCallbacks): void {
   const isGlobalView = s.view === "fleet" || s.view === "settings" || s.view === "pro";
+  const isProd = Boolean(s.snap && !isGlobalView && isProductionTag(s.serverTags[s.snap.profile.id]));
+  target.classList.toggle("env-prod", isProd);
   const navEntry = SERVER_NAV.find((n) => n.id === s.view);
   const pageTitle =
     s.view === "fleet"
@@ -252,6 +261,7 @@ export function renderTopbar(target: HTMLElement, s: ChromeState, cb: ChromeCall
       s.snap && !isGlobalView
         ? el("span", { className: "topbar-chip" }, `${s.snap.connection.account ? `${s.snap.connection.account}@` : ""}${s.snap.connection.endpoint ?? s.snap.profile.alias}`)
         : null,
+      isProd ? statusPill("warn", t("topbar.prodBadge")) : null,
     ),
     el(
       "div",

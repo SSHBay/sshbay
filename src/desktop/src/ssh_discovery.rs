@@ -173,7 +173,7 @@ fn parse_config_file(
     if !visited.insert(canonical) {
         return;
     }
-    let Ok(content) = std::fs::read_to_string(file_path) else { return };
+    let Ok(content) = read_bounded_text(file_path, 1_048_576) else { return };
     let rel_source = file_path
         .strip_prefix(ssh_dir)
         .ok()
@@ -252,7 +252,7 @@ fn parse_config_file(
             }
             "identityfile" => {
                 if let Some(id_path) = split_ssh_tokens(val).into_iter().next() {
-                    if id_path.len() <= 260 && !id_path.chars().any(is_unsafe_path_char) {
+                    if id_path.len() <= 260 && !id_path.starts_with('-') && !id_path.chars().any(is_unsafe_path_char) {
                         for a in &active_aliases {
                             if let Some(e) = entries.get_mut(a) {
                                 if e.identity_file.is_none() {
@@ -315,7 +315,7 @@ fn glob_eq(pat: &str, text: &str) -> bool {
 fn load_known_hosts_index(ssh_dir: &Path) -> KnownHostsIndex {
     let mut idx = KnownHostsIndex::default();
     for name in ["known_hosts", "known_hosts2"] {
-        let Ok(content) = std::fs::read_to_string(ssh_dir.join(name)) else { continue };
+        let Ok(content) = read_bounded_text(&ssh_dir.join(name), 2_097_152) else { continue };
         for raw in content.lines() {
             let line = raw.trim();
             if line.is_empty() || line.starts_with('#') {
@@ -404,6 +404,12 @@ pub fn split_ssh_tokens(input: &str) -> Vec<String> {
         out.push(cur);
     }
     out
+}
+
+fn read_bounded_text(path: &Path, limit: usize) -> std::io::Result<String> {
+    let meta = std::fs::metadata(path)?;
+    if !meta.is_file() || meta.len() > limit as u64 { return Err(std::io::Error::other("skipped")); }
+    std::fs::read_to_string(path)
 }
 
 fn is_unsafe_path_char(c: char) -> bool {

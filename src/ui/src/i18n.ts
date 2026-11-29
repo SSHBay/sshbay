@@ -5,29 +5,57 @@ export type { LocalePack } from "./i18n-catalogs";
 const LOCALE_STORAGE_KEY = "sshbay_locale";
 const CUSTOM_LOCALES_KEY = "sshbay_custom_locales";
 const LOCALE_RE = /^[a-zA-Z]{2,3}(?:-[a-zA-Z0-9]{2,8}){0,3}$/;
+const FORBIDDEN_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 
 let activeLocale = "en";
+let cachedCustomLocales: LocalePack[] | null = null;
+
+function sanitizeStrings(raw: Record<string, unknown>): Record<string, string> {
+  const clean = Object.create(null) as Record<string, string>;
+  for (const [k, v] of Object.entries(raw)) {
+    if (!FORBIDDEN_KEYS.has(k) && typeof v === "string" && k.length <= 80) {
+      clean[k] = v.slice(0, 400);
+    }
+  }
+  return clean;
+}
 
 function readCustomLocales(): LocalePack[] {
+  if (cachedCustomLocales !== null) return cachedCustomLocales;
   try {
     const raw = localStorage.getItem(CUSTOM_LOCALES_KEY);
-    if (!raw) return [];
+    if (!raw) {
+      cachedCustomLocales = [];
+      return cachedCustomLocales;
+    }
     const parsed: unknown = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return [];
-    return parsed.filter(isValidLocalePack);
+    if (!Array.isArray(parsed)) {
+      cachedCustomLocales = [];
+      return cachedCustomLocales;
+    }
+    cachedCustomLocales = parsed
+      .filter(isValidLocalePack)
+      .map((p) => ({
+        ...p,
+        dir: p.dir === "rtl" ? "rtl" : "ltr",
+        strings: sanitizeStrings(p.strings as unknown as Record<string, unknown>),
+      }));
+    return cachedCustomLocales;
   } catch {
-    return [];
+    cachedCustomLocales = [];
+    return cachedCustomLocales;
   }
 }
 
 function writeCustomLocales(packs: LocalePack[]): void {
+  cachedCustomLocales = packs;
   try {
     localStorage.setItem(CUSTOM_LOCALES_KEY, JSON.stringify(packs));
   } catch { /* ignore storage quota errors */ }
 }
 
 function isValidLocalePack(v: unknown): v is LocalePack {
-  if (!v || typeof v !== "object") return false;
+  if (!v || typeof v !== "object" || Array.isArray(v)) return false;
   const o = v as Record<string, unknown>;
   return (
     typeof o.code === "string" &&
@@ -36,7 +64,8 @@ function isValidLocalePack(v: unknown): v is LocalePack {
     o.name.trim().length > 0 &&
     typeof o.nativeName === "string" &&
     Boolean(o.strings) &&
-    typeof o.strings === "object"
+    typeof o.strings === "object" &&
+    !Array.isArray(o.strings)
   );
 }
 
@@ -50,6 +79,10 @@ export function listLocales(): LocalePack[] {
 
 export function getLocale(): string {
   return activeLocale;
+}
+
+export function activeIntlLocale(): string {
+  return activeLocale === "en" ? "en-GB" : activeLocale;
 }
 
 export function getActiveLocalePack(): LocalePack {
@@ -87,8 +120,11 @@ export function applyDocumentLocale(): void {
 }
 
 export function t(key: string, vars?: Record<string, string | number>): string {
+  if (FORBIDDEN_KEYS.has(key)) return key;
   const pack = getActiveLocalePack();
-  let text = pack.strings[key] ?? EN_STRINGS[key] ?? key;
+  const fromPack = Object.prototype.hasOwnProperty.call(pack.strings, key) ? pack.strings[key] : undefined;
+  const fromEn = Object.prototype.hasOwnProperty.call(EN_STRINGS, key) ? EN_STRINGS[key] : undefined;
+  let text = fromPack ?? fromEn ?? key;
   if (vars) {
     for (const [k, v] of Object.entries(vars)) {
       text = text.replaceAll(`{${k}}`, String(v));
@@ -110,7 +146,7 @@ export function exportEnglishTemplateJson(): string {
 
 export function importCustomLocaleJson(raw: string): LocalePack {
   const parsed: unknown = JSON.parse(raw);
-  if (!parsed || typeof parsed !== "object") {
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
     throw new Error("Expected a JSON language object.");
   }
   const obj = parsed as Record<string, unknown>;
@@ -125,12 +161,7 @@ export function importCustomLocaleJson(raw: string): LocalePack {
   if (!rawStrings || typeof rawStrings !== "object" || Array.isArray(rawStrings)) {
     throw new Error("Language JSON must contain a `strings` object.");
   }
-  const cleanStrings: Record<string, string> = {};
-  for (const [k, v] of Object.entries(rawStrings as Record<string, unknown>)) {
-    if (typeof v === "string" && k.length <= 80) {
-      cleanStrings[k] = v.slice(0, 400);
-    }
-  }
+  const cleanStrings = sanitizeStrings(rawStrings as Record<string, unknown>);
   const pack: LocalePack = { code, name, nativeName, dir, strings: cleanStrings };
   const next = readCustomLocales().filter((p) => p.code.toLowerCase() !== code.toLowerCase());
   next.push(pack);

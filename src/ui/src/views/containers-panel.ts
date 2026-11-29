@@ -20,6 +20,7 @@ export interface ContainerPanelState {
 }
 
 export interface ContainerPanelCallbacks {
+  isProd?: boolean;
   onRefresh: () => void;
   onTabChange: (tab: ContainerSubTab) => void;
   onInspect: (runtime: string, id: string) => void;
@@ -87,8 +88,9 @@ export function renderContainersPanel(
   ];
   const filterIn = el("input", {
     type: "search",
-    className: "input",
+    className: "input input-search",
     placeholder: "Filter containers or stacks...",
+    title: "Filter containers or stacks...",
     "aria-label": "Filter containers",
     value: state.search,
     onInput: () => {
@@ -139,7 +141,7 @@ export function renderContainersPanel(
                       !running && !paused ? el("button", { type: "button", className: "btn primary sm", disabled, onClick: () => { void cb.onAction(c.runtime, c.id, "start"); } }, "Start") : null,
                       running
                         ? state.confirmKey === stopKey
-                          ? el("button", { type: "button", className: "btn danger sm", disabled, onClick: () => { void cb.onAction(c.runtime, c.id, "stop"); } }, "Confirm stop")
+                          ? el("button", { type: "button", className: "btn danger sm", disabled, onClick: () => { void cb.onAction(c.runtime, c.id, "stop"); } }, cb.isProd ? "Confirm stop (Production)" : "Confirm stop")
                           : el("button", { type: "button", className: "btn sm", disabled, onClick: () => cb.onConfirmKey(stopKey) }, "Stop")
                         : null,
                       running ? el("button", { type: "button", className: "btn sm", disabled, onClick: () => { void cb.onAction(c.runtime, c.id, "restart"); } }, "Restart") : null,
@@ -147,7 +149,7 @@ export function renderContainersPanel(
                       paused ? el("button", { type: "button", className: "btn primary sm", disabled, onClick: () => { void cb.onAction(c.runtime, c.id, "unpause"); } }, "Unpause") : null,
                       !running
                         ? state.confirmKey === rmKey
-                          ? el("button", { type: "button", className: "btn danger sm", disabled, onClick: () => { void cb.onAction(c.runtime, c.id, "rm"); } }, "Confirm remove")
+                          ? el("button", { type: "button", className: "btn danger sm", disabled, onClick: () => { void cb.onAction(c.runtime, c.id, "rm"); } }, cb.isProd ? "Confirm remove (Production)" : "Confirm remove")
                           : el("button", { type: "button", className: "btn danger sm", disabled, onClick: () => cb.onConfirmKey(rmKey) }, "Remove")
                         : null,
                       el("button", { type: "button", className: "btn sm", onClick: () => cb.onInspect(c.runtime, c.id) }, t("common.inspect")),
@@ -225,12 +227,14 @@ export function renderContainersPanel(
     const pre = el("pre", { className: "log-box" });
     const logSearchIn = el("input", {
       type: "search",
-      className: "input",
+      className: "input input-search",
       placeholder: "Filter log lines...",
+      title: "Filter log lines...",
       "aria-label": "Filter container log lines",
       value: state.logsSearch,
       onInput: () => { state.logsSearch = logSearchIn.value; renderLogLines(); },
     });
+    const logCopyLbl = el("span", null, t("common.copy"));
     const renderLogLines = () => {
       const needle = state.logsSearch.trim().toLowerCase();
       const filtered = needle ? l.lines.filter((line) => line.toLowerCase().includes(needle)) : l.lines;
@@ -249,8 +253,8 @@ export function renderContainersPanel(
           { className: "row-actions" },
           logSearchIn,
           el("select", { className: "select", "aria-label": "Tail lines", onChange: (ev: Event) => { state.logsTail = Number((ev.currentTarget as HTMLSelectElement).value); cb.onLogs(l.runtime, l.containerId, state.logsTail, state.logsTimestamps); } }, ...[60, 120, 200, 500].map((n) => el("option", { value: n, selected: state.logsTail === n }, `${n} lines`))),
-          el("button", { type: "button", className: "btn sm", onClick: () => { void copyTextSafe(l.lines.join("\n")); } }, icon("copy", 13), "Copy"),
-          el("button", { type: "button", className: "btn sm", onClick: () => cb.onLogs(l.runtime, l.containerId, state.logsTail, state.logsTimestamps) }, icon("refresh", 13), "Reload"),
+          el("button", { type: "button", className: "btn sm", onClick: () => { void copyTextSafe(l.lines.join("\n")).then((ok) => { if (ok) logCopyLbl.textContent = t("common.copied"); }); } }, icon("copy", 13), logCopyLbl),
+          el("button", { type: "button", className: "btn sm", onClick: () => cb.onLogs(l.runtime, l.containerId, state.logsTail, state.logsTimestamps) }, icon("refresh", 13), t("common.reload")),
           el("button", { type: "button", className: "btn ghost sm", onClick: cb.onCloseDrawer }, t("common.close")),
         ),
       ),

@@ -13,6 +13,7 @@ export interface ProcessPanelState {
 }
 
 export interface ProcessPanelCallbacks {
+  isProd?: boolean;
   onFilterChange: (filter: string) => void;
   onSortChange: (sort: ProcessPanelState["sort"]) => void;
   onInspect: (pid: number) => void;
@@ -34,11 +35,11 @@ export function renderProcessesPanel(
   const tableHost = el("div", null);
   const filterIn = el("input", {
     type: "search",
-    className: "input",
-    placeholder: "Filter processes (cmd, user, PID)...",
+    className: "input input-search",
+    placeholder: t("network.filterProcesses"),
+    title: t("network.filterProcesses"),
     "aria-label": "Filter processes",
     value: state.filter,
-    style: "width:210px;",
     onInput: () => {
       state.filter = filterIn.value;
       cb.onFilterChange(state.filter);
@@ -86,7 +87,7 @@ export function renderProcessesPanel(
         el(
           "table",
           { className: "data-table" },
-          el("thead", null, el("tr", null, el("th", null, "PID"), el("th", null, "Command"), el("th", null, "User"), el("th", null, "CPU"), el("th", null, "Mem"), el("th", null, ""))),
+          el("thead", null, el("tr", null, el("th", null, "PID"), el("th", null, "Command"), el("th", null, "User"), el("th", null, "CPU"), el("th", null, "Mem"), el("th", null, el("span", { className: "sr-only" }, "Actions")))),
           el(
             "tbody",
             null,
@@ -160,8 +161,8 @@ export function renderProcessesPanel(
           ? el(
               "span",
               { className: "row-actions" },
-              el("button", { type: "button", className: "btn danger sm", disabled: actionDisabled, onClick: () => { void cb.onSignal(d.pid, "kill"); } }, "Confirm SIGKILL"),
-              el("button", { type: "button", className: "btn ghost sm", onClick: () => cb.onConfirmKillPid(null) }, "Cancel"),
+              el("button", { type: "button", className: "btn danger sm", disabled: actionDisabled, onClick: () => { void cb.onSignal(d.pid, "kill"); } }, cb.isProd ? "Confirm SIGKILL (Production)" : "Confirm SIGKILL"),
+              el("button", { type: "button", className: "btn ghost sm", onClick: () => cb.onConfirmKillPid(null) }, t("common.cancel")),
             )
           : el("button", { type: "button", className: "btn danger sm", disabled: actionDisabled, onClick: () => cb.onConfirmKillPid(d.pid) }, "Force SIGKILL"),
       ),

@@ -1,0 +1,213 @@
+import { DEFAULT_THRESHOLDS } from "./app-actions";
+import * as appOpsExtra from "./app-ops-extra";
+import type { ThemePref, ViewId } from "./chrome";
+import { FALLBACK_EDITION_INFO } from "./pro-catalog";
+import type { AddServerTab } from "./server-import";
+import type {
+  AlertThresholds,
+  AppUpdateCheckResult,
+  AppUpdateSettings,
+  AuditExportResult,
+  ChangePlan,
+  DiscoveredSshHost,
+  EditionInfo,
+  ExtensionDescriptor,
+  HostDiagnostics,
+  LiveServerSnapshot,
+  LocalProbeResult,
+  MetricHistoryResponse,
+  MetricRange,
+  ProductionHelperInstallResult,
+  ProductionHelperStatus,
+  ProStatus,
+  ProWebhook,
+  RemoteDirListing,
+  RemoteFilePreview,
+  RetentionStatus,
+  ServerAccess,
+  ServerChecksDoc,
+  ServerDetailPayload,
+  ServerImportDraft,
+  ServerProfile,
+  TerminalSessionInfo,
+  TimezonePref,
+  TunnelInfo,
+  TunnelPreset,
+  WebAccessStatus,
+  WorkloadItem,
+  WorkspaceBackupImportResult,
+} from "./types";
+import { createInitialContainerState, type ContainerPanelState } from "./views/containers-panel";
+import { createInitialProcessState, type ProcessPanelState } from "./views/processes-panel";
+import type { UpdatesState } from "./views/updates";
+import type { WorkloadsState } from "./views/workloads";
+
+export interface RouterContext {
+  view: ViewId;
+  serverId: string | null;
+  fleet: LiveServerSnapshot[];
+  discoveredHosts: DiscoveredSshHost[];
+  detail: ServerDetailPayload | null;
+  plans: Map<string, ChangePlan>;
+  helperStatus: ProductionHelperStatus | null;
+  helperLoading: boolean;
+  helperBusy: boolean;
+  helperSelected: string[];
+  helperResult: ProductionHelperInstallResult | null;
+  accessDraft: ServerAccess | null;
+  checks: ServerChecksDoc | null;
+  localProbeResult: LocalProbeResult | null;
+  localProbeUrl: string | null;
+  localProbeBusy: boolean;
+  tunnels: TunnelInfo[];
+  tunnelPresets: TunnelPreset[];
+  metricRange: MetricRange;
+  metricHistory: MetricHistoryResponse | null;
+  metricHistoryLoading: boolean;
+  hostDiag: HostDiagnostics | null;
+  diagLoading: boolean;
+  remoteDir: RemoteDirListing | null;
+  remotePreview: RemoteFilePreview | null;
+  filesLoading: boolean;
+  serverTags: Record<string, string>;
+  thresholds: AlertThresholds;
+  webAccess: WebAccessStatus | null;
+  retention: RetentionStatus | null;
+  fleetSearch: string;
+  fleetTagFilter: string;
+  workloadsState: WorkloadsState;
+  updatesState: UpdatesState;
+  busy: boolean;
+  theme: ThemePref;
+  timezone: TimezonePref;
+  locale: string;
+  processState: ProcessPanelState;
+  containerState: ContainerPanelState;
+  updateSettings: AppUpdateSettings | null;
+  updateResult: AppUpdateCheckResult | null;
+  updateChecking: boolean;
+  updateInstalling: boolean;
+  lastBackupImport: WorkspaceBackupImportResult | null;
+  backupBusy: boolean;
+  edition: EditionInfo;
+  extensions: ExtensionDescriptor[];
+  proStatus: ProStatus | null;
+  proWebhooks: ProWebhook[];
+  proLastExport: AuditExportResult | null;
+}
+
+export interface RouterActions {
+  render: () => void;
+  renderBody: () => void;
+  navigate: (view: ViewId, serverId?: string) => void;
+  flash: (tone: "ok" | "err" | "warn", text: string) => void;
+  setTheme: (theme: ThemePref) => void;
+  openProUrl: () => Promise<void>;
+  openAddModal: (tab?: AddServerTab) => void;
+  quickImportHost: (draft: ServerImportDraft) => Promise<void>;
+  importAllDiscovered: (hosts: DiscoveredSshHost[]) => Promise<void>;
+  connect: (p: ServerProfile) => void;
+  disconnect: (p: ServerProfile) => void;
+  loadFleet: () => Promise<void>;
+  loadDetail: (id: string) => Promise<void>;
+  loadSettings: () => Promise<void>;
+  loadTunnels: () => Promise<void>;
+  loadDiagnostics: (id: string) => Promise<void>;
+  openRemoteDir: (id: string, path: string) => Promise<void>;
+  openRemoteFile: (id: string, path: string) => Promise<void>;
+  downloadRemoteFile: (id: string, path: string) => Promise<void>;
+  loadAccessExtras: (id: string, refresh: boolean) => Promise<void>;
+  loadLogs: (serverId: string, item: WorkloadItem) => Promise<void>;
+  previewAction: (p: ServerProfile, kind: string, targets: string[]) => Promise<void>;
+  cancelPlan: (plan: ChangePlan) => Promise<void>;
+  approvePlan: (plan: ChangePlan) => Promise<void>;
+  installHelper: (p: ServerProfile) => Promise<void>;
+  attachTerminal: (info: TerminalSessionInfo) => void;
+  onServerDeleted: () => void;
+}
+
+export const toExtraHost = (ctx: RouterContext, act: RouterActions): appOpsExtra.ExtraOpsHost => ({
+  ctx,
+  flash: act.flash,
+  renderBody: act.renderBody,
+  navigate: act.navigate,
+  loadDiagnostics: act.loadDiagnostics,
+  attachTerminal: act.attachTerminal,
+});
+
+export function createInitialContext(theme: ThemePref, timezone: TimezonePref = "local", locale = "en"): RouterContext {
+  return {
+    view: "fleet",
+    serverId: null,
+    fleet: [],
+    discoveredHosts: [],
+    detail: null,
+    plans: new Map<string, ChangePlan>(),
+    helperStatus: null,
+    helperLoading: false,
+    helperBusy: false,
+    helperSelected: [],
+    helperResult: null,
+    accessDraft: null,
+    checks: null,
+    localProbeResult: null,
+    localProbeUrl: null,
+    localProbeBusy: false,
+    tunnels: [],
+    hostDiag: null,
+    diagLoading: false,
+    tunnelPresets: [],
+    metricRange: "1h",
+    metricHistory: null,
+    metricHistoryLoading: false,
+    remoteDir: null,
+    remotePreview: null,
+    filesLoading: false,
+    serverTags: {},
+    thresholds: { ...DEFAULT_THRESHOLDS },
+    webAccess: null,
+    retention: null,
+    fleetSearch: "",
+    fleetTagFilter: "",
+    workloadsState: { subtab: "all", filter: "all", search: "", openIds: new Set<string>(), logsByTarget: {} },
+    updatesState: { group: "security", selected: [] },
+    busy: false,
+    theme,
+    timezone,
+    locale,
+    processState: createInitialProcessState(),
+    containerState: createInitialContainerState(),
+    updateSettings: null,
+    updateResult: null,
+    updateChecking: false,
+    updateInstalling: false,
+    lastBackupImport: null,
+    backupBusy: false,
+    edition: FALLBACK_EDITION_INFO,
+    extensions: [],
+    proStatus: null,
+    proWebhooks: [],
+    proLastExport: null,
+  };
+}
+
+export function resetServerContext(ctx: RouterContext, serverId: string): void {
+  ctx.serverId = serverId;
+  ctx.detail = null;
+  ctx.helperStatus = null;
+  ctx.helperResult = null;
+  ctx.accessDraft = null;
+  ctx.checks = null;
+  ctx.localProbeResult = null;
+  ctx.localProbeUrl = null;
+  ctx.localProbeBusy = false;
+  ctx.hostDiag = null;
+  ctx.remoteDir = null;
+  ctx.remotePreview = null;
+  ctx.metricHistory = null;
+  ctx.metricHistoryLoading = false;
+  ctx.workloadsState = { subtab: "all", filter: "all", search: "", openIds: new Set<string>(), logsByTarget: {} };
+  ctx.updatesState = { group: "security", selected: [] };
+  ctx.processState = createInitialProcessState();
+  ctx.containerState = createInitialContainerState();
+}

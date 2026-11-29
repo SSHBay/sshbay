@@ -32,7 +32,7 @@ pub struct TerminalSessionInfo {
 struct ActiveTerminal {
     info: TerminalSessionInfo,
     master: Box<dyn MasterPty + Send>,
-    writer: Box<dyn Write + Send>,
+    writer_tx: std::sync::mpsc::SyncSender<Vec<u8>>,
     child: Box<dyn Child + Send + Sync>,
     _lease: PinnedKnownHostsLease,
 }
@@ -151,20 +151,26 @@ impl TerminalManager {
         cmd.env("SSH_ASKPASS_REQUIRE", "never");
         cmd.env("TERM", "xterm-256color");
 
-        let child = pair
+        let mut child = pair
             .slave
             .spawn_command(cmd)
             .map_err(|e| AppError::unavailable("terminalUnavailable", format!("Could not start SSH terminal: {e}")))?;
         drop(pair.slave);
 
-        let mut reader = pair
-            .master
-            .try_clone_reader()
-            .map_err(|e| AppError::unavailable("terminalUnavailable", format!("Could not attach PTY reader: {e}")))?;
-        let writer = pair
-            .master
-            .take_writer()
-            .map_err(|e| AppError::unavailable("terminalUnavailable", format!("Could not attach PTY writer: {e}")))?;
+        let mut reader = match pair.master.try_clone_reader() {
+            Ok(r) => r,
+            Err(e) => {
+                let _ = child.kill();
+                return Err(AppError::unavailable("terminalUnavailable", format!("Could not attach PTY reader: {e}")));
+            }
+        };
+        let mut writer = match pair.master.take_writer() {
+            Ok(w) => w,
+            Err(e) => {
+                let _ = child.kill();
+                return Err(AppError::unavailable("terminalUnavailable", format!("Could not attach PTY writer: {e}")));
+            }
+        };
 
         let session_id = Uuid::new_v4().to_string();
         let label = match label_suffix.map(str::trim).filter(|s| !s.is_empty()) {
@@ -180,16 +186,32 @@ impl TerminalManager {
             endpoint: target.endpoint,
         };
 
-        self.sessions.lock().unwrap().insert(
-            session_id.clone(),
-            ActiveTerminal {
-                info: info.clone(),
-                master: pair.master,
-                writer,
-                child,
-                _lease: lease,
-            },
-        );
+        let (writer_tx, writer_rx) = std::sync::mpsc::sync_channel::<Vec<u8>>(64);
+        {
+            let mut guard = self.sessions.lock().unwrap();
+            if guard.len() >= MAX_TERMINALS {
+                let _ = child.kill();
+                return Err(AppError::conflict("terminalQuota", "Maximum concurrent terminal sessions reached."));
+            }
+            guard.insert(
+                session_id.clone(),
+                ActiveTerminal {
+                    info: info.clone(),
+                    master: pair.master,
+                    writer_tx,
+                    child,
+                    _lease: lease,
+                },
+            );
+        }
+
+        std::thread::spawn(move || {
+            while let Ok(bytes) = writer_rx.recv() {
+                if writer.write_all(&bytes).is_err() || writer.flush().is_err() {
+                    break;
+                }
+            }
+        });
 
         let sessions_ref = self.sessions.clone();
         let events_tx = self.events_tx.clone();
@@ -210,11 +232,11 @@ impl TerminalManager {
             }
             if let Some(mut active) = sessions_ref.lock().unwrap().remove(&sid_thread) {
                 let _ = active.child.kill();
+                let _ = events_tx.send((
+                    "terminal-closed".into(),
+                    json!({ "sessionId": sid_thread }),
+                ));
             }
-            let _ = events_tx.send((
-                "terminal-closed".into(),
-                json!({ "sessionId": sid_thread }),
-            ));
         });
 
         Ok(info)
@@ -224,14 +246,15 @@ impl TerminalManager {
         if data.len() > 64 * 1024 {
             return Err(AppError::bad_request("inputTooLarge", "Terminal input chunk exceeds limit."));
         }
-        let mut guard = self.sessions.lock().unwrap();
-        let sess = guard
-            .get_mut(session_id)
-            .ok_or_else(|| AppError::not_found("terminalNotFound", "Terminal session is closed."))?;
-        sess.writer
-            .write_all(data.as_bytes())
-            .and_then(|_| sess.writer.flush())
-            .map_err(|_| AppError::unavailable("terminalWriteFailed", "Could not write to terminal."))?;
+        let tx = {
+            let guard = self.sessions.lock().unwrap();
+            guard
+                .get(session_id)
+                .map(|s| s.writer_tx.clone())
+                .ok_or_else(|| AppError::not_found("terminalNotFound", "Terminal session is closed."))?
+        };
+        tx.try_send(data.as_bytes().to_vec())
+            .map_err(|_| AppError::unavailable("terminalWriteFailed", "Terminal input buffer is full or closed."))?;
         Ok(())
     }
 

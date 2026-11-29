@@ -36,6 +36,7 @@ class ProductionHost:
         self.boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
         self.policy = validate_production_policy(raw_policy, self.machine)
         self.allowed_services = tuple(self.policy["allowedServices"])
+        self.allowed_local_probes = tuple(self.policy.get("localProbes", []))
         root_path(Path(ROOT), True)
         root_path(Path(ROOT) / "state", True)
         root_path(Path(CODE), True)
@@ -56,7 +57,57 @@ class ProductionHost:
             "packageUpdate": apt["allowPackageUpdate"],
             "maxPackagesPerOperation": apt["maxPackagesPerOperation"],
             "policyHash": self.policy_hash,
+            "capabilityVersion": 2,
+            "features": ["serviceRestart", "aptRefresh", "packageUpdate", "localProbe"],
+            "allowedLocalProbes": list(self.allowed_local_probes),
         }
+
+    def local_probe(self, url: str) -> dict:
+        import http.client
+        import ssl
+        from urllib.parse import urlsplit
+        require(url in self.allowed_local_probes, "invalidRequest")
+        parsed = urlsplit(url)
+        require(parsed.hostname in ("127.0.0.1", "localhost") and parsed.port is not None, "invalidRequest")
+        target = parsed.path or "/"
+        if parsed.query:
+            target = f"{target}?{parsed.query}"
+        started = time.monotonic()
+        conn = None
+        try:
+            if parsed.scheme == "https":
+                conn = http.client.HTTPSConnection("127.0.0.1", parsed.port, timeout=4.0,
+                                                   context=ssl.create_default_context())
+            else:
+                conn = http.client.HTTPConnection("127.0.0.1", parsed.port, timeout=4.0)
+            host_hdr = f"{parsed.hostname}:{parsed.port}"
+            conn.request("GET", target, headers={"Host": host_hdr, "User-Agent": "SSHBay-LocalProbe/1"})
+            resp = conn.getresponse()
+            resp.read(16384)
+            elapsed_ms = int((time.monotonic() - started) * 1000)
+            ok = 200 <= resp.status < 400
+            return {
+                "url": url,
+                "ok": ok,
+                "statusCode": resp.status,
+                "latencyMs": elapsed_ms,
+                "detail": f"HTTP {resp.status} {resp.reason}".strip(),
+            }
+        except OSError as error:
+            elapsed_ms = int((time.monotonic() - started) * 1000)
+            return {
+                "url": url,
+                "ok": False,
+                "statusCode": None,
+                "latencyMs": elapsed_ms,
+                "detail": str(error)[:160] or "Connection failed",
+            }
+        finally:
+            if conn is not None:
+                try:
+                    conn.close()
+                except OSError:
+                    pass
 
     @contextmanager
     def exclusive(self, wait_seconds: float = 0):
@@ -124,7 +175,13 @@ class ProductionHost:
         kind = manifest["kind"]
         if kind == "serviceRestart":
             name = manifest["targets"][0]
-            if self.unit(name, require_running=False) != manifest["baseline"]:
+            try:
+                baseline_now = self.unit(name, require_running=False)
+            except EffectNotStarted:
+                raise
+            except Rejected as error:
+                raise EffectNotStarted(error.code, "preconditions") from error
+            if baseline_now != manifest["baseline"]:
                 raise EffectNotStarted("evidenceChanged", "preconditions")
             run(["/usr/bin/systemctl", "restart", "--", name], timeout=60)
             deadline = time.monotonic() + 10.0
@@ -159,7 +216,7 @@ class ProductionHost:
         ]
         if kind == "serviceRestart":
             args.append("--property=PrivateNetwork=yes")
-        args.extend(["/usr/bin/python3", "-I", CODE + "/main.py", "--worker", operation_id])
+        args.extend(["/usr/bin/python3", "-I", "-B", CODE + "/main.py", "--worker", operation_id])
         run(args, timeout=15)
 
     def job_active(self, operation_id: str):

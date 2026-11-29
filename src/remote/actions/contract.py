@@ -132,6 +132,10 @@ def decode_request(data: bytes, production: bool = False) -> dict:
     common = {"protocol", "verb", "machineId"}
     if verb == "capabilities" and production:
         exact_fields(value, common)
+    elif verb == "localProbe" and production:
+        exact_fields(value, common | {"url"})
+        from production_policy import valid_local_probe_url
+        require(valid_local_probe_url(value.get("url")))
     elif verb == "inspect":
         exact_fields(value, common | {"kind", "targets"})
         if production:

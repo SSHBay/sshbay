@@ -9,6 +9,7 @@ pub mod commands;
 pub mod commands_extra;
 pub mod commands_tools;
 pub mod containers;
+pub mod containers_scripts;
 pub mod diagnostics;
 pub mod edition;
 pub mod error;
@@ -24,6 +25,7 @@ pub mod snippets;
 pub mod ssh;
 pub mod ssh_diagnostics;
 pub mod ssh_discovery;
+pub mod ssh_hostkey;
 pub mod state;
 pub mod storage;
 pub mod storage_schema;
@@ -110,8 +112,14 @@ pub fn run_with_context(
             let handle = app.handle().clone();
             let mut rx = app_state.events_tx.subscribe();
             tauri::async_runtime::spawn(async move {
-                while let Ok((event, payload)) = rx.recv().await {
-                    let _ = handle.emit(&event, payload);
+                loop {
+                    match rx.recv().await {
+                        Ok((event, payload)) => {
+                            let _ = handle.emit(&event, payload);
+                        }
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                        Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                    }
                 }
             });
 
@@ -144,6 +152,7 @@ pub fn run_with_context(
                 state.terminals.close_all();
                 state.tunnels.stop_all();
                 state.observations.disconnect_all();
+                state.actions.cancel_all_reconcilers();
                 state.web_access.stop();
             }
         })

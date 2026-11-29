@@ -19,6 +19,14 @@ export interface HelperWizardCallbacks {
   onHelperInstall: () => void;
 }
 
+function buildDynamicSetupCommand(baseCmd: string, selectedUnits: string[]): string {
+  const unitsArg = selectedUnits.join(",");
+  const psReplaced = baseCmd.replace(/-AllowedServices\s+'[^']*'/, `-AllowedServices '${unitsArg}'`);
+  if (psReplaced !== baseCmd) return psReplaced;
+  const shReplaced = baseCmd.replace(/--allowed-services\s+'[^']*'/, `--allowed-services '${unitsArg}'`);
+  return shReplaced !== baseCmd ? shReplaced : baseCmd;
+}
+
 export function renderHelperWizardCard(data: HelperWizardData, cb: HelperWizardCallbacks): HTMLElement {
   const { profile, connected, helper: h } = data;
   const allUnits = h ? Array.from(new Set([...h.allowedServices, ...h.candidateServices])).sort() : [];
@@ -32,7 +40,7 @@ export function renderHelperWizardCard(data: HelperWizardData, cb: HelperWizardC
     body = el("button", { type: "button", className: "btn sm", onClick: cb.onHelperRefresh }, "Check helper status");
   } else {
     const osBanner = h.ubuntuSupported
-      ? el("div", { className: "banner ok" }, el("span", null, `Detected ${h.distroPretty ?? "Ubuntu"} — guided systemd & APT helper is supported.`))
+      ? el("div", { className: "banner ok" }, el("span", null, `Detected ${h.distroPretty ?? "Ubuntu"}: guided systemd & APT helper is supported.`))
       : el(
           "div",
           { className: "banner warn" },
@@ -48,13 +56,17 @@ export function renderHelperWizardCard(data: HelperWizardData, cb: HelperWizardC
     const steps = el(
       "div",
       { className: "row-actions" },
-      statusPill(h.ubuntuSupported ? "ok" : "warn", h.distroPretty ?? "OS check"),
       statusPill(profile.access.guidedActions ? "ok" : "muted", profile.access.guidedActions ? "Guided actions enabled" : "Guided actions off"),
-      statusPill(h.installed ? "ok" : "muted", h.installed ? `${h.allowedServices.length} allowlisted unit(s)` : "Helper not installed"),
+      h.installed ? statusPill("ok", `${h.allowedServices.length} allowlisted unit(s)`) : null,
+      !h.ubuntuSupported ? statusPill("warn", h.distroPretty ?? "OS check") : null,
     );
 
-    const setupBox = !h.installed && h.setupCommand
-      ? renderCommandSnippet("Manual / interactive-sudo setup command:", h.setupCommand)
+    const liveCmd = h.setupCommand ? buildDynamicSetupCommand(h.setupCommand, data.helperSelected) : "";
+    const setupBox = !h.installed && liveCmd
+      ? renderCommandSnippet(
+          "Manual / interactive-sudo setup command (updates with selected services below):",
+          liveCmd,
+        )
       : null;
 
     body = el(
@@ -134,9 +146,10 @@ export function renderHelperWizardCard(data: HelperWizardData, cb: HelperWizardC
 }
 
 function renderCommandSnippet(label: string, command: string): HTMLElement {
-  const copyBtn = el("button", { type: "button", className: "btn sm" }, icon("copy", 13), "Copy command");
+  const copyLbl = el("span", null, "Copy command");
+  const copyBtn = el("button", { type: "button", className: "btn sm" }, icon("copy", 13), copyLbl);
   copyBtn.addEventListener("click", async () => {
-    if (await copyTextSafe(command)) copyBtn.textContent = "Copied";
+    if (await copyTextSafe(command)) copyLbl.textContent = "Copied";
   });
   return el(
     "div",
@@ -147,11 +160,12 @@ function renderCommandSnippet(label: string, command: string): HTMLElement {
 }
 
 function renderInstallResult(res: ProductionHelperInstallResult): HTMLElement {
-  const copyBtn = el("button", { type: "button", className: "btn sm" }, icon("copy", 13), "Copy PowerShell command");
+  const copyLbl = el("span", null, "Copy PowerShell command");
+  const copyBtn = el("button", { type: "button", className: "btn sm" }, icon("copy", 13), copyLbl);
   if (res.command) {
     const cmd = res.command;
     copyBtn.addEventListener("click", async () => {
-      if (await copyTextSafe(cmd)) copyBtn.textContent = "Copied";
+      if (await copyTextSafe(cmd)) copyLbl.textContent = "Copied";
     });
   }
   return el(

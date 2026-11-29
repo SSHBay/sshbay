@@ -1,14 +1,14 @@
 import "./styles.css";
-import { api, buildPaletteItems, errMsg } from "./app-actions";
+import { api, errMsg } from "./app-actions";
+import { handleBackendEvent, openPaletteFromBridge, type EventBridge } from "./app-events";
 import * as appOps from "./app-ops";
 import * as appOpsExtra from "./app-ops-extra";
 import { checkUpdateOp } from "./app-tools";
 import { renderSidebar, renderTopbar, type ThemePref, type ViewId } from "./chrome";
-import { el, icon, setTimezonePref } from "./dom";
+import { el, icon, isProductionTag, setTimezonePref } from "./dom";
 import { loadStoredLocale, setLocale } from "./i18n";
 import { initTransport, subscribeEvents } from "./ipc";
-import { openCommandPalette } from "./palette";
-import type { CommandSnippet, LiveServerSnapshot, ProStatus, ServerProfile, WebAccessStatus } from "./types";
+import type { CommandSnippet, LiveServerSnapshot, ServerProfile } from "./types";
 import { createInitialContext, loadMetricHistory, loadProExtras, loadTunnelPresets, renderActiveView, resetServerContext, type RouterContext } from "./view-router";
 import { openHelpModal } from "./views/help-panel";
 import { TerminalController } from "./views/terminal";
@@ -116,46 +116,28 @@ class App {
   }
 
   private onEvent(event: string, payload: unknown): void {
-    if (event === "web-auth-expired") {
-      this.flash("err", "Web access token expired or was rotated. Re-open the fresh link from SSHBay Desktop → Settings → Web access.");
-      return;
-    }
-    if (event === "terminal-output" && payload && typeof payload === "object") {
-      const p = payload as { sessionId?: string; data?: string };
-      if (p.sessionId && p.data) this.terminalCtrl.writeBase64(p.sessionId, p.data);
-      return;
-    }
-    if (event === "terminal-closed" && payload && typeof payload === "object") {
-      const p = payload as { sessionId?: string };
-      if (p.sessionId) this.terminalCtrl.remove(p.sessionId);
-      return;
-    }
-    if (event === "web-access-changed" && payload) {
-      this.ctx.webAccess = payload as WebAccessStatus;
-      if (this.ctx.view === "settings") this.renderBody();
-      return;
-    }
-    if (event === "tunnels-changed") { void this.loadTunnels(); return; }
-    if (event === "pro-status-changed" && payload) {
-      this.ctx.proStatus = payload as ProStatus;
-      void Promise.all([this.loadSettings(), loadProExtras(this.ctx, () => this.renderBody())]).then(() => this.renderBody());
-      return;
-    }
-    if (event === "power-locked") { this.flash("warn", "Active SSH sessions were closed because Windows locked or suspended."); void this.loadFleet(true); void this.loadTunnels(); return; }
-    if (this.paused) return;
-    if (event === "fleet-changed" || event === "snapshot-changed" || event === "operation-changed") {
-      void this.loadFleet(true).then(() => { if (this.ctx.serverId) void this.loadDetail(this.ctx.serverId, true); });
-    }
+    handleBackendEvent(this.eventBridge(), event, payload);
+  }
+
+  private eventBridge(): EventBridge {
+    return {
+      ctx: this.ctx,
+      terminalCtrl: this.terminalCtrl,
+      isPaused: () => this.paused,
+      flash: (t, m) => this.flash(t, m),
+      renderBody: (fromBg) => this.renderBody(fromBg),
+      navigate: (v, id) => this.navigate(v, id),
+      openAddModal: () => { void appOps.openAddServerModal(this.opsHost()); },
+      setTheme: (t) => this.setTheme(t),
+      loadFleet: (fromBg) => this.loadFleet(fromBg),
+      loadDetail: (id, fromBg) => this.loadDetail(id, fromBg),
+      loadTunnels: () => this.loadTunnels(),
+      loadSettings: () => this.loadSettings(),
+    };
   }
 
   private openPalette(): void {
-    openCommandPalette(
-      buildPaletteItems(this.ctx.fleet, this.currentSnapshot(), this.ctx.serverTags, {
-        navigate: (v, id) => this.navigate(v, id),
-        addServer: () => { void appOps.openAddServerModal(this.opsHost()); },
-        toggleTheme: () => this.setTheme(this.ctx.theme === "light" ? "dark" : "light"),
-      }),
-    );
+    openPaletteFromBridge(this.eventBridge(), this.resolvedTheme());
   }
 
   private async loadFleet(fromBackground = false): Promise<void> {
@@ -168,6 +150,7 @@ class App {
       this.ctx.fleet = fleet;
       this.ctx.discoveredHosts = discovered;
       this.ctx.serverTags = tags;
+      this.terminalCtrl.setServerTags(tags);
       if (this.ctx.serverId && !this.ctx.fleet.some((s) => s.profile.id === this.ctx.serverId)) {
         this.ctx.serverId = null;
         this.ctx.detail = null;
@@ -256,7 +239,14 @@ class App {
   private async loadAccessExtras(id: string, refreshHelper = false): Promise<void> {
     const snap = this.currentSnapshot();
     if (!snap || snap.profile.id !== id) return;
-    try { this.ctx.checks = await api.getChecks(id); } catch { this.ctx.checks = null; }
+    try {
+      const checks = await api.getChecks(id);
+      if (this.ctx.serverId !== id) return;
+      this.ctx.checks = checks;
+    } catch {
+      if (this.ctx.serverId !== id) return;
+      this.ctx.checks = null;
+    }
     if (snap.connection.state === "connected") {
       this.ctx.helperLoading = true;
       this.renderBody();
@@ -265,13 +255,17 @@ class App {
         if (this.ctx.serverId !== id) return;
         this.ctx.helperStatus = next;
         this.ctx.helperSelected = [...next.allowedServices];
-      } catch { this.ctx.helperStatus = null; }
-      finally { this.ctx.helperLoading = false; }
+      } catch {
+        if (this.ctx.serverId !== id) return;
+        this.ctx.helperStatus = null;
+      } finally {
+        if (this.ctx.serverId === id) this.ctx.helperLoading = false;
+      }
     } else {
       this.ctx.helperStatus = null;
       this.ctx.helperSelected = [];
     }
-    this.renderBody();
+    if (this.ctx.serverId === id) this.renderBody();
   }
 
   private async loadSettings(): Promise<void> {
@@ -409,7 +403,8 @@ class App {
     };
     renderSidebar(this.sidebar, chromeState, chromeCb);
     renderTopbar(this.topbar, chromeState, chromeCb);
-    this.terminalCtrl.updateHeader(snap, this.ctx.busy);
+    this.terminalCtrl.setServerTags(this.ctx.serverTags);
+    this.terminalCtrl.updateHeader(snap, this.ctx.busy, isProductionTag(snap ? this.ctx.serverTags[snap.profile.id] : ""));
   }
 
   private opsHost(): appOps.OpsHost {
@@ -446,8 +441,9 @@ class App {
       const active = document.activeElement;
       const editingForm = active instanceof HTMLElement && this.contentSlot.contains(active)
         && (active.tagName === "INPUT" || active.tagName === "SELECT" || active.tagName === "TEXTAREA");
+      const hasDirtyField = this.contentSlot.querySelector('[data-dirty="true"]') !== null;
       const hasOpenDialog = document.querySelector("dialog[open]") !== null;
-      if (editingForm || hasOpenDialog) return;
+      if (editingForm || hasDirtyField || hasOpenDialog) return;
     }
 
     const ops = this.opsHost();

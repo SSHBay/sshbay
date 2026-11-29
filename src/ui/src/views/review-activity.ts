@@ -1,4 +1,5 @@
 import { el, formatTimestamp, statusPill } from "../dom";
+import { t } from "../i18n";
 import type { ChangeOperation, ChangePlan } from "../types";
 
 export function renderReviewView(
@@ -6,6 +7,7 @@ export function renderReviewView(
   busy: boolean,
   onDiscard: (plan: ChangePlan) => void,
   onApprove: (plan: ChangePlan) => void,
+  isProd = false,
 ): HTMLElement {
   if (!plan) {
     return el(
@@ -61,7 +63,7 @@ export function renderReviewView(
                   el("td", null, el("code", null, p.name)),
                   el("td", null, statusPill(p.effect === "upgrade" ? "accent" : "ok", p.effect)),
                   el("td", null, el("code", null, p.installedVersion ?? "new")),
-                  el("td", null, el("code", null, p.candidateVersion ?? "—")),
+                  el("td", null, el("code", null, p.candidateVersion ?? "-")),
                 ),
               ),
             ),
@@ -81,14 +83,20 @@ export function renderReviewView(
   return el(
     "div",
     { className: "main-inner" },
+    isProd ? el("div", { className: "banner warn", role: "note" }, el("strong", null, t("review.prodBanner"))) : null,
     el(
       "section",
-      { className: "card" },
+      { className: isProd ? "card env-prod" : "card" },
       el(
         "div",
         { className: "card-head" },
         el("div", null, el("h2", null, title), el("div", { className: "muted" }, `${plan.displayName} (${plan.alias}) · ${plan.account}@${plan.endpoint}`)),
-        statusPill(expired ? "err" : plan.executable ? "ok" : "warn", expired ? "Preview expired" : plan.executable ? `Valid until ${formatTimestamp(plan.expiresAt)}` : "Blocked"),
+        el(
+          "div",
+          { className: "row-actions" },
+          isProd ? statusPill("warn", t("topbar.prodBadge")) : null,
+          statusPill(expired ? "err" : plan.executable ? "ok" : "warn", expired ? "Preview expired" : plan.executable ? `Valid until ${formatTimestamp(plan.expiresAt)}` : "Blocked"),
+        ),
       ),
       blockersBox,
       el("p", { className: "muted" }, plan.executionDescription),
@@ -110,35 +118,36 @@ export function renderReviewView(
       el(
         "div",
         { className: "row-actions", style: "justify-content:flex-end;" },
-        el("button", { type: "button", className: "btn", disabled: busy, onClick: () => onDiscard(plan) }, "Discard preview"),
+        el("button", { type: "button", className: "btn", disabled: busy, onClick: () => onDiscard(plan) }, t("review.cancel")),
         el(
           "button",
           {
             type: "button",
             className: "btn primary",
             disabled: busy || expired || !plan.executable,
-            onClick: () => openConfirmDialog(plan, title, () => onApprove(plan)),
+            onClick: () => openConfirmDialog(plan, title, isProd, () => onApprove(plan)),
           },
-          busy ? "Submitting..." : "Confirm change",
+          busy ? "Submitting..." : isProd ? t("review.approveProd") : "Confirm change",
         ),
       ),
     ),
   );
 }
 
-function openConfirmDialog(plan: ChangePlan, title: string, onConfirm: () => void): void {
+function openConfirmDialog(plan: ChangePlan, title: string, isProd: boolean, onConfirm: () => void): void {
   const dialog = el(
     "dialog",
     { className: "modal", "aria-label": "Confirm guided change" },
     el(
       "div",
       { className: "modal-head" },
-      el("h3", null, "Confirm change"),
-      el("button", { type: "button", className: "btn ghost sm", onClick: () => { dialog.close(); dialog.remove(); } }, "Close"),
+      el("h3", null, isProd ? t("review.approveProd") : "Confirm change"),
+      el("button", { type: "button", className: "btn ghost sm", onClick: () => { dialog.close(); dialog.remove(); } }, t("common.close")),
     ),
     el(
       "div",
       { className: "modal-body" },
+      isProd ? el("div", { className: "banner warn" }, t("review.prodBanner")) : null,
       el("p", null, "Approve ", el("strong", null, title), " on ", el("strong", null, `${plan.displayName} (${plan.alias})`), "?"),
       el("p", { className: "muted" }, "Once accepted by the root helper, execution continues independently on the remote host and is verified against the exact manifest digest."),
       el("div", { className: "command-box" }, `Manifest: ${plan.manifestHash}\nHost key: ${plan.hostKey}`),
@@ -146,7 +155,7 @@ function openConfirmDialog(plan: ChangePlan, title: string, onConfirm: () => voi
     el(
       "div",
       { className: "modal-foot" },
-      el("button", { type: "button", className: "btn", onClick: () => { dialog.close(); dialog.remove(); } }, "Cancel"),
+      el("button", { type: "button", className: "btn", onClick: () => { dialog.close(); dialog.remove(); } }, t("common.cancel")),
       el(
         "button",
         {

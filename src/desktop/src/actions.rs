@@ -5,7 +5,10 @@ pub use crate::action_types::{
     is_valid_unit, ChangeOperation, ChangePlan, OperationEvent, PackageChange,
     ProductionCapabilities, WorkloadChange, ADAPTER_VERSION, MAX_SERVICES,
 };
-use crate::action_types::{compute_manifest_hash, parse_capabilities, str_vec, validate_targets};
+use crate::action_types::{
+    build_operation, compute_manifest_hash, map_remote_status, parse_capabilities, push_op_event,
+    str_vec, validate_targets,
+};
 use crate::collectors::probe_host;
 use crate::error::{AppError, AppResult};
 use crate::observations::ObservationManager;
@@ -21,45 +24,6 @@ use std::time::{Duration, Instant};
 use tokio::sync::broadcast;
 use uuid::Uuid;
 
-fn push_op_event(op: &mut ChangeOperation, status: &str, detail: String) {
-    let t = Utc::now().to_rfc3339();
-    op.status = status.into();
-    op.updated_at = t.clone();
-    op.events.push(OperationEvent { status: status.into(), occurred_at: t, detail });
-}
-
-fn map_remote_status(remote: &str, verified: bool) -> &'static str {
-    match remote {
-        "accepted" => "accepted",
-        "running" => "running",
-        "completed" if verified => "succeeded",
-        "completed" => "verifying",
-        "failed" => "failed",
-        _ => "outcomeUnknown",
-    }
-}
-
-fn build_operation(plan: &ChangePlan, status: &str, detail: &str) -> ChangeOperation {
-    let now = Utc::now().to_rfc3339();
-    ChangeOperation {
-        id: plan.operation_id.clone(),
-        plan_id: plan.id.clone(),
-        server_id: plan.server_id.clone(),
-        generation: plan.generation,
-        policy_revision: plan.policy_revision,
-        display_name: plan.display_name.clone(),
-        alias: plan.alias.clone(),
-        endpoint: plan.endpoint.clone(),
-        account: plan.account.clone(),
-        host_key: plan.host_key.clone(),
-        kind: plan.kind.clone(),
-        targets: plan.targets.clone(),
-        status: status.into(),
-        updated_at: now.clone(),
-        events: vec![OperationEvent { status: status.into(), occurred_at: now, detail: detail.into() }],
-    }
-}
-
 struct CachedCaps {
     generation: i64,
     policy_revision: i64,
@@ -74,6 +38,7 @@ pub struct ActionManager {
     events_tx: broadcast::Sender<(String, Value)>,
     caps_cache: Mutex<HashMap<String, CachedCaps>>,
     plans: Mutex<HashMap<String, ChangePlan>>,
+    reconcilers: Mutex<HashMap<String, (String, tokio::task::JoinHandle<()>)>>,
 }
 
 impl ActionManager {
@@ -90,12 +55,25 @@ impl ActionManager {
             events_tx,
             caps_cache: Mutex::new(HashMap::new()),
             plans: Mutex::new(HashMap::new()),
+            reconcilers: Mutex::new(HashMap::new()),
         }
     }
 
     pub fn invalidate_server(&self, server_id: &str) {
         self.caps_cache.lock().unwrap().remove(server_id);
         self.plans.lock().unwrap().retain(|_, p| p.server_id != server_id);
+        let mut rec = self.reconcilers.lock().unwrap();
+        let ids: Vec<String> = rec.iter().filter(|(_, (sid, _))| sid == server_id).map(|(k, _)| k.clone()).collect();
+        for k in ids {
+            if let Some((_, h)) = rec.remove(&k) { h.abort(); }
+        }
+    }
+
+    pub fn cancel_all_reconcilers(&self) {
+        let mut rec = self.reconcilers.lock().unwrap();
+        for (_, (_, h)) in rec.drain() {
+            h.abort();
+        }
     }
 
     pub fn invalidate_plans_for(&self, server_id: &str) {
@@ -352,15 +330,40 @@ impl ActionManager {
 
         if !matches!(op.status.as_str(), "succeeded" | "failed") {
             let mgr = self.clone();
+            let op_id = op.id.clone();
+            let sid = op.server_id.clone();
             let op_bg = op.clone();
             let b_bg = binding.clone();
             let t_bg = target.clone();
             let mh_bg = plan.manifest_hash.clone();
-            tokio::spawn(async move { mgr.reconcile_loop(op_bg, b_bg, t_bg, mh_bg).await });
+            let handle = tokio::spawn(async move { mgr.reconcile_loop(op_bg, b_bg, t_bg, mh_bg).await });
+            self.reconcilers.lock().unwrap().insert(op_id, (sid, handle));
         } else {
             self.trigger_post_action_refresh(&op);
         }
         Ok(op)
+    }
+
+    pub async fn run_local_probe(&self, server_id: &str, url: &str) -> AppResult<Value> {
+        let profile = self.store.get_server(server_id)?;
+        if !profile.access.view || !profile.access.guided_actions {
+            return Err(AppError::forbidden("guidedAccessDenied", "Enable View and Guided actions before running local probes."));
+        }
+        let caps = self.read_capabilities(server_id, false, false).await.ok_or_else(|| {
+            AppError::unavailable("actionHelperUnavailable", "Production action helper is not installed or unreachable.")
+        })?;
+        if !caps.allowed_local_probes.iter().any(|u| u == url) {
+            return Err(AppError::forbidden("probeNotAllowlisted", "Target local URL is not in the helper's localProbes allowlist."));
+        }
+        let (binding, target, _) = self.observations.verified_binding(server_id)?;
+        let req = json!({
+            "protocol": 1,
+            "verb": "localProbe",
+            "machineId": target.machine_id,
+            "url": url,
+        });
+        let reply = self.invoke_helper(&binding, &target, &req).await?;
+        Ok(reply.get("probe").cloned().unwrap_or(Value::Null))
     }
 
     pub fn list_operations(&self, server_id: &str) -> AppResult<Vec<ChangeOperation>> {
@@ -401,9 +404,13 @@ impl ActionManager {
             if matches!(op.status.as_str(), "succeeded" | "failed") {
                 let _ = self.store.retire_change(&op.plan_id, &op.id, &manifest_hash, &target.host_key);
                 self.trigger_post_action_refresh(&op);
+                self.reconcilers.lock().unwrap().remove(&op.id);
                 return;
             }
         }
+        push_op_event(&mut op, "outcomeUnknown", "Reconciliation poll budget expired; verify status directly on host.".into());
+        let _ = self.persist_operation(&op);
+        self.reconcilers.lock().unwrap().remove(&op.id);
     }
 
     fn trigger_post_action_refresh(&self, op: &ChangeOperation) {

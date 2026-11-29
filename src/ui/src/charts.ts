@@ -1,4 +1,5 @@
-import { el } from "./dom";
+import { el, getTimezonePref } from "./dom";
+import { activeIntlLocale, t } from "./i18n";
 import type { AlertThresholds, MetricHistoryResponse, MetricRange, MetricSeriesSummary } from "./types";
 
 const NS = "http://www.w3.org/2000/svg";
@@ -18,8 +19,6 @@ const SERIES: { key: SeriesKey; label: string; cls: string; threshold: keyof Ale
 
 const CORE_RANGES: MetricRange[] = ["1h", "24h", "7d"];
 const PRO_RANGES: MetricRange[] = ["1h", "24h", "7d", "30d", "90d"];
-const clockFmt = new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit" });
-const dayFmt = new Intl.DateTimeFormat("en-GB", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" });
 
 function svg<K extends keyof SVGElementTagNameMap>(tag: K, attrs: Record<string, string | number>, text?: string): SVGElementTagNameMap[K] {
   const node = document.createElementNS(NS, tag);
@@ -76,12 +75,15 @@ function plot(history: MetricHistoryResponse, thresholds: AlertThresholds): SVGS
 }
 
 function axis(history: MetricHistoryResponse): HTMLElement {
-  const fmt = history.range === "1h" ? clockFmt : dayFmt;
+  const tz = getTimezonePref() === "utc" ? { timeZone: "UTC" } : {};
+  const fmt = history.range === "1h"
+    ? new Intl.DateTimeFormat(activeIntlLocale(), { hour: "2-digit", minute: "2-digit", ...tz })
+    : new Intl.DateTimeFormat(activeIntlLocale(), { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit", ...tz });
   const times = history.points.map((p) => Date.parse(p.at));
   const first = times[0] ?? 0;
   const last = times[times.length - 1] ?? first;
   const labels = history.points.length === 1 ? [first] : [first, first + (last - first) / 2, last];
-  return el("div", { className: "history-axis", "aria-hidden": "true" }, ...labels.map((t) => el("span", null, fmt.format(new Date(t)))));
+  return el("div", { className: "history-axis", dir: "ltr", "aria-hidden": "true" }, ...labels.map((tm) => el("span", null, fmt.format(new Date(tm)))));
 }
 
 function chip(label: string, cls: string, s: MetricSeriesSummary): HTMLElement {
@@ -117,7 +119,7 @@ export function renderHistoryChartCard(
   } else {
     body = el(
       "div",
-      { style: "display:flex;flex-direction:column;gap:8px;" },
+      { dir: "ltr", style: "display:flex;flex-direction:column;gap:8px;" },
       el("div", { className: "history-legend" }, ...SERIES.map((s) => chip(s.label, s.cls, history[s.key]))),
       plot(history, thresholds),
       axis(history),
@@ -126,7 +128,7 @@ export function renderHistoryChartCard(
   return el(
     "section",
     { className: "card" },
-    el("div", { className: "card-head" }, el("div", null, el("h2", null, "Historical metrics"), el("div", { className: "muted" }, `${note} · ${retentionDays}-day local retention`)), tabs),
+    el("div", { className: "card-head" }, el("div", null, el("h2", null, t("overview.history")), el("div", { className: "muted" }, `${note} · ${retentionDays}-day local retention`)), tabs),
     body,
   );
 }

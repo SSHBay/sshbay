@@ -1,0 +1,109 @@
+import { api, buildPaletteItems, errMsg } from "./app-actions";
+import { openCommandPalette } from "./palette";
+import type { ProStatus, WebAccessStatus } from "./types";
+import { loadProExtras, type RouterContext } from "./view-router";
+import type { ThemePref, ViewId } from "./chrome";
+import type { TerminalController } from "./views/terminal";
+
+export interface EventBridge {
+  ctx: RouterContext;
+  terminalCtrl: TerminalController;
+  isPaused: () => boolean;
+  flash: (tone: "ok" | "err" | "warn", text: string) => void;
+  renderBody: (fromBackground?: boolean) => void;
+  navigate: (view: ViewId, serverId?: string) => void;
+  openAddModal: () => void;
+  setTheme: (theme: ThemePref) => void;
+  loadFleet: (fromBackground?: boolean) => Promise<void>;
+  loadDetail: (id: string, fromBackground?: boolean) => Promise<void>;
+  loadTunnels: () => Promise<void>;
+  loadSettings: () => Promise<void>;
+}
+
+export function handleBackendEvent(bridge: EventBridge, event: string, payload: unknown): void {
+  if (event === "web-auth-expired") {
+    bridge.flash(
+      "err",
+      "Web access token expired or was rotated. Re-open the fresh link from SSHBay Desktop > Settings > Web access.",
+    );
+    return;
+  }
+  if (event === "terminal-output" && payload && typeof payload === "object") {
+    const p = payload as { sessionId?: string; data?: string };
+    if (p.sessionId && p.data) bridge.terminalCtrl.writeBase64(p.sessionId, p.data);
+    return;
+  }
+  if (event === "terminal-closed" && payload && typeof payload === "object") {
+    const p = payload as { sessionId?: string };
+    if (p.sessionId) bridge.terminalCtrl.remove(p.sessionId);
+    return;
+  }
+  if (event === "web-access-changed" && payload) {
+    bridge.ctx.webAccess = payload as WebAccessStatus;
+    if (bridge.ctx.view === "settings") bridge.renderBody();
+    return;
+  }
+  if (event === "tunnels-changed") {
+    void bridge.loadTunnels();
+    return;
+  }
+  if (event === "pro-status-changed" && payload) {
+    bridge.ctx.proStatus = payload as ProStatus;
+    void Promise.all([bridge.loadSettings(), loadProExtras(bridge.ctx, () => bridge.renderBody())]).then(() =>
+      bridge.renderBody(),
+    );
+    return;
+  }
+  if (event === "power-locked") {
+    bridge.flash("warn", "Active SSH sessions were closed because Windows locked or suspended.");
+    void bridge.loadFleet(true);
+    void bridge.loadTunnels();
+    return;
+  }
+  if (bridge.isPaused()) return;
+  if (event === "fleet-changed" || event === "snapshot-changed" || event === "operation-changed") {
+    void bridge.loadFleet(true).then(() => {
+      if (bridge.ctx.serverId) void bridge.loadDetail(bridge.ctx.serverId, true);
+    });
+  }
+}
+
+export function openPaletteFromBridge(bridge: EventBridge, resolvedTheme: "dark" | "light"): void {
+  const snap =
+    (bridge.ctx.serverId
+      ? bridge.ctx.detail?.snapshot ?? bridge.ctx.fleet.find((s) => s.profile.id === bridge.ctx.serverId) ?? null
+      : null);
+  openCommandPalette(
+    buildPaletteItems(bridge.ctx.fleet, snap, bridge.ctx.serverTags, {
+      navigate: (v, id) => bridge.navigate(v, id),
+      addServer: () => bridge.openAddModal(),
+      toggleTheme: () => bridge.setTheme(resolvedTheme === "light" ? "dark" : "light"),
+    }),
+  );
+}
+
+export async function runLocalProbeOp(
+  ctx: RouterContext,
+  serverId: string,
+  url: string,
+  flash: (tone: "ok" | "err" | "warn", text: string) => void,
+  renderBody: () => void,
+): Promise<void> {
+  ctx.localProbeBusy = true;
+  ctx.localProbeUrl = url;
+  renderBody();
+  try {
+    const res = await api.runLocalProbe(serverId, url);
+    if (ctx.serverId !== serverId) return;
+    ctx.localProbeResult = res;
+    flash(res.ok ? "ok" : "warn", `${url} -> ${res.status ?? "unreachable"} (${res.latencyMs} ms)`);
+  } catch (err) {
+    if (ctx.serverId !== serverId) return;
+    flash("err", errMsg(err));
+  } finally {
+    if (ctx.serverId === serverId) {
+      ctx.localProbeBusy = false;
+      renderBody();
+    }
+  }
+}

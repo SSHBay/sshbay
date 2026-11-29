@@ -1,12 +1,14 @@
 """Root-owned production policy and transaction validation for Ubuntu hosts."""
 
 import re
+from urllib.parse import urlsplit
 
 from contract import Rejected, require
 
 PRODUCTION_POLICY = "/etc/sshbay-actions/policy.json"
 MAX_SERVICES = 64
 MAX_PACKAGES_LIMIT = 20
+MAX_LOCAL_PROBES = 16
 
 FORBIDDEN_SERVICES = frozenset({
     "ssh.service", "sshd.service", "tailscaled.service",
@@ -14,6 +16,7 @@ FORBIDDEN_SERVICES = frozenset({
     "systemd-journald.service", "systemd-logind.service", "systemd-udevd.service",
     "dbus.service", "polkit.service", "containerd.service",
 })
+FORBIDDEN_SERVICES_LOWER = frozenset(item.lower() for item in FORBIDDEN_SERVICES)
 
 _UNIT_RE = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9._@-]{0,127}\.service\Z")
 _PKG_RE = re.compile(r"\A[a-z0-9][a-z0-9+.-]{0,127}(?::[a-z0-9][a-z0-9-]{0,31})?\Z")
@@ -22,7 +25,27 @@ _VER_RE = re.compile(r"\A[0-9][A-Za-z0-9.+:~-]{0,127}\Z")
 
 def valid_unit_name(name: str) -> bool:
     return (isinstance(name, str) and _UNIT_RE.fullmatch(name) is not None
-            and ".." not in name and name not in FORBIDDEN_SERVICES)
+            and ".." not in name and name.lower() not in FORBIDDEN_SERVICES_LOWER)
+
+
+def valid_local_probe_url(url: str) -> bool:
+    if not isinstance(url, str) or not (10 <= len(url) <= 256):
+        return False
+    if any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in url):
+        return False
+    try:
+        parsed = urlsplit(url)
+    except ValueError:
+        return False
+    return (
+        parsed.scheme in ("http", "https")
+        and parsed.hostname in ("127.0.0.1", "localhost")
+        and parsed.port is not None
+        and 1 <= parsed.port <= 65535
+        and parsed.username is None
+        and parsed.password is None
+        and parsed.fragment == ""
+    )
 
 
 def valid_package_name(name: str) -> bool:
@@ -35,7 +58,8 @@ def valid_version(value: str) -> bool:
 
 def validate_production_policy(policy: dict, machine_id: str) -> dict:
     require(isinstance(policy, dict), "invalidPolicy")
-    require(set(policy) == {"protocol", "mode", "machineId", "allowedServices", "apt"}, "invalidPolicy")
+    required_keys = {"protocol", "mode", "machineId", "allowedServices", "apt"}
+    require(required_keys <= set(policy) and set(policy) <= (required_keys | {"localProbes"}), "invalidPolicy")
     require(type(policy["protocol"]) is int and policy["protocol"] == 1, "invalidPolicy")
     require(policy["mode"] == "production", "invalidPolicy")
     require(policy["machineId"] == machine_id and re.fullmatch("[0-9a-f]{32}", machine_id) is not None,
@@ -58,6 +82,13 @@ def validate_production_policy(policy: dict, machine_id: str) -> dict:
             and 1 <= apt["maxPackagesPerOperation"] <= MAX_PACKAGES_LIMIT, "invalidPolicy")
     require(apt["allowRemovals"] is False and apt["allowDowngrades"] is False and apt["allowHeld"] is False,
             "invalidPolicy")
+    if "localProbes" in policy:
+        probes = policy["localProbes"]
+        require(type(probes) is list and len(probes) <= MAX_LOCAL_PROBES, "invalidPolicy")
+        seen_probes: set[str] = set()
+        for url in probes:
+            require(valid_local_probe_url(url) and url not in seen_probes, "invalidPolicy")
+            seen_probes.add(url)
     return policy
 
 

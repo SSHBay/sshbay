@@ -1,14 +1,15 @@
 //! Hardened native OpenSSH alias resolution, known_hosts pinning, and bounded command execution.
 
-use crate::acl::{ensure_private_dir, write_atomic};
 use crate::error::{AppError, AppResult};
 pub use crate::ssh_discovery::list_ssh_config_aliases;
 use crate::ssh_discovery::{expand_ssh_path, split_ssh_tokens, validate_direct_config, DirectSshConfig};
+pub use crate::ssh_hostkey::{
+    acquire_pinned_known_hosts, known_host_line_fingerprint, verified_fingerprint_from_stderr,
+    PinnedKnownHostsLease,
+};
 use crate::storage::ServerProfile;
-use base64::Engine;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::OnceLock;
@@ -90,17 +91,6 @@ pub struct SshExecOutput {
     pub host_key: Option<String>,
 }
 
-/// Ephemeral pinned known_hosts file containing ONLY lines matching the verified SHA256 fingerprint.
-pub struct PinnedKnownHostsLease {
-    pub path: PathBuf,
-}
-
-impl Drop for PinnedKnownHostsLease {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.path);
-    }
-}
-
 pub fn ssh_executable() -> AppResult<PathBuf> {
     #[cfg(windows)]
     {
@@ -137,9 +127,20 @@ pub fn is_valid_account(account: &str) -> bool {
 }
 
 pub fn is_valid_host(host: &str) -> bool {
+    let trimmed = host.trim();
+    if trimmed.is_empty() || trimmed.len() > 253 || trimmed.starts_with('-') {
+        return false;
+    }
+    let inner = trimmed
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .unwrap_or(trimmed);
+    if inner.parse::<std::net::IpAddr>().is_ok() {
+        return true;
+    }
     static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r"^[A-Za-z0-9._:\-\[\]]{1,253}$").unwrap())
-        .is_match(host)
+    RE.get_or_init(|| Regex::new(r"^[A-Za-z0-9._-]{1,253}$").unwrap())
+        .is_match(trimmed)
 }
 
 pub async fn resolve_alias(alias: &str) -> AppResult<SshAliasBinding> {
@@ -236,95 +237,6 @@ async fn resolve_target(alias: &str, direct: Option<&DirectSshConfig>) -> AppRes
         known_hosts,
         direct: validated_direct,
     })
-}
-
-pub fn acquire_pinned_known_hosts(
-    data_dir: &Path,
-    binding: &SshAliasBinding,
-    expected_host_key: &str,
-) -> AppResult<PinnedKnownHostsLease> {
-    if !expected_host_key.starts_with("SHA256:") || expected_host_key.len() != 50 {
-        return Err(AppError::forbidden("hostTrustRequired", "Invalid pinned SSH host key fingerprint."));
-    }
-    let mut matched = Vec::new();
-    for path in &binding.known_hosts {
-        let Ok(content) = std::fs::read_to_string(path) else { continue };
-        for raw_line in content.lines() {
-            let line = raw_line.trim();
-            if line.is_empty() || line.starts_with('#') {
-                continue;
-            }
-            if let Some(first) = line.split_whitespace().next() {
-                if first.eq_ignore_ascii_case("@revoked") {
-                    if known_host_line_fingerprint(line).as_deref() == Some(expected_host_key) {
-                        return Err(AppError::forbidden(
-                            "hostTrustRequired",
-                            "Verified SSH host key is marked @revoked in known_hosts.",
-                        ));
-                    }
-                    continue;
-                }
-                if first.starts_with('@') {
-                    continue;
-                }
-            }
-            if known_host_line_fingerprint(line).as_deref() == Some(expected_host_key) {
-                matched.push(line.to_string());
-            }
-        }
-    }
-    if matched.is_empty() {
-        return Err(AppError::forbidden(
-            "hostTrustRequired",
-            "Verified SSH host key was not found in known_hosts. Re-verify via native OpenSSH.",
-        ));
-    }
-    let tmp_dir = data_dir.join("tmp");
-    ensure_private_dir(&tmp_dir)?;
-    let path = tmp_dir.join(format!("kh-{}.hosts", uuid::Uuid::new_v4().simple()));
-    let body = format!("{}\n", matched.join("\n"));
-    write_atomic(&path, body.as_bytes())?;
-    Ok(PinnedKnownHostsLease { path })
-}
-
-pub fn known_host_line_fingerprint(line: &str) -> Option<String> {
-    let mut parts = line.split_whitespace();
-    let first = parts.next()?;
-    let (key_type, b64) = if first.starts_with('@') {
-        let _hosts = parts.next()?;
-        (parts.next()?, parts.next()?)
-    } else {
-        (parts.next()?, parts.next()?)
-    };
-    if !key_type.starts_with("ssh-") && !key_type.starts_with("ecdsa-") && !key_type.starts_with("sk-") {
-        return None;
-    }
-    let decoded = base64::engine::general_purpose::STANDARD.decode(b64).ok()?;
-    let digest = Sha256::digest(&decoded);
-    let fp = base64::engine::general_purpose::STANDARD_NO_PAD.encode(digest);
-    Some(format!("SHA256:{fp}"))
-}
-
-pub fn verified_fingerprint_from_stderr(stderr: &str) -> Option<String> {
-    if !stderr.contains("is known and matches") {
-        return None;
-    }
-    static RE: OnceLock<Regex> = OnceLock::new();
-    let re = RE.get_or_init(|| {
-        Regex::new(r"(?m)^debug1: Server host key: [A-Za-z0-9@._+-]+ (SHA256:[A-Za-z0-9+/]{43})\r?$").unwrap()
-    });
-    let mut found: Option<String> = None;
-    for cap in re.captures_iter(stderr) {
-        let fp = cap[1].to_string();
-        if let Some(ref prev) = found {
-            if prev != &fp {
-                return None;
-            }
-        } else {
-            found = Some(fp);
-        }
-    }
-    found
 }
 
 pub async fn run_ssh(
@@ -467,7 +379,17 @@ mod tests {
             verified_fingerprint_from_stderr(stderr).as_deref(),
             Some("SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA")
         );
+        let jump_stderr = "\
+debug1: Server host key: ssh-ed25519 SHA256:BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB\n\
+debug1: Host 'bastion' is known and matches the ED25519 host key.\n\
+debug1: Server host key: ssh-ed25519 SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\n\
+debug1: Host '203.0.113.10' is known and matches the ED25519 host key.\n";
+        assert_eq!(
+            verified_fingerprint_from_stderr(jump_stderr).as_deref(),
+            Some("SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA")
+        );
         assert!(verified_fingerprint_from_stderr("debug1: Server host key: ssh-ed25519 SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\n").is_none());
+        assert!(is_valid_host("::1") && is_valid_host("[::1]") && !is_valid_host("127.0.0.1:22:evil") && !is_valid_host("-bad"));
         let direct_binding = SshAliasBinding {
             alias: "quick-node".into(), host: "203.0.113.10".into(), account: "ops".into(), port: 2222, known_hosts: vec![],
             direct: Some(DirectSshConfig { host: "203.0.113.10".into(), user: "ops".into(), port: 2222, identity_file: Some("/keys/id_ed25519".into()), proxy_jump: None }),

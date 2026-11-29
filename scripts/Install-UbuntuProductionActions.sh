@@ -6,10 +6,11 @@ set -eu
 umask 077
 
 test "$(id -u)" = 0
-test "$#" = 3
+test "$#" -eq 3 -o "$#" -eq 4
 ssh_user=$1
 stage=$2
 services_csv=$3
+probes_csv=${4:-}
 
 case "$ssh_user" in
     ''|*[!a-zA-Z0-9._-]*|-*) echo 'Invalid SSH user name.' >&2; exit 1;;
@@ -62,7 +63,7 @@ done
 cat > /usr/local/libexec/sshbay-action <<'WRAPPER'
 #!/bin/sh
 test "$#" = 0 || exit 2
-exec /usr/bin/python3 -I /usr/local/lib/sshbay-actions/main.py
+exec /usr/bin/python3 -I -B /usr/local/lib/sshbay-actions/main.py
 WRAPPER
 chown root:root /usr/local/libexec/sshbay-action
 chmod 755 /usr/local/libexec/sshbay-action
@@ -73,7 +74,7 @@ fi
 chown root:root /var/lib/sshbay-actions/state/helper.lock
 chmod 600 /var/lib/sshbay-actions/state/helper.lock
 
-/usr/bin/python3 -I - "$services_csv" <<'PY'
+/usr/bin/python3 -I - "$services_csv" "$probes_csv" <<'PY'
 import json, os, sys
 from pathlib import Path
 
@@ -82,6 +83,7 @@ from production_policy import validate_production_policy
 from journal import Journal
 
 services = [item.strip() for item in sys.argv[1].split(",") if item.strip()]
+probes = [item.strip() for item in sys.argv[2].split(",") if item.strip()] if len(sys.argv) > 2 else []
 machine_id = Path("/etc/machine-id").read_text(encoding="ascii").strip()
 policy = {
     "protocol": 1,
@@ -97,6 +99,8 @@ policy = {
         "allowHeld": False,
     },
 }
+if probes:
+    policy["localProbes"] = probes
 validate_production_policy(policy, machine_id)
 target = Path("/etc/sshbay-actions/policy.json")
 tmp = Path("/etc/sshbay-actions/policy.json.tmp")

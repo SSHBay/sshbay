@@ -34,14 +34,14 @@ export function renderWorkloadsView(
   const switcher = cb.onSubtab
     ? el(
         "div",
-        { className: "seg", role: "tablist", "aria-label": "Workload views" },
+        { className: "tabs", role: "tablist", "aria-label": "Workload views" },
         el(
           "button",
           {
             type: "button",
             role: "tab",
             "aria-selected": String(subtab === "all"),
-            className: subtab === "all" ? "active" : "",
+            className: "tab-btn",
             onClick: () => cb.onSubtab?.("all"),
           },
           t("workloads.tabAll"),
@@ -52,7 +52,7 @@ export function renderWorkloadsView(
             type: "button",
             role: "tab",
             "aria-selected": String(subtab === "containers"),
-            className: subtab === "containers" ? "active" : "",
+            className: "tab-btn",
             onClick: () => cb.onSubtab?.("containers"),
           },
           t("workloads.tabContainers"),
@@ -131,7 +131,20 @@ export function renderWorkloadsView(
             el("div", { className: "muted" }, `${item.kind} · ${item.owner}`),
           ),
           statusPill(tone, item.runtime),
-          item.guidedRestart ? statusPill("accent", "Allowlisted") : el("span", { className: "muted" }, item.health),
+          item.kind === "container"
+            ? statusPill(
+                item.health === "passing" ? "ok" : item.health === "failing" ? "err" : "muted",
+                item.health === "passing"
+                  ? t("workloads.healthy")
+                  : item.health === "failing"
+                    ? t("workloads.unhealthy")
+                    : item.health === "starting"
+                      ? t("workloads.starting")
+                      : t("workloads.noHealthcheck"),
+              )
+            : item.guidedRestart
+              ? statusPill("accent", t("workloads.allowlisted"))
+              : el("span", { className: "muted" }, t("workloads.readOnly")),
           el("span", { className: "muted" }, item.restarts != null ? `${item.restarts} restarts` : ""),
         ),
         el(
@@ -186,8 +199,9 @@ export function renderWorkloadsView(
       { className: "row-actions" },
       el("input", {
         type: "search",
-        className: "input",
-        placeholder: "Search units or containers...",
+        className: "input input-search",
+        placeholder: t("workloads.searchPlaceholder"),
+        title: t("workloads.searchPlaceholder"),
         "aria-label": "Search workloads",
         value: state.search,
         onInput: (ev: Event) => {
@@ -208,7 +222,7 @@ export function renderWorkloadsView(
             renderList();
           },
         },
-        el("option", { value: "all", selected: state.filter === "all" }, "All runtimes"),
+        el("option", { value: "all", selected: state.filter === "all" }, t("workloads.allRuntimes")),
         el("option", { value: "systemd", selected: state.filter === "systemd" }, "systemd"),
         el("option", { value: "container", selected: state.filter === "container" }, "Docker containers"),
       ),
@@ -252,20 +266,22 @@ function renderLogSection(
       el(
         "div",
         { className: "row-actions" },
-        el(
-          "button",
-          {
-            type: "button",
-            className: "btn ghost sm",
-            onClick: (ev: Event) => {
-              const btn = ev.currentTarget as HTMLButtonElement;
-              void copyTextSafe(text).then((ok) => { if (ok) btn.textContent = "Copied"; });
+        (() => {
+          const lbl = el("span", null, t("common.copy"));
+          return el(
+            "button",
+            {
+              type: "button",
+              className: "btn ghost sm",
+              onClick: () => {
+                void copyTextSafe(text).then((ok) => { if (ok) lbl.textContent = t("common.copied"); });
+              },
             },
-          },
-          icon("copy", 13),
-          "Copy",
-        ),
-        el("button", { type: "button", className: "btn ghost sm", onClick: onReload }, icon("refresh", 13), "Reload"),
+            icon("copy", 13),
+            lbl,
+          );
+        })(),
+        el("button", { type: "button", className: "btn ghost sm", onClick: onReload }, icon("refresh", 13), t("common.reload")),
       ),
     ),
     el("pre", { className: "log-box" }, text),

@@ -36,6 +36,16 @@ pub struct ProductionCapabilities {
     pub package_update: bool,
     pub max_packages_per_operation: usize,
     pub policy_hash: String,
+    #[serde(default = "default_capability_version")]
+    pub capability_version: u32,
+    #[serde(default)]
+    pub features: Vec<String>,
+    #[serde(default)]
+    pub allowed_local_probes: Vec<String>,
+}
+
+fn default_capability_version() -> u32 {
+    1
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -227,6 +237,45 @@ pub fn str_vec(v: Option<&Value>) -> Vec<String> {
     v.and_then(Value::as_array)
         .map(|arr| arr.iter().filter_map(|x| x.as_str().map(String::from)).collect())
         .unwrap_or_default()
+}
+
+pub(crate) fn push_op_event(op: &mut ChangeOperation, status: &str, detail: String) {
+    let t = chrono::Utc::now().to_rfc3339();
+    op.status = status.into();
+    op.updated_at = t.clone();
+    op.events.push(OperationEvent { status: status.into(), occurred_at: t, detail });
+}
+
+pub(crate) fn map_remote_status(remote: &str, verified: bool) -> &'static str {
+    match remote {
+        "accepted" => "accepted",
+        "running" => "running",
+        "completed" if verified => "succeeded",
+        "completed" => "verifying",
+        "failed" => "failed",
+        _ => "outcomeUnknown",
+    }
+}
+
+pub(crate) fn build_operation(plan: &ChangePlan, status: &str, detail: &str) -> ChangeOperation {
+    let now = chrono::Utc::now().to_rfc3339();
+    ChangeOperation {
+        id: plan.operation_id.clone(),
+        plan_id: plan.id.clone(),
+        server_id: plan.server_id.clone(),
+        generation: plan.generation,
+        policy_revision: plan.policy_revision,
+        display_name: plan.display_name.clone(),
+        alias: plan.alias.clone(),
+        endpoint: plan.endpoint.clone(),
+        account: plan.account.clone(),
+        host_key: plan.host_key.clone(),
+        kind: plan.kind.clone(),
+        targets: plan.targets.clone(),
+        status: status.into(),
+        updated_at: now.clone(),
+        events: vec![OperationEvent { status: status.into(), occurred_at: now, detail: detail.into() }],
+    }
 }
 
 #[cfg(test)]

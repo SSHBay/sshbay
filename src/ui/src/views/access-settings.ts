@@ -1,5 +1,7 @@
-import { el, icon, statusPill } from "../dom";
+import { el, icon, isProductionTag, statusPill } from "../dom";
+import { t } from "../i18n";
 import type {
+  LocalProbeResult,
   ProductionHelperInstallResult,
   ProductionHelperStatus,
   ServerAccess,
@@ -8,6 +10,7 @@ import type {
   ServerProfile,
 } from "../types";
 import { renderChecksCard, renderRecoveryCard, type ChecksCallbacks } from "./access-checks";
+import { renderInlineHelp } from "./help-panel";
 import { renderHelperWizardCard } from "./helper-wizard";
 import { createConnectionTester } from "./ssh-diag-panel";
 
@@ -21,6 +24,9 @@ export interface AccessViewData {
   helperSelected: string[];
   helperResult: ProductionHelperInstallResult | null;
   checks: ServerChecksDoc | null;
+  localProbeResult?: LocalProbeResult | null;
+  localProbeUrl?: string | null;
+  localProbeBusy?: boolean;
 }
 
 export interface AccessCallbacks extends ChecksCallbacks {
@@ -65,29 +71,56 @@ export function renderAccessView(data: AccessViewData, cb: AccessCallbacks): HTM
   );
 
   const diag = createConnectionTester(() => ({ alias: profile.alias, direct: profile.direct }));
-
-  const profileCard = el(
-    "section",
-    { className: "card" },
-    el(
-      "div",
-      { className: "card-head" },
-      el("h2", null, "Server profile"),
-      el(
-        "div",
-        { className: "row-actions" },
-        diag.button,
-        el("button", { type: "button", className: "btn sm", onClick: () => cb.onEditProfile(profile) }, "Edit"),
+  const isProd = isProductionTag(data.tag);
+  const removeSlot = el("span", { className: "row-actions" });
+  const renderRemoveControls = (confirming: boolean) => {
+    if (!confirming) {
+      removeSlot.replaceChildren(
         el(
           "button",
           {
             type: "button",
             className: "btn danger sm",
-            onClick: () => openDeleteConfirm(profile, () => cb.onDeleteServer(profile)),
+            onClick: () => renderRemoveControls(true),
           },
           icon("trash", 14),
-          "Remove",
+          t("access.deleteServer"),
         ),
+      );
+      return;
+    }
+    removeSlot.replaceChildren(
+      el(
+        "button",
+        {
+          type: "button",
+          className: "btn danger sm",
+          onClick: () => { void cb.onDeleteServer(profile); },
+        },
+        `${t("access.confirmDelete")} ${profile.displayName}`,
+      ),
+      el(
+        "button",
+        { type: "button", className: "btn ghost sm", onClick: () => renderRemoveControls(false) },
+        t("common.cancel"),
+      ),
+    );
+  };
+  renderRemoveControls(false);
+
+  const profileCard = el(
+    "section",
+    { className: isProd ? "card env-prod" : "card" },
+    el(
+      "div",
+      { className: "card-head" },
+      el("div", { className: "row-actions" }, el("h2", null, "Server profile"), isProd ? statusPill("warn", t("topbar.prodBadge")) : null),
+      el(
+        "div",
+        { className: "row-actions" },
+        diag.button,
+        el("button", { type: "button", className: "btn sm", onClick: () => cb.onEditProfile(profile) }, "Edit"),
+        removeSlot,
       ),
     ),
     el(
@@ -126,11 +159,16 @@ export function renderAccessView(data: AccessViewData, cb: AccessCallbacks): HTM
     helperSelected: data.helperSelected,
     helperResult: data.helperResult,
   }, cb);
-  const checksCard = renderChecksCard(data.checks, cb);
+  const checksCard = renderChecksCard(data.checks, cb, {
+    allowedLocalProbes: data.detail.capabilities?.allowedLocalProbes ?? [],
+    result: data.localProbeResult ?? null,
+    activeUrl: data.localProbeUrl ?? null,
+    busy: Boolean(data.localProbeBusy),
+  });
   const workloadNames = profileWorkloadNames(data);
   const recoveryCard = renderRecoveryCard(data.checks, workloadNames, cb.onSaveRecovery);
 
-  return el("div", { className: "main-inner" }, el("div", { className: "two-col" }, profileCard, permCard), helperCard, checksCard, recoveryCard);
+  return el("div", { className: "main-inner" }, el("div", { className: "two-col" }, profileCard, permCard), helperCard, renderInlineHelp("access"), checksCard, recoveryCard);
 }
 
 function profileWorkloadNames(data: AccessViewData): string[] {
@@ -144,41 +182,6 @@ function permRow(label: string, desc: string, checked: boolean, onChange: (v: bo
     el("input", { type: "checkbox", checked, onChange: (ev: Event) => onChange((ev.currentTarget as HTMLInputElement).checked) }),
     el("div", null, el("strong", { style: "display:block;" }, label), el("span", { className: "muted" }, desc)),
   );
-}
-
-function openDeleteConfirm(profile: ServerProfile, onConfirm: () => Promise<void>): void {
-  const dialog = el(
-    "dialog",
-    { className: "modal", "aria-label": "Remove server" },
-    el("div", { className: "modal-head" }, el("h3", null, "Remove server profile")),
-    el(
-      "div",
-      { className: "modal-body" },
-      el("p", null, "Remove ", el("strong", null, `${profile.displayName} (${profile.alias})`), " from SSHBay?"),
-      el("p", { className: "muted" }, "This only removes the local profile and cached history. Your ~/.ssh/config and remote server are untouched."),
-    ),
-    el(
-      "div",
-      { className: "modal-foot" },
-      el("button", { type: "button", className: "btn", onClick: () => { dialog.close(); dialog.remove(); } }, "Cancel"),
-      el(
-        "button",
-        {
-          type: "button",
-          className: "btn danger",
-          onClick: async () => {
-            dialog.close();
-            dialog.remove();
-            await onConfirm();
-          },
-        },
-        "Remove server",
-      ),
-    ),
-  );
-  dialog.addEventListener("cancel", () => dialog.remove());
-  document.body.appendChild(dialog);
-  dialog.showModal();
 }
 
 function kv(label: string, value: string): HTMLElement {

@@ -13,8 +13,8 @@ sys.path.insert(0, str(SOURCE))
 from contract import EffectNotStarted, Rejected, decode_request
 from journal import Journal
 from production_policy import (
-    FORBIDDEN_SERVICES, valid_production_targets,
-    validate_production_policy, validate_production_transaction,
+    FORBIDDEN_SERVICES, valid_local_probe_url, valid_production_targets,
+    valid_unit_name, validate_production_policy, validate_production_transaction,
 )
 from service import ActionService
 
@@ -60,7 +60,15 @@ class FakeProductionHost:
             "packageUpdate": apt["allowPackageUpdate"],
             "maxPackagesPerOperation": apt["maxPackagesPerOperation"],
             "policyHash": self.policy_hash,
+            "capabilityVersion": 2,
+            "features": ["serviceRestart", "aptRefresh", "packageUpdate", "localProbe"],
+            "allowedLocalProbes": list(self.policy.get("localProbes", [])),
         }
+
+    def local_probe(self, url):
+        if url not in self.policy.get("localProbes", []):
+            raise Rejected("invalidRequest")
+        return {"url": url, "ok": True, "statusCode": 200, "latencyMs": 3, "detail": "HTTP 200 OK"}
 
     @contextmanager
     def exclusive(self, wait_seconds=0):
@@ -201,6 +209,37 @@ class ProductionActionTests(unittest.TestCase):
                                      "operationId": op_fail, "manifestHash": "8" * 64})
             self.assertEqual("failed", failed["status"])
             self.assertFalse(failed["verified"])
+
+    def test_case_insensitive_forbidden_local_probe_and_recovery_kind(self):
+        self.assertFalse(valid_unit_name("SSH.SERVICE"))
+        self.assertTrue(valid_local_probe_url("http://127.0.0.1:8080/healthz"))
+        self.assertFalse(valid_local_probe_url("https://192.168.1.1:8080/health"))
+        self.assertFalse(valid_local_probe_url("http://127.0.0.1:8080@evil.com/x"))
+
+        policy = sample_policy("a" * 32, localProbes=["http://127.0.0.1:8080/healthz"])
+        validated = validate_production_policy(policy, "a" * 32)
+        self.assertEqual(["http://127.0.0.1:8080/healthz"], validated["localProbes"])
+        req = decode_request(json.dumps({"protocol": 1, "verb": "localProbe", "machineId": "a" * 32, "url": "http://127.0.0.1:8080/healthz"}).encode(), production=True)
+        self.assertEqual("localProbe", req["verb"])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            now = datetime(2026, 11, 29, 12, 0, tzinfo=timezone.utc)
+            host = FakeProductionHost(policy=policy)
+            svc = ActionService(host, Journal(Path(tmp) / "journal.sqlite3"), clock=lambda: now)
+            res = svc.handle(req)
+            self.assertTrue(res["probe"]["ok"])
+
+            # Unclaimed aptRefresh recovery preserves kind="aptRefresh" (not default serviceRestart).
+            ev = svc.handle({"protocol": 1, "verb": "inspect", "machineId": host.machine, "kind": "aptRefresh", "targets": []})["evidence"]
+            op_id = str(uuid.uuid4())
+            with svc.host.exclusive():
+                svc.journal.accept({
+                    "protocol": 1, "verb": "accept", "machineId": host.machine,
+                    "operationId": op_id, "manifestHash": "7" * 64,
+                    "expiresAt": (now + timedelta(minutes=2)).isoformat(), "revision": ev["revision"],
+                })
+            svc.recover_unclaimed(op_id)
+            self.assertEqual((op_id, "aptRefresh"), host.launched[-1])
 
 
 if __name__ == "__main__":

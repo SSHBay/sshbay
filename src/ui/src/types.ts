@@ -161,6 +161,9 @@ export interface ProductionCapabilities {
   packageUpdate: boolean;
   maxPackagesPerOperation: number;
   policyHash: string;
+  capabilityVersion?: number;
+  features?: string[];
+  allowedLocalProbes?: string[];
 }
 
 export interface PackageChange {

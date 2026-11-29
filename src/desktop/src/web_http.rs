@@ -15,9 +15,44 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::sync::{broadcast, watch};
 use tokio_tungstenite::tungstenite::handshake::derive_accept_key;
-use tokio_tungstenite::tungstenite::protocol::Role;
+use tokio_tungstenite::tungstenite::protocol::{Role, WebSocketConfig};
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::WebSocketStream;
+
+struct PrefixedStream {
+    prefix: std::io::Cursor<Vec<u8>>,
+    inner: TcpStream,
+}
+
+impl tokio::io::AsyncRead for PrefixedStream {
+    fn poll_read(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        let pos = self.prefix.position() as usize;
+        let slice = &self.prefix.get_ref()[pos..];
+        if !slice.is_empty() {
+            let take = slice.len().min(buf.remaining());
+            buf.put_slice(&slice[..take]);
+            self.prefix.set_position((pos + take) as u64);
+            return std::task::Poll::Ready(Ok(()));
+        }
+        std::pin::Pin::new(&mut self.inner).poll_read(cx, buf)
+    }
+}
+
+impl tokio::io::AsyncWrite for PrefixedStream {
+    fn poll_write(mut self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>, buf: &[u8]) -> std::task::Poll<std::io::Result<usize>> {
+        std::pin::Pin::new(&mut self.inner).poll_write(cx, buf)
+    }
+    fn poll_flush(mut self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.inner).poll_flush(cx)
+    }
+    fn poll_shutdown(mut self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.inner).poll_shutdown(cx)
+    }
+}
 
 const MAX_HEAD: usize = 32 * 1024;
 const MAX_BODY: usize = 2 * 1024 * 1024;
@@ -150,7 +185,12 @@ pub async fn handle_connection(
             "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n\r\n"
         );
         stream.write_all(resp.as_bytes()).await?;
-        let mut ws = WebSocketStream::from_raw_socket(stream, Role::Server, None).await;
+        let trailing = buf[head_end..].to_vec();
+        let ws_cfg = WebSocketConfig::default()
+            .max_message_size(Some(64 * 1024))
+            .max_frame_size(Some(64 * 1024));
+        let prefixed = PrefixedStream { prefix: std::io::Cursor::new(trailing), inner: stream };
+        let mut ws = WebSocketStream::from_raw_socket(prefixed, Role::Server, Some(ws_cfg)).await;
         let auth_ok = tokio::time::timeout(Duration::from_secs(10), async {
             if let Some(Ok(Message::Text(text))) = ws.next().await {
                 if let Ok(val) = serde_json::from_str::<Value>(&text) {

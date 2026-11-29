@@ -22,6 +22,9 @@ class ActionService:
         if request["verb"] == "capabilities" and self.production:
             return {"protocol": 1, "ok": True, "machineId": self.host.machine,
                     "capabilities": self.host.capabilities()}
+        if request["verb"] == "localProbe" and self.production:
+            return {"protocol": 1, "ok": True, "machineId": self.host.machine,
+                    "probe": self.host.local_probe(request["url"])}
         if request["verb"] == "inspect":
             return self.inspect(request)
         if request["verb"] == "status":
@@ -162,4 +165,8 @@ class ActionService:
             item = self.journal.get(operation_id)
             require(item is not None and item["status"] == "accepted", "recoveryNotPermitted")
             require(self.host.job_active(operation_id) is False, "jobStateUncertain")
-        self.host.launch(operation_id)
+            kind = decode_revision(item["revision"], production=self.production)["kind"] if self.production else "serviceRestart"
+        if self.production:
+            self.host.launch(operation_id, kind=kind)
+        else:
+            self.host.launch(operation_id)

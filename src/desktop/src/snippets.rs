@@ -87,9 +87,7 @@ impl WorkspacePrefs {
     }
 
     fn conn(&self) -> AppResult<Connection> {
-        let conn = Connection::open(&self.db_path)?;
-        conn.busy_timeout(std::time::Duration::from_secs(5))?;
-        Ok(conn)
+        crate::storage_v3::open_hardened_connection(&self.db_path)
     }
 
     fn seed_builtin_snippets(&self, conn: &Connection) -> AppResult<()> {

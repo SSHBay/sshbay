@@ -45,10 +45,15 @@ pub fn normalize_tunnel_mode(raw: &str) -> AppResult<&'static str> {
 }
 
 pub fn format_tunnel_arg(mode: &str, local_port: u16, remote_host: &str, remote_port: u16) -> (&'static str, String) {
+    let host_part = if remote_host.contains(':') && !remote_host.starts_with('[') {
+        format!("[{remote_host}]")
+    } else {
+        remote_host.to_string()
+    };
     match mode {
-        "remote" => ("-R", format!("127.0.0.1:{remote_port}:{remote_host}:{local_port}")),
+        "remote" => ("-R", format!("127.0.0.1:{remote_port}:{host_part}:{local_port}")),
         "dynamic" => ("-D", format!("127.0.0.1:{local_port}")),
-        _ => ("-L", format!("127.0.0.1:{local_port}:{remote_host}:{remote_port}")),
+        _ => ("-L", format!("127.0.0.1:{local_port}:{host_part}:{remote_port}")),
     }
 }
 
@@ -133,6 +138,9 @@ impl TunnelManager {
             if trimmed.is_empty() || !is_valid_host(trimmed) {
                 return Err(AppError::bad_request("invalidHost", "Enter a valid host (e.g. 127.0.0.1)."));
             }
+            if mode == "remote" && trimmed != "127.0.0.1" && !trimmed.eq_ignore_ascii_case("localhost") {
+                return Err(AppError::forbidden("unsafeTunnelTarget", "Reverse (-R) tunnels may only forward to local loopback (127.0.0.1 or localhost)."));
+            }
             trimmed.to_string()
         };
         let clean_rport = if mode == "dynamic" { 0 } else { remote_port };
@@ -140,6 +148,12 @@ impl TunnelManager {
         let profile = self.store.get_server(server_id)?;
         if !profile.access.view {
             return Err(AppError::forbidden("viewDenied", "View access is required to create SSH tunnels."));
+        }
+        if (mode == "remote" || mode == "dynamic") && !profile.access.interactive_shell {
+            return Err(AppError::forbidden(
+                "shellDenied",
+                "Enable interactive shell permission before opening remote (-R) or SOCKS5 (-D) tunnels.",
+            ));
         }
         {
             let guard = self.tunnels.lock().unwrap();
@@ -240,10 +254,21 @@ impl TunnelManager {
             active: true,
         };
         let (kill_tx, kill_rx) = oneshot::channel();
-        self.tunnels.lock().unwrap().insert(
-            id.clone(),
-            ActiveTunnel { info: info.clone(), kill_tx: Some(kill_tx) },
-        );
+        {
+            let mut guard = self.tunnels.lock().unwrap();
+            if guard.len() >= MAX_TUNNELS {
+                let _ = child.start_kill();
+                return Err(AppError::conflict("tunnelQuota", "Maximum concurrent SSH tunnels reached (16)."));
+            }
+            if mode != "remote" && guard.values().any(|t| t.info.mode != "remote" && t.info.local_port == local_port) {
+                let _ = child.start_kill();
+                return Err(AppError::conflict("portInUse", format!("Local port {local_port} is already used by an active tunnel.")));
+            }
+            guard.insert(
+                id.clone(),
+                ActiveTunnel { info: info.clone(), kill_tx: Some(kill_tx) },
+            );
+        }
         let tunnels_ref = self.tunnels.clone();
         let events_ref = self.events_tx.clone();
         let sid_ref = profile.id;
@@ -284,6 +309,20 @@ impl TunnelManager {
             .unwrap()
             .values()
             .filter(|t| t.info.server_id == server_id)
+            .map(|t| t.info.id.clone())
+            .collect();
+        for id in ids {
+            let _ = self.stop(&id);
+        }
+    }
+
+    pub fn stop_non_local_for_server(&self, server_id: &str) {
+        let ids: Vec<String> = self
+            .tunnels
+            .lock()
+            .unwrap()
+            .values()
+            .filter(|t| t.info.server_id == server_id && t.info.mode != "local")
             .map(|t| t.info.id.clone())
             .collect();
         for id in ids {

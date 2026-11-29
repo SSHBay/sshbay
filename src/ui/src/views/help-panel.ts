@@ -88,12 +88,20 @@ const HELP_DOCS: HelpTopicDoc[] = [
   {
     id: "access",
     tab: "Access & Helper",
-    title: "Least-privilege switches & root helper",
-    intro: "SSHBay separates read-only View, Interactive shell (terminal, process signals, container actions), and Guided actions (root helper).",
+    title: "Least-privilege switches, PowerShell installer & root helper",
+    intro: "SSHBay separates read-only View, Interactive shell (terminal, process signals, container actions), and Guided actions (optional root helper).",
     recipes: [
       {
-        heading: "Why Guided actions stays opt-in",
-        summary: "Guided restarts and APT updates run strictly through /usr/local/libexec/sshbay-action after SHA-256 dry-run approval. SSHBay never stores sudo passwords.",
+        heading: "What the root action helper does (and does not need)",
+        summary: "Metrics, processes, files, tunnels, and the ConPTY terminal need no helper. Installing the root-owned /usr/local/libexec/sshbay-action script + /etc/sshbay/policy.json + /etc/sudoers.d/sshbay-actions enables two-step SHA-256 previewed restarts only for allowlisted units and pinned APT updates - without SSHBay ever capturing or storing your sudo password.",
+      },
+      {
+        heading: "What the PowerShell setup command does",
+        summary: "When your SSH user needs an interactive sudo password, SSHBay prints a local PowerShell command (Install-UbuntuProductionActions.ps1). Running it opens native interactive ssh -t in your own terminal so sudo prompts you directly while deploying the helper, unit allowlist, and optional -LocalProbes loopback URLs.",
+      },
+      {
+        heading: "Loopback helper probes (OS-05)",
+        summary: "Passing -LocalProbes 'http://127.0.0.1:8080/healthz' to the installer allowlists read-only localhost HTTP health checks inside the helper without exposing internal ports publicly.",
       },
     ],
   },

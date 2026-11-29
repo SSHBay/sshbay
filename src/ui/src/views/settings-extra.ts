@@ -85,14 +85,14 @@ export function renderTimezoneRow(
       "div",
       { className: "settings-meta" },
       el("strong", null, t("settings.timezone")),
-      el("small", null, "Choose local workstation time or explicit UTC across charts, logs, and activity."),
+      el("small", null, t("settings.tzDesc")),
     ),
     el(
       "div",
       { className: "tabs" },
       ...([
-        ["local", "Local"],
-        ["utc", "UTC"],
+        ["local", t("settings.tzLocal")],
+        ["utc", t("settings.tzUtc")],
       ] as const).map(([val, label]) =>
         el(
           "button",
@@ -160,7 +160,7 @@ export function renderUpdaterGroup(
   return el(
     "section",
     { className: "settings-group" },
-    el("div", { className: "settings-group-title" }, "Application updates"),
+    el("div", { className: "settings-group-title" }, t("settings.updates")),
     el(
       "div",
       { className: "settings-row" },
@@ -240,7 +240,7 @@ export function renderWorkspaceBackupGroup(
   return el(
     "section",
     { className: "settings-group" },
-    el("div", { className: "settings-group-title" }, "Workspace backup & restore"),
+    el("div", { className: "settings-group-title" }, t("settings.backup")),
     fileIn,
     el(
       "div",

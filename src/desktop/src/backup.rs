@@ -97,7 +97,14 @@ fn strip_secrets_recursive(val: Value, count: &mut usize) -> Value {
             let mut clean = Map::new();
             for (k, v) in map {
                 let lower = k.to_ascii_lowercase();
-                if SECRET_KEYS.iter().any(|s| lower == *s || lower.contains("password") || lower.contains("passphrase")) {
+                let is_secret = SECRET_KEYS.iter().any(|s| lower == *s)
+                    || [
+                        "password", "passphrase", "token", "secret", "privatekey", "private_key",
+                        "apikey", "api_key", "credential",
+                    ]
+                    .iter()
+                    .any(|s| lower.contains(s));
+                if is_secret {
                     *count += 1;
                 } else {
                     clean.insert(k, strip_secrets_recursive(v, count));
@@ -157,10 +164,16 @@ pub fn import_workspace_backup(
                 servers_skipped += 1;
                 existing_id.clone()
             } else {
-                let direct: Option<DirectSshConfig> = eobj
-                    .get("direct")
-                    .filter(|v| !v.is_null())
-                    .and_then(|v| serde_json::from_value(v.clone()).ok());
+                let direct: Option<DirectSshConfig> = match eobj.get("direct").filter(|v| !v.is_null()) {
+                    Some(v) => match serde_json::from_value(v.clone()) {
+                        Ok(cfg) => Some(cfg),
+                        Err(_) => {
+                            servers_skipped += 1;
+                            continue;
+                        }
+                    },
+                    None => None,
+                };
                 match store.add_server_with_direct(display_name, alias, direct) {
                     Ok(saved) => {
                         servers_imported += 1;
@@ -197,7 +210,7 @@ pub fn import_workspace_backup(
         }
     }
 
-    let existing_cmds: HashSet<String> = prefs
+    let mut existing_cmds: HashSet<String> = prefs
         .list_snippets()?
         .into_iter()
         .map(|s| format!("{}\0{}", s.title, s.command))
@@ -212,6 +225,7 @@ pub fn import_workspace_backup(
             let cat = s.get("category").and_then(Value::as_str).unwrap_or("Custom");
             let sig = format!("{}\0{}", title.trim(), cmd.trim());
             if !existing_cmds.contains(&sig) && prefs.save_snippet(title, cat, cmd).is_ok() {
+                existing_cmds.insert(sig);
                 snippets_imported += 1;
             }
         }

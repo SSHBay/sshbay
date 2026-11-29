@@ -1,4 +1,5 @@
 import { api, errMsg } from "./app-actions";
+import * as appOpsExtra from "./app-ops-extra";
 import type { ViewId } from "./chrome";
 import { humanizeAlias, type AddServerTab } from "./server-import";
 import type {
@@ -10,7 +11,8 @@ import type {
   ServerProfile,
   WorkloadItem,
 } from "./types";
-import type { RouterContext } from "./view-router";
+import { resetServerContext, type RouterContext } from "./view-router";
+import { createInitialContainerState } from "./views/containers-panel";
 import { openAddServerDialog } from "./views/add-server-modal";
 
 export interface OpsHost {
@@ -94,9 +96,26 @@ export async function connectServerOp(host: OpsHost, p: ServerProfile): Promise<
     await host.loadFleet();
     if (host.ctx.serverId === p.id) {
       await host.loadDetail(p.id);
+      if (host.ctx.serverId !== p.id) return;
       if (host.ctx.view === "access") void host.loadAccessExtras(p.id, false);
-      else if (host.ctx.view === "network") { void host.loadTunnels(); void host.loadDiagnostics(p.id); }
-      else if (host.ctx.view === "files") void host.openRemoteDir(p.id, "/etc");
+      else if (host.ctx.view === "workloads" && host.ctx.workloadsState.subtab === "containers") {
+        void appOpsExtra.loadContainersOp(
+          {
+            ctx: host.ctx,
+            flash: host.flash,
+            renderBody: () => host.renderBody(),
+            navigate: host.navigate,
+            loadDiagnostics: host.loadDiagnostics,
+            attachTerminal: () => {},
+          },
+          p.id,
+        );
+      } else if (host.ctx.view === "network") {
+        void host.loadTunnels();
+        void host.loadDiagnostics(p.id);
+      } else if (host.ctx.view === "files") {
+        void host.openRemoteDir(p.id, "/etc");
+      }
     }
   } catch (err) {
     host.flash("err", errMsg(err));
@@ -111,6 +130,12 @@ export async function disconnectServerOp(host: OpsHost, p: ServerProfile): Promi
   try {
     await api.disconnectServer(p.id);
     host.ctx.plans.delete(p.id);
+    if (host.ctx.serverId === p.id) {
+      const currentWorkloads = host.ctx.workloadsState;
+      resetServerContext(host.ctx, p.id);
+      host.ctx.workloadsState = currentWorkloads;
+      host.ctx.containerState = createInitialContainerState();
+    }
     host.flash("ok", `Disconnected ${p.displayName}.`);
     await Promise.all([host.loadFleet(), host.loadTunnels()]);
     if (host.ctx.serverId === p.id) await host.loadDetail(p.id);
