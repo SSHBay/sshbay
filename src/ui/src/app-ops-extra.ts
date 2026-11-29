@@ -7,7 +7,7 @@ import type { RouterContext } from "./view-router";
 
 export interface ExtraOpsHost {
   ctx: RouterContext;
-  flash: (tone: "ok" | "err" | "warn", text: string) => void;
+  flash: (tone: "ok" | "err" | "warn", text: string, err?: unknown) => void;
   renderBody: () => void;
   navigate: (view: ViewId, serverId?: string) => void;
   loadDiagnostics: (id: string) => Promise<void>;
@@ -58,7 +58,7 @@ export async function inspectProcessOp(host: ExtraOpsHost, serverId: string, pid
     host.ctx.processState.detail = detail;
   } catch (err) {
     if (host.ctx.serverId !== serverId) return;
-    host.flash("err", errMsg(err));
+    host.flash("err", errMsg(err), err);
   } finally {
     if (host.ctx.serverId === serverId) {
       host.ctx.processState.loading = false;
@@ -95,7 +95,7 @@ export async function signalProcessOp(
     }
   } catch (err) {
     if (host.ctx.serverId !== serverId) return;
-    host.flash("err", errMsg(err));
+    host.flash("err", errMsg(err), err);
   } finally {
     if (host.ctx.serverId === serverId) {
       host.ctx.processState.busy = false;
@@ -116,7 +116,7 @@ export async function loadContainersOp(host: ExtraOpsHost, serverId: string): Pr
     host.ctx.containerState.inventory = inv;
   } catch (err) {
     if (host.ctx.serverId !== serverId) return;
-    host.flash("err", errMsg(err));
+    host.flash("err", errMsg(err), err);
   } finally {
     if (host.ctx.serverId === serverId) {
       host.ctx.containerState.loading = false;
@@ -133,7 +133,7 @@ export async function inspectContainerOp(host: ExtraOpsHost, serverId: string, r
     host.ctx.containerState.inspect = inspect;
   } catch (err) {
     if (host.ctx.serverId !== serverId) return;
-    host.flash("err", errMsg(err));
+    host.flash("err", errMsg(err), err);
   }
   if (host.ctx.serverId === serverId) host.renderBody();
 }
@@ -153,7 +153,7 @@ export async function containerLogsOp(
     host.ctx.containerState.logs = logs;
   } catch (err) {
     if (host.ctx.serverId !== serverId) return;
-    host.flash("err", errMsg(err));
+    host.flash("err", errMsg(err), err);
   }
   if (host.ctx.serverId === serverId) host.renderBody();
 }
@@ -176,7 +176,7 @@ export async function containerActionOp(
     await loadContainersOp(host, serverId);
   } catch (err) {
     if (host.ctx.serverId !== serverId) return;
-    host.flash("err", errMsg(err));
+    host.flash("err", errMsg(err), err);
   } finally {
     if (host.ctx.serverId === serverId) {
       host.ctx.containerState.busyId = null;
@@ -197,7 +197,7 @@ export async function openContainerExecOp(
     host.attachTerminal(info);
     host.navigate("terminal", serverId);
   } catch (err) {
-    host.flash("err", errMsg(err));
+    host.flash("err", errMsg(err), err);
   }
 }
 

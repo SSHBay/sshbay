@@ -5,7 +5,8 @@ import * as appOps from "./app-ops";
 import * as appOpsExtra from "./app-ops-extra";
 import { checkUpdateOp } from "./app-tools";
 import { renderSidebar, renderTopbar, type ThemePref, type ViewId } from "./chrome";
-import { el, icon, isProductionTag, setTimezonePref } from "./dom";
+import { el, isProductionTag, setTimezonePref } from "./dom";
+import { createNotice, renderNoticeBanner, runErrorGuidanceAction, type NoticeState } from "./error-guidance";
 import { loadStoredLocale, setLocale } from "./i18n";
 import { initTransport, subscribeEvents } from "./ipc";
 import type { CommandSnippet, LiveServerSnapshot, ServerProfile } from "./types";
@@ -21,7 +22,7 @@ class App {
   );
 
   private snippets: CommandSnippet[] = [];
-  private notice: { tone: "ok" | "err" | "warn"; text: string } | null = null;
+  private notice: NoticeState | null = null;
   private paused = false;
   private serverNavOpen = true;
   private runtimeMode: "desktop" | "browser" = "desktop";
@@ -42,7 +43,7 @@ class App {
         this.ctx.busy = true;
         this.renderHeaderAndChrome();
         try { return await api.openTerminal(snap.profile, cols, rows); }
-        catch (err) { this.flash("err", errMsg(err)); return null; }
+        catch (err) { this.flash("err", errMsg(err), err); return null; }
         finally { this.ctx.busy = false; this.renderHeaderAndChrome(); }
       },
       onWrite: (sid, data) => { void api.writeTerminal(sid, data).catch(() => {}); },
@@ -51,7 +52,7 @@ class App {
       onSaveSnippet: async (title, cat, cmd) => { await api.saveSnippet(title, cat, cmd); await this.reloadSnippets(); },
       onDeleteSnippet: async (id) => {
         try { await api.deleteSnippet(id); await this.reloadSnippets(); }
-        catch (err) { this.flash("err", errMsg(err)); }
+        catch (err) { this.flash("err", errMsg(err), err); }
       },
       onEnableShell: () => appOps.enableInteractiveShellOp(this.opsHost()),
       onOpenAccess: () => this.navigate("access"),
@@ -104,7 +105,7 @@ class App {
     await Promise.all([this.loadFleet(), this.loadSettings(), this.loadWorkspacePrefs(), this.hydrateTerminals(), loadProExtras(this.ctx, () => this.renderBody())]);
     this.render();
     if (this.ctx.updateSettings?.autoCheckUpdates) {
-      void checkUpdateOp({ ctx: this.ctx, flash: (t, m) => this.flash(t, m), render: () => this.render(), renderBody: () => this.renderBody(), loadFleet: () => this.loadFleet(), loadSettings: () => this.loadSettings() }, true);
+      void checkUpdateOp({ ctx: this.ctx, flash: (t, m, e) => this.flash(t, m, e), render: () => this.render(), renderBody: () => this.renderBody(), loadFleet: () => this.loadFleet(), loadSettings: () => this.loadSettings() }, true);
     }
   }
 
@@ -124,7 +125,7 @@ class App {
       ctx: this.ctx,
       terminalCtrl: this.terminalCtrl,
       isPaused: () => this.paused,
-      flash: (t, m) => this.flash(t, m),
+      flash: (t, m, e) => this.flash(t, m, e),
       renderBody: (fromBg) => this.renderBody(fromBg),
       navigate: (v, id) => this.navigate(v, id),
       openAddModal: () => { void appOps.openAddServerModal(this.opsHost()); },
@@ -160,7 +161,7 @@ class App {
         this.ctx.serverId = this.ctx.fleet[0]!.profile.id;
       }
       this.render(fromBackground);
-    } catch (err) { this.flash("err", errMsg(err)); }
+    } catch (err) { this.flash("err", errMsg(err), err); }
   }
 
   private async loadDetail(id: string, fromBackground = false): Promise<void> {
@@ -174,7 +175,7 @@ class App {
       if (!hadWorkloads && next.snapshot.workloads && this.ctx.view === "access") {
         void this.loadAccessExtras(id, false);
       }
-    } catch (err) { this.flash("err", errMsg(err)); }
+    } catch (err) { this.flash("err", errMsg(err), err); }
   }
 
   private async loadWorkspacePrefs(): Promise<void> {
@@ -204,7 +205,7 @@ class App {
   private async withLoading(flag: "diagLoading" | "filesLoading", job: () => Promise<void>): Promise<void> {
     this.ctx[flag] = true;
     this.renderBody();
-    try { await job(); } catch (err) { this.flash("err", errMsg(err)); }
+    try { await job(); } catch (err) { this.flash("err", errMsg(err), err); }
     finally { this.ctx[flag] = false; this.renderBody(); }
   }
 
@@ -283,7 +284,7 @@ class App {
     try {
       await api.openExternalLink("pro");
     } catch (err) {
-      this.flash("err", errMsg(err));
+      this.flash("err", errMsg(err), err);
     }
   }
 
@@ -316,8 +317,8 @@ class App {
     return this.ctx.detail?.snapshot ?? this.ctx.fleet.find((s) => s.profile.id === this.ctx.serverId) ?? null;
   }
 
-  private flash(tone: "ok" | "err" | "warn", text: string): void {
-    this.notice = { tone, text };
+  private flash(tone: "ok" | "err" | "warn", text: string, err?: unknown): void {
+    this.notice = createNotice(tone, text, err);
     this.renderNotice();
   }
 
@@ -348,12 +349,17 @@ class App {
     this.noticeSlot.replaceChildren();
     if (!this.notice) return;
     this.noticeSlot.appendChild(
-      el(
-        "div",
-        { className: `banner ${this.notice.tone}`, style: "max-width:1160px;margin:0 auto 14px;", role: this.notice.tone === "err" ? "alert" : "status" },
-        el("span", null, this.notice.text),
-        el("button", { type: "button", className: "icon-btn", "aria-label": "Dismiss", onClick: () => { this.notice = null; this.renderNotice(); } }, icon("close", 14)),
-      ),
+      renderNoticeBanner(this.notice, {
+        onDismiss: () => { this.notice = null; this.renderNotice(); },
+        onAction: (kind) => runErrorGuidanceAction(kind, {
+          navigate: (v) => this.navigate(v),
+          openHelp: (topic) => openHelpModal(topic),
+          currentTarget: () => {
+            const p = this.currentSnapshot()?.profile;
+            return p ? { displayName: p.displayName, alias: p.alias, direct: p.direct } : null;
+          },
+        }),
+      }),
     );
   }
 
@@ -396,7 +402,7 @@ class App {
       onRefresh: (id: string) => {
         void api.refreshServer(id)
           .then(() => this.flash("ok", "Refresh queued."))
-          .catch((err) => this.flash("err", errMsg(err)));
+          .catch((err) => this.flash("err", errMsg(err), err));
       },
       onConnect: (p: ServerProfile) => { void appOps.connectServerOp(ops, p); },
       onDisconnect: (p: ServerProfile) => { void appOps.disconnectServerOp(ops, p); },
@@ -415,7 +421,7 @@ class App {
       renderBody: (fromBg) => this.renderBody(fromBg),
       renderHeaderAndChrome: () => this.renderHeaderAndChrome(),
       navigate: (v, id) => this.navigate(v, id),
-      flash: (tone, text) => this.flash(tone, text),
+      flash: (tone, text, err) => this.flash(tone, text, err),
       loadFleet: (fromBg) => this.loadFleet(fromBg),
       loadDetail: (id, fromBg) => this.loadDetail(id, fromBg),
       loadTunnels: () => this.loadTunnels(),
@@ -426,7 +432,7 @@ class App {
   }
 
   private extraHost(): appOpsExtra.ExtraOpsHost {
-    return { ctx: this.ctx, flash: (t, m) => this.flash(t, m), renderBody: () => this.renderBody(), navigate: (v, id) => this.navigate(v, id), loadDiagnostics: (id) => this.loadDiagnostics(id), attachTerminal: (info) => this.terminalCtrl.attach(info) };
+    return { ctx: this.ctx, flash: (t, m, e) => this.flash(t, m, e), renderBody: () => this.renderBody(), navigate: (v, id) => this.navigate(v, id), loadDiagnostics: (id) => this.loadDiagnostics(id), attachTerminal: (info) => this.terminalCtrl.attach(info) };
   }
 
   private renderBody(fromBackground = false): void {
@@ -452,7 +458,7 @@ class App {
         render: () => this.render(),
         renderBody: () => this.renderBody(),
         navigate: (v, id) => this.navigate(v, id),
-        flash: (tone, text) => this.flash(tone, text),
+        flash: (tone, text, err) => this.flash(tone, text, err),
         setTheme: (t) => this.setTheme(t),
         openProUrl: () => this.openProUrl(),
         openAddModal: (tab) => { void appOps.openAddServerModal(ops, tab); },

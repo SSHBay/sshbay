@@ -9,7 +9,7 @@ export interface EventBridge {
   ctx: RouterContext;
   terminalCtrl: TerminalController;
   isPaused: () => boolean;
-  flash: (tone: "ok" | "err" | "warn", text: string) => void;
+  flash: (tone: "ok" | "err" | "warn", text: string, err?: unknown) => void;
   renderBody: (fromBackground?: boolean) => void;
   navigate: (view: ViewId, serverId?: string) => void;
   openAddModal: () => void;
@@ -86,7 +86,7 @@ export async function runLocalProbeOp(
   ctx: RouterContext,
   serverId: string,
   url: string,
-  flash: (tone: "ok" | "err" | "warn", text: string) => void,
+  flash: (tone: "ok" | "err" | "warn", text: string, err?: unknown) => void,
   renderBody: () => void,
 ): Promise<void> {
   ctx.localProbeBusy = true;
@@ -99,7 +99,7 @@ export async function runLocalProbeOp(
     flash(res.ok ? "ok" : "warn", `${url} -> ${res.status ?? "unreachable"} (${res.latencyMs} ms)`);
   } catch (err) {
     if (ctx.serverId !== serverId) return;
-    flash("err", errMsg(err));
+    flash("err", errMsg(err), err);
   } finally {
     if (ctx.serverId === serverId) {
       ctx.localProbeBusy = false;

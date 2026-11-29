@@ -105,7 +105,7 @@ export function renderActiveView(ctx: RouterContext, act: RouterActions): HTMLEl
             act.flash("ok", enabled ? `Web access enabled on 127.0.0.1:${ctx.webAccess.activePort}.` : "Web access turned off.");
             act.render();
           } catch (err) {
-            act.flash("err", errMsg(err));
+            act.flash("err", errMsg(err), err);
             await act.loadSettings();
             act.render();
           }
@@ -115,10 +115,10 @@ export function renderActiveView(ctx: RouterContext, act: RouterActions): HTMLEl
             ctx.webAccess = await api.rotateWebToken();
             act.flash("ok", "Web access token rotated. Existing browser tabs must re-open the new link.");
             act.renderBody();
-          } catch (err) { act.flash("err", errMsg(err)); }
+          } catch (err) { act.flash("err", errMsg(err), err); }
         },
         onOpenInBrowser: async () => {
-          try { await api.openWebInBrowser(); } catch (err) { act.flash("err", errMsg(err)); }
+          try { await api.openWebInBrowser(); } catch (err) { act.flash("err", errMsg(err), err); }
         },
         onThemeChange: (t) => act.setTheme(t),
         onTimezoneChange: (tz) => appTools.setTimezoneOp(toolsHost, tz),
@@ -133,7 +133,7 @@ export function renderActiveView(ctx: RouterContext, act: RouterActions): HTMLEl
             ctx.thresholds = await api.setThresholds(next);
             act.flash("ok", `Alert thresholds saved (CPU ${ctx.thresholds.cpuPercent}% · RAM ${ctx.thresholds.memoryPercent}% · Disk ${ctx.thresholds.diskPercent}%).`);
             act.render();
-          } catch (err) { act.flash("err", errMsg(err)); }
+          } catch (err) { act.flash("err", errMsg(err), err); }
         },
         onExplorePro: () => act.navigate("pro"),
         onOpenProUrl: act.openProUrl,
@@ -181,7 +181,7 @@ export function renderActiveView(ctx: RouterContext, act: RouterActions): HTMLEl
             appTools.triggerTextDownload(res.filename, res.content, format === "json" ? "application/json" : "text/csv");
             act.flash("ok", `Exported ${res.operationCount} operations (${res.filename}).`);
             act.renderBody();
-          } catch (err) { act.flash("err", errMsg(err)); }
+          } catch (err) { act.flash("err", errMsg(err), err); }
         },
       },
     );
@@ -235,7 +235,7 @@ export function renderActiveView(ctx: RouterContext, act: RouterActions): HTMLEl
       onRefreshInventory: () => {
         void api.refreshServer(p.id, { metrics: false, workloads: false, updates: true })
           .then(() => act.flash("ok", "Re-reading APT cache..."))
-          .catch((err) => act.flash("err", errMsg(err)));
+          .catch((err) => act.flash("err", errMsg(err), err));
       },
       onPreviewRefresh: () => { void act.previewAction(p, "aptRefresh", []); },
       onPreviewPackages: (targets) => { void act.previewAction(p, "packageUpdate", targets); },
@@ -247,26 +247,32 @@ export function renderActiveView(ctx: RouterContext, act: RouterActions): HTMLEl
     return renderNetworkView(connected, p.access.interactiveShell, ctx.hostDiag, ctx.diagLoading, ctx.tunnels.filter((t) => t.serverId === p.id), ctx.tunnelPresets.filter((t) => t.serverId === p.id), ctx.processState, {
       onRefreshDiag: () => { void act.loadDiagnostics(p.id); },
       onSavePreset: async (lp, rh, rp, label, mode) => {
-        const saved = await api.saveTunnelPreset(p.id, lp, rh, rp, label, mode);
-        act.flash("ok", `Saved tunnel preset "${saved.label}".`);
-        await loadTunnelPresets(ctx, () => act.renderBody());
+        try {
+          const saved = await api.saveTunnelPreset(p.id, lp, rh, rp, label, mode);
+          act.flash("ok", `Saved tunnel preset "${saved.label}".`);
+          await loadTunnelPresets(ctx, () => act.renderBody());
+        } catch (err) { act.flash("err", errMsg(err), err); throw err; }
       },
       onDeletePreset: async (pid) => {
-        await api.deleteTunnelPreset(pid);
-        act.flash("ok", "Tunnel preset deleted.");
-        await loadTunnelPresets(ctx, () => act.renderBody());
+        try {
+          await api.deleteTunnelPreset(pid);
+          act.flash("ok", "Tunnel preset deleted.");
+          await loadTunnelPresets(ctx, () => act.renderBody());
+        } catch (err) { act.flash("err", errMsg(err), err); throw err; }
       },
       onStartTunnel: async (lp, rh, rp, label, mode) => {
-        await api.startTunnel(p.id, lp, rh, rp, label, mode);
-        act.flash("ok", mode === "dynamic" ? `SOCKS5 proxy active on 127.0.0.1:${lp}.` : `Tunnel started on 127.0.0.1:${lp}.`);
-        await act.loadTunnels();
+        try {
+          await api.startTunnel(p.id, lp, rh, rp, label, mode);
+          act.flash("ok", mode === "dynamic" ? `SOCKS5 proxy active on 127.0.0.1:${lp}.` : `Tunnel started on 127.0.0.1:${lp}.`);
+          await act.loadTunnels();
+        } catch (err) { act.flash("err", errMsg(err), err); throw err; }
       },
       onStopTunnel: async (tid) => {
         try {
           await api.stopTunnel(tid);
           act.flash("ok", "SSH tunnel stopped.");
           await act.loadTunnels();
-        } catch (err) { act.flash("err", errMsg(err)); }
+        } catch (err) { act.flash("err", errMsg(err), err); }
       },
     }, { ...appOpsExtra.buildProcessCallbacks(toExtraHost(ctx, act), p.id, p.generation), isProd });
   }
@@ -316,7 +322,7 @@ export function renderActiveView(ctx: RouterContext, act: RouterActions): HTMLEl
           ctx.serverTags = await api.setTag(sid, tag);
           act.flash("ok", tag ? `Tagged as ${tag}.` : "Cleared environment tag.");
           act.render();
-        } catch (err) { act.flash("err", errMsg(err)); }
+        } catch (err) { act.flash("err", errMsg(err), err); }
       },
       onDeleteServer: async (prof) => {
         try {
@@ -324,7 +330,7 @@ export function renderActiveView(ctx: RouterContext, act: RouterActions): HTMLEl
           act.flash("ok", `Removed ${prof.displayName}.`);
           act.onServerDeleted();
           await act.loadFleet();
-        } catch (err) { act.flash("err", errMsg(err)); }
+        } catch (err) { act.flash("err", errMsg(err), err); }
       },
       onAccessDraft: (draft) => { ctx.accessDraft = draft; },
       onSaveAccess: async (prof, access) => {
@@ -334,7 +340,7 @@ export function renderActiveView(ctx: RouterContext, act: RouterActions): HTMLEl
           ctx.plans.delete(prof.id);
           act.flash("ok", "Permissions updated.");
           await Promise.all([act.loadFleet(), act.loadDetail(prof.id), act.loadAccessExtras(prof.id, false)]);
-        } catch (err) { act.flash("err", errMsg(err)); }
+        } catch (err) { act.flash("err", errMsg(err), err); }
       },
       onHelperToggle: (unit) => {
         ctx.helperSelected = ctx.helperSelected.includes(unit)
@@ -348,10 +354,10 @@ export function renderActiveView(ctx: RouterContext, act: RouterActions): HTMLEl
       onAddCheck: async (name, url, st) => { ctx.checks = await api.addCheck(p.id, name, url, st); act.renderBody(); },
       onRemoveCheck: async (eid) => {
         try { ctx.checks = await api.removeCheck(p.id, eid); act.renderBody(); }
-        catch (err) { act.flash("err", errMsg(err)); }
+        catch (err) { act.flash("err", errMsg(err), err); }
       },
       onRunChecks: async () => {
-        try { ctx.checks = await api.runChecks(p.id); act.renderBody(); } catch (err) { act.flash("err", errMsg(err)); }
+        try { ctx.checks = await api.runChecks(p.id); act.renderBody(); } catch (err) { act.flash("err", errMsg(err), err); }
       },
       onRunLocalProbe: (url) => runLocalProbeOp(ctx, p.id, url, act.flash, act.renderBody),
       onSaveRecovery: async (recovery) => {

@@ -134,7 +134,7 @@ export function renderHelperWizardCard(data: HelperWizardData, cb: HelperWizardC
 
   return el(
     "section",
-    { className: "card" },
+    { id: "helper-setup-card", className: "card", tabIndex: -1 },
     el(
       "div",
       { className: "card-head" },

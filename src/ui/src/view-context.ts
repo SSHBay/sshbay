@@ -100,7 +100,7 @@ export interface RouterActions {
   render: () => void;
   renderBody: () => void;
   navigate: (view: ViewId, serverId?: string) => void;
-  flash: (tone: "ok" | "err" | "warn", text: string) => void;
+  flash: (tone: "ok" | "err" | "warn", text: string, err?: unknown) => void;
   setTheme: (theme: ThemePref) => void;
   openProUrl: () => Promise<void>;
   openAddModal: (tab?: AddServerTab) => void;

@@ -1,4 +1,5 @@
 import { el, formatAge, icon, isFresh, statusPill } from "../dom";
+import { t } from "../i18n";
 import type { PackageItem, ServerDetailPayload } from "../types";
 
 export type PackageGroup = "security" | "ubuntu" | "vendor" | "held" | "unknown";
@@ -43,9 +44,11 @@ export function renderUpdatesView(
   const maxPkg = capabilities?.maxPackagesPerOperation ?? 20;
   const indexFresh = isFresh(u.indexUpdatedAt, 6 * 60 * 60_000);
   const canGuide = snapshot.profile.access.guidedActions && snapshot.connection.state === "connected";
+  const helperReady = capabilities !== null;
+  const canRunGuided = canGuide && helperReady;
 
   const canSelectItem = (pkg: PackageItem) =>
-    canGuide && pkg.eligible && pkg.category !== "held";
+    canRunGuided && pkg.eligible && pkg.category !== "held";
 
   const validSelection = state.selected.filter((name) =>
     u.items.some((p) => p.name === name && canSelectItem(p)),
@@ -81,16 +84,28 @@ export function renderUpdatesView(
           icon("refresh", 14),
           "Re-read cache",
         ),
-        canGuide
+        canRunGuided
           ? el(
               "button",
               { type: "button", className: "btn primary sm", onClick: cb.onPreviewRefresh },
               "Review package list refresh",
             )
-          : null,
+          : canGuide && !helperReady && cb.onOpenAccess
+            ? el(
+                "button",
+                { type: "button", className: "btn primary sm", onClick: cb.onOpenAccess },
+                t("updates.setupHelper"),
+              )
+            : null,
       ),
     ),
-    el("p", { className: "muted" }, `Cached inspection: ${formatAge(u.identity.observedAt)}. Refreshing package lists runs apt-get update only (no packages installed; Ubuntu release upgrades excluded).`),
+    el(
+      "p",
+      { className: "muted" },
+      canGuide && !helperReady
+        ? t("updates.helperRequired")
+        : `Cached inspection: ${formatAge(u.identity.observedAt)}. Refreshing package lists runs apt-get update only (no packages installed; Ubuntu release upgrades excluded).`,
+    ),
   );
 
   const tabs = el(
@@ -190,7 +205,7 @@ export function renderUpdatesView(
           el("code", { className: "topbar-chip" }, snapshot.profile.alias),
         ),
         el("p", { className: "muted" }, summaryLine),
-        !indexFresh && canGuide
+        !indexFresh && canRunGuided
           ? el(
               "div",
               { className: "banner warn" },
@@ -198,14 +213,14 @@ export function renderUpdatesView(
               el("button", { type: "button", className: "btn sm", onClick: cb.onPreviewRefresh }, "Refresh lists"),
             )
           : null,
-        snapshot.connection.state === "connected" && !capabilities && cb.onOpenAccess
+        snapshot.connection.state === "connected" && !helperReady && cb.onOpenAccess
           ? el(
               "div",
-              { className: "banner" },
+              { className: "banner warn", role: "status" },
               el("span", null, snapshot.profile.access.guidedActions
-                ? "Remote action helper is not installed yet. Configure it once to run dry-run APT updates safely."
+                ? t("updates.helperRequired")
                 : "Enable Guided actions and install the root helper under Access & checks to preview and apply APT upgrades."),
-              el("button", { type: "button", className: "btn sm", onClick: cb.onOpenAccess }, "Configure helper"),
+              el("button", { type: "button", className: "btn sm primary", onClick: cb.onOpenAccess }, t("updates.setupHelper")),
             )
           : null,
         tabs,
@@ -247,7 +262,7 @@ export function renderUpdatesView(
               ),
             )
           : el("div", { className: "empty-state" }, el("strong", null, "No entries in this category"), el("p", null, "Switch tabs above to inspect other package categories.")),
-        canGuide
+        canRunGuided
           ? el(
               "div",
               { className: "row-actions" },
@@ -265,7 +280,14 @@ export function renderUpdatesView(
                 ? el("span", { className: "muted" }, "Tick packages above or click Select all to preview an upgrade.")
                 : null,
             )
-          : null,
+          : canGuide && !helperReady && cb.onOpenAccess
+            ? el(
+                "div",
+                { className: "row-actions" },
+                el("button", { type: "button", className: "btn primary", onClick: cb.onOpenAccess }, t("updates.setupHelper")),
+                el("span", { className: "muted" }, "Install the remote action helper first to unlock package list refresh and dry-run upgrades."),
+              )
+            : null,
       ),
     );
 }

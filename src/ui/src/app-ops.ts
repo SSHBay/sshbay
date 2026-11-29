@@ -22,7 +22,7 @@ export interface OpsHost {
   renderBody: (fromBackground?: boolean) => void;
   renderHeaderAndChrome: () => void;
   navigate: (view: ViewId, serverId?: string) => void;
-  flash: (tone: "ok" | "err" | "warn", text: string) => void;
+  flash: (tone: "ok" | "err" | "warn", text: string, err?: unknown) => void;
   loadFleet: (fromBackground?: boolean) => Promise<void>;
   loadDetail: (id: string, fromBackground?: boolean) => Promise<void>;
   loadTunnels: () => Promise<void>;
@@ -60,7 +60,7 @@ export async function quickImportHostOp(host: OpsHost, draft: ServerImportDraft)
     await host.loadFleet();
     host.navigate("overview", saved.id);
   } catch (err) {
-    host.flash("err", errMsg(err));
+    host.flash("err", errMsg(err), err);
   }
 }
 
@@ -72,7 +72,7 @@ export async function importAllDiscoveredOp(host: OpsHost, hosts: DiscoveredSshH
   try {
     await importBatchOp(host, items);
   } catch (err) {
-    host.flash("err", errMsg(err));
+    host.flash("err", errMsg(err), err);
   }
 }
 
@@ -118,7 +118,7 @@ export async function connectServerOp(host: OpsHost, p: ServerProfile): Promise<
       }
     }
   } catch (err) {
-    host.flash("err", errMsg(err));
+    host.flash("err", errMsg(err), err);
     await host.loadFleet();
   } finally {
     host.ctx.busy = false;
@@ -140,7 +140,7 @@ export async function disconnectServerOp(host: OpsHost, p: ServerProfile): Promi
     await Promise.all([host.loadFleet(), host.loadTunnels()]);
     if (host.ctx.serverId === p.id) await host.loadDetail(p.id);
   } catch (err) {
-    host.flash("err", errMsg(err));
+    host.flash("err", errMsg(err), err);
   }
 }
 
@@ -156,7 +156,7 @@ export async function previewActionOp(host: OpsHost, p: ServerProfile, kind: str
   host.ctx.busy = true;
   host.navigate("review", p.id);
   try { host.ctx.plans.set(p.id, await api.previewAction(p, kind, targets)); }
-  catch (err) { host.flash("err", errMsg(err)); }
+  catch (err) { host.flash("err", errMsg(err), err); }
   finally { host.ctx.busy = false; host.render(); }
 }
 
@@ -169,7 +169,7 @@ export async function cancelPlanOp(host: OpsHost, plan: ChangePlan): Promise<voi
     host.flash("ok", "Preview discarded.");
     await host.loadDetail(plan.serverId);
   } catch (err) {
-    host.flash("err", errMsg(err));
+    host.flash("err", errMsg(err), err);
   } finally {
     host.ctx.busy = false;
     host.render();
@@ -181,7 +181,7 @@ export async function approvePlanOp(host: OpsHost, plan: ChangePlan): Promise<vo
   host.ctx.plans.delete(plan.serverId);
   host.navigate("activity", plan.serverId);
   try { await api.approveAction(plan); await host.loadDetail(plan.serverId); }
-  catch (err) { host.flash("err", errMsg(err)); }
+  catch (err) { host.flash("err", errMsg(err), err); }
   finally { host.ctx.busy = false; host.render(); }
 }
 
@@ -194,7 +194,7 @@ export async function installHelperOp(host: OpsHost, p: ServerProfile): Promise<
     host.ctx.helperResult = res;
     if (res.installed) await Promise.all([host.loadAccessExtras(p.id, true), host.loadDetail(p.id)]);
   } catch (err) {
-    host.flash("err", errMsg(err));
+    host.flash("err", errMsg(err), err);
   } finally {
     host.ctx.helperBusy = false;
     host.renderBody();
@@ -211,7 +211,7 @@ export async function enableInteractiveShellOp(host: OpsHost): Promise<void> {
     host.flash("ok", `Interactive shell enabled for ${snap.profile.displayName}.`);
     await Promise.all([host.loadFleet(), host.loadDetail(snap.profile.id)]);
   } catch (err) {
-    host.flash("err", errMsg(err));
+    host.flash("err", errMsg(err), err);
   } finally {
     host.ctx.busy = false;
     host.renderHeaderAndChrome();

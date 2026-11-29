@@ -192,6 +192,9 @@ input[type="checkbox"] { width: 15px; height: 15px; accent-color: var(--accent);
 .banner.warn { background: var(--warn-soft); border-color: rgba(245, 158, 11, 0.35); color: var(--warn); }
 .banner.err { background: var(--err-soft); border-color: rgba(248, 113, 113, 0.35); color: var(--err); }
 .banner.ok { background: var(--ok-soft); border-color: rgba(34, 197, 94, 0.35); color: var(--ok); }
+.banner-guided { flex-direction: column; align-items: stretch; gap: 8px; }
+.banner-guided-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.banner-guidance { display: flex; flex-direction: column; gap: 3px; font-size: 12.5px; color: var(--ink); }
 
 /* Tables & Lists */
 .table-wrap { overflow-x: auto; }

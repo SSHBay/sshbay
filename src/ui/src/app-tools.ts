@@ -6,7 +6,7 @@ import type { TimezonePref } from "./types";
 
 export interface ToolsHost {
   ctx: RouterContext;
-  flash: (tone: "ok" | "err" | "warn", text: string) => void;
+  flash: (tone: "ok" | "err" | "warn", text: string, err?: unknown) => void;
   render: () => void;
   renderBody: () => void;
   loadFleet: () => Promise<void>;
@@ -58,7 +58,7 @@ export async function importCustomLocaleOp(host: ToolsHost, jsonText: string): P
     host.render();
     await api.setUiPrefs({ locale: pack.code }).catch(() => {});
   } catch (err) {
-    host.flash("err", errMsg(err));
+    host.flash("err", errMsg(err), err);
   }
 }
 
@@ -71,7 +71,7 @@ export async function exportWorkspaceBackupOp(host: ToolsHost): Promise<void> {
     triggerTextDownload(`sshbay-workspace-backup-${date}.json`, JSON.stringify(doc, null, 2), "application/json");
     host.flash("ok", "Exported secret-free workspace backup JSON.");
   } catch (err) {
-    host.flash("err", errMsg(err));
+    host.flash("err", errMsg(err), err);
   } finally {
     host.ctx.backupBusy = false;
     host.renderBody();
@@ -88,7 +88,7 @@ export async function importWorkspaceBackupOp(host: ToolsHost, jsonText: string)
     await Promise.all([host.loadFleet(), host.loadSettings()]);
     host.flash("ok", `Backup imported (${res.serversImported} server(s), ${res.presetsImported} preset(s)).`);
   } catch (err) {
-    host.flash("err", errMsg(err));
+    host.flash("err", errMsg(err), err);
   } finally {
     host.ctx.backupBusy = false;
     host.renderBody();
@@ -101,7 +101,7 @@ export async function toggleAutoUpdateOp(host: ToolsHost, enabled: boolean): Pro
     host.flash("ok", enabled ? "Startup update check enabled (opt-in)." : "Startup update check turned off.");
     host.renderBody();
   } catch (err) {
-    host.flash("err", errMsg(err));
+    host.flash("err", errMsg(err), err);
   }
 }
 
@@ -117,7 +117,7 @@ export async function checkUpdateOp(host: ToolsHost, silentIfCurrent = false): P
       host.flash(res.status === "up-to-date" ? "ok" : "warn", res.detail);
     }
   } catch (err) {
-    if (!silentIfCurrent) host.flash("err", errMsg(err));
+    if (!silentIfCurrent) host.flash("err", errMsg(err), err);
   } finally {
     host.ctx.updateChecking = false;
     host.renderBody();
@@ -131,7 +131,7 @@ export async function installUpdateOp(host: ToolsHost): Promise<void> {
     await api.installAppUpdate();
     host.flash("ok", "Downloading verified update and restarting SSHBay...");
   } catch (err) {
-    host.flash("err", errMsg(err));
+    host.flash("err", errMsg(err), err);
     host.ctx.updateInstalling = false;
     host.renderBody();
   }
