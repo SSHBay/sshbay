@@ -1,0 +1,259 @@
+//! Shared types, streaming SSH spawner, and hex-dump formatter for SSHBay Commander.
+
+use crate::collector_scripts::wrap_python;
+use crate::error::{AppError, AppResult};
+use crate::ssh::{ssh_executable, PinnedKnownHostsLease, SshAliasBinding, REQUIRED_OPTIONS};
+use serde::{Deserialize, Serialize};
+use std::path::{Component, PathBuf};
+use std::process::Stdio;
+use tokio::process::{Child, Command};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LocalRootInfo {
+    pub label: String,
+    pub path: String,
+    pub kind: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CommanderEntry {
+    pub name: String,
+    pub path: String,
+    pub kind: String,
+    pub size: u64,
+    pub mode: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mode_octal: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub owner: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
+    pub modified_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub symlink_target: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LocalDirListing {
+    pub path: String,
+    pub parent: Option<String>,
+    pub roots: Vec<LocalRootInfo>,
+    pub truncated: bool,
+    pub entries: Vec<CommanderEntry>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CommanderFilePreview {
+    pub path: String,
+    pub size: u64,
+    pub truncated: bool,
+    pub binary: bool,
+    pub content: String,
+    pub hex_preview: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CommanderFileStat {
+    pub path: String,
+    pub name: String,
+    pub kind: String,
+    pub size: u64,
+    pub mode: String,
+    pub mode_octal: Option<String>,
+    pub owner: Option<String>,
+    pub group: Option<String>,
+    pub modified_at: Option<String>,
+    pub symlink_target: Option<String>,
+    pub sha256: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TransferInfo {
+    pub transfer_id: String,
+    pub server_id: String,
+    pub direction: String,
+    pub source_path: String,
+    pub dest_path: String,
+    pub bytes_transferred: u64,
+    pub total_bytes: u64,
+    pub status: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sha256: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+pub fn format_hex_dump(bytes: &[u8]) -> String {
+    let mut out = String::new();
+    let cap = bytes.len().min(16 * 1024);
+    for (row, chunk) in bytes[..cap].chunks(16).enumerate() {
+        let offset = row * 16;
+        out.push_str(&format!("{offset:08x}  "));
+        for i in 0..16 {
+            if i == 8 {
+                out.push(' ');
+            }
+            if let Some(b) = chunk.get(i) {
+                out.push_str(&format!("{b:02x} "));
+            } else {
+                out.push_str("   ");
+            }
+        }
+        out.push_str(" |");
+        for b in chunk {
+            let ch = if (0x20..=0x7e).contains(b) { *b as char } else { '.' };
+            out.push(ch);
+        }
+        out.push_str("|\n");
+    }
+    if bytes.len() > cap {
+        out.push_str(&format!("... (hex view capped at {cap} bytes)\n"));
+    }
+    out
+}
+
+pub const REMOTE_UPLOAD_PY: &str = r#"import hashlib, json, os, secrets, sys
+hdr_raw = sys.stdin.buffer.readline()
+if not hdr_raw:
+    print(json.dumps({'ok': False, 'code': 'invalidStream', 'message': 'Missing upload header.'}))
+    sys.exit(0)
+hdr = json.loads(hdr_raw.decode('utf-8'))
+dest_dir = hdr['destDir']
+name = hdr['name']
+expected = int(hdr['size'])
+overwrite = bool(hdr.get('overwrite', False))
+if not dest_dir.startswith('/') or '..' in dest_dir.split('/') or '/' in name or name in ('', '.', '..'):
+    print(json.dumps({'ok': False, 'code': 'invalidPath', 'message': 'Invalid destination path.'}))
+    sys.exit(0)
+real_dir = os.path.realpath(dest_dir)
+if not os.path.isdir(real_dir):
+    print(json.dumps({'ok': False, 'code': 'notADirectory', 'message': 'Destination directory does not exist.'}))
+    sys.exit(0)
+final_path = os.path.join(real_dir, name)
+if os.path.lexists(final_path) and not overwrite:
+    print(json.dumps({'ok': False, 'code': 'fileExists', 'message': 'Destination file already exists.'}))
+    sys.exit(0)
+tmp_path = os.path.join(real_dir, f'.sshbay-up-{os.getpid()}-{secrets.token_hex(6)}.tmp')
+h = hashlib.sha256()
+written = 0
+try:
+    with open(tmp_path, 'wb') as f:
+        while written < expected:
+            chunk = sys.stdin.buffer.read(min(65536, expected - written))
+            if not chunk:
+                break
+            f.write(chunk)
+            h.update(chunk)
+            written += len(chunk)
+    if written != expected:
+        raise IOError(f'Incomplete upload: {written}/{expected} bytes.')
+    if os.path.lexists(final_path) and not overwrite:
+        raise FileExistsError('Destination file already exists.')
+    os.replace(tmp_path, final_path)
+    print(json.dumps({'ok': True, 'path': final_path, 'size': written, 'sha256': h.hexdigest()}, separators=(',', ':')))
+except Exception as e:
+    try:
+        if os.path.exists(tmp_path): os.unlink(tmp_path)
+    except OSError:
+        pass
+    print(json.dumps({'ok': False, 'code': 'uploadFailed', 'message': str(e)}, separators=(',', ':')))
+"#;
+
+pub const REMOTE_DOWNLOAD_PY: &str = r#"import hashlib, json, os, stat, sys
+hdr_raw = sys.stdin.buffer.readline()
+hdr = json.loads(hdr_raw.decode('utf-8'))
+p = hdr['path']
+if not isinstance(p, str) or not p.startswith('/') or '..' in p.split('/'):
+    sys.stdout.buffer.write((json.dumps({'ok': False, 'code': 'invalidPath', 'message': 'Invalid remote path.'}) + '\n').encode())
+    sys.stdout.buffer.flush()
+    sys.exit(0)
+try:
+    target = os.path.realpath(p)
+    st = os.stat(target)
+    if not stat.S_ISREG(st.st_mode):
+        raise ValueError('Not a regular file.')
+    size = int(st.st_size)
+    if size > 536870912:
+        raise ValueError('File exceeds 512 MiB streaming cap.')
+    sys.stdout.buffer.write((json.dumps({'ok': True, 'path': target, 'size': size}, separators=(',', ':')) + '\n').encode())
+    sys.stdout.buffer.flush()
+    h = hashlib.sha256()
+    rem = size
+    with open(target, 'rb') as f:
+        while rem > 0:
+            chunk = f.read(min(65536, rem))
+            if not chunk:
+                break
+            h.update(chunk)
+            sys.stdout.buffer.write(chunk)
+            rem -= len(chunk)
+    sys.stdout.buffer.write(('\n' + json.dumps({'sha256': h.hexdigest()}, separators=(',', ':')) + '\n').encode())
+    sys.stdout.buffer.flush()
+except Exception as e:
+    sys.stdout.buffer.write((json.dumps({'ok': False, 'code': 'downloadFailed', 'message': str(e)}) + '\n').encode())
+    sys.stdout.buffer.flush()
+"#;
+
+pub fn spawn_streaming_ssh(binding: &SshAliasBinding, lease: &PinnedKnownHostsLease, py_script: &str) -> AppResult<Child> {
+    let ssh = ssh_executable()?;
+    let mut args = Vec::new();
+    for opt in REQUIRED_OPTIONS {
+        let effective = if *opt == "StdinNull=yes" { "StdinNull=no" } else { *opt };
+        args.push("-o".into());
+        args.push(effective.into());
+    }
+    let kh = lease.path.to_string_lossy().replace('\\', "/");
+    args.extend([
+        "-o".into(), "GlobalKnownHostsFile=none".into(),
+        "-o".into(), format!("UserKnownHostsFile=\"{kh}\""),
+        "-v".into(), "-o".into(), "LogLevel=DEBUG1".into(),
+    ]);
+    binding.push_target_args(&mut args);
+    args.push(wrap_python(py_script));
+
+    let mut cmd = Command::new(ssh);
+    cmd.args(&args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .env_remove("SSH_ASKPASS")
+        .env_remove("SSH_SK_PROVIDER")
+        .env_remove("OPENSSH_STDIO_MODE")
+        .env("SSH_ASKPASS_REQUIRE", "never");
+    #[cfg(windows)]
+    {
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    cmd.spawn()
+        .map_err(|_| AppError::unavailable("nativeClientUnavailable", "Could not start native OpenSSH streaming process."))
+}
+
+pub fn validate_local_transfer_path(raw: &str) -> AppResult<PathBuf> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > 1024 || trimmed.chars().any(|c| c.is_control() || c == '\0') {
+        return Err(AppError::bad_request("invalidPath", "Enter a valid local path."));
+    }
+    let p = PathBuf::from(trimmed);
+    if !p.is_absolute() || p.components().any(|c| matches!(c, Component::ParentDir)) {
+        return Err(AppError::bad_request("invalidPath", "Local path must be absolute and without '..'."));
+    }
+    Ok(p)
+}
+
+pub fn verify_sha256_match(remote_sha: &str, local_sha: &str, context: &str) -> AppResult<()> {
+    use subtle::ConstantTimeEq;
+    if remote_sha.len() != local_sha.len()
+        || !bool::from(remote_sha.to_ascii_lowercase().as_bytes().ct_eq(local_sha.as_bytes()))
+    {
+        return Err(AppError::conflict("checksumMismatch", format!("{context} SHA-256 verification failed.")));
+    }
+    Ok(())
+}

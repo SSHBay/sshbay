@@ -108,6 +108,7 @@ export function subscribeEvents(handler: EventHandler): () => void {
       "tunnels-changed",
       "power-locked",
       "pro-status-changed",
+      "transfer-progress",
     ];
     let disposed = false;
     const unsubs: (() => void)[] = [];

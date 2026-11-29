@@ -1,10 +1,12 @@
 import "./styles.css";
+import "./styles-wave2.css";
 import { api, errMsg } from "./app-actions";
 import { handleBackendEvent, openPaletteFromBridge, type EventBridge } from "./app-events";
 import * as appOps from "./app-ops";
 import * as appOpsExtra from "./app-ops-extra";
 import { checkUpdateOp } from "./app-tools";
 import { renderSidebar, renderTopbar, type ThemePref, type ViewId } from "./chrome";
+import { initCommanderIfNeeded, loadTab } from "./commander-ops";
 import { el, isProductionTag, setTimezonePref } from "./dom";
 import { createNotice, renderNoticeBanner, runErrorGuidanceAction, type NoticeState } from "./error-guidance";
 import { loadStoredLocale, setLocale } from "./i18n";
@@ -216,19 +218,18 @@ class App {
     });
   }
 
-  private openRemoteDir(id: string, path: string): Promise<void> {
-    return this.withLoading("filesLoading", async () => {
-      const listing = await api.listRemoteDir(id, path);
-      if (this.ctx.serverId === id) { this.ctx.remoteDir = listing; this.ctx.remotePreview = null; }
-    });
+  private commanderHost(id: string) {
+    const snap = this.currentSnapshot();
+    return {
+      serverId: id, connected: snap?.connection.state === "connected",
+      interactiveShell: Boolean(snap?.profile.access.interactiveShell), isProd: isProductionTag(this.ctx.serverTags[id]),
+      state: this.ctx.commanderState, render: () => this.renderBody(),
+      flash: (t: "ok" | "err" | "warn", m: string, e?: unknown) => this.flash(t, m, e),
+      quickDownload: (rp: string) => this.downloadRemoteFile(id, rp),
+    };
   }
-
-  private openRemoteFile(id: string, path: string): Promise<void> {
-    return this.withLoading("filesLoading", async () => {
-      const preview = await api.previewRemoteFile(id, path);
-      if (this.ctx.serverId === id) this.ctx.remotePreview = preview;
-    });
-  }
+  private openRemoteDir(id: string, path: string): Promise<void> { return loadTab(this.commanderHost(id), "right", path); }
+  private initCommander(id: string): Promise<void> { return initCommanderIfNeeded(this.commanderHost(id)); }
 
   private downloadRemoteFile(id: string, path: string): Promise<void> {
     return this.withLoading("filesLoading", async () => {
@@ -305,7 +306,7 @@ class App {
           void loadTunnelPresets(this.ctx, () => this.renderBody());
           if (connected && !this.ctx.hostDiag) void this.loadDiagnostics(id);
         }
-        if (this.ctx.view === "files" && connected && !this.ctx.remoteDir) void this.openRemoteDir(id, "/etc");
+        if (this.ctx.view === "files") void this.initCommander(id);
       });
     }
     if (view === "settings") void Promise.all([this.loadSettings(), this.loadWorkspacePrefs(), loadProExtras(this.ctx, () => this.renderBody())]).then(() => this.renderBody());
@@ -472,7 +473,6 @@ class App {
         loadTunnels: () => this.loadTunnels(),
         loadDiagnostics: (id) => this.loadDiagnostics(id),
         openRemoteDir: (id, path) => this.openRemoteDir(id, path),
-        openRemoteFile: (id, path) => this.openRemoteFile(id, path),
         downloadRemoteFile: (id, path) => this.downloadRemoteFile(id, path),
         loadAccessExtras: (id, refresh) => this.loadAccessExtras(id, refresh),
         loadLogs: (sid, item) => appOps.loadWorkloadLogsOp(ops, sid, item),

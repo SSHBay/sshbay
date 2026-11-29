@@ -168,3 +168,133 @@ test("Stage 2A (UX-08): actionable error guidance banners and Updates null-capab
   await page.getByRole("button", { name: "Tunnel guide", exact: true }).click();
   await expect(page.locator("dialog[open]")).toContainText("SSH tunnels (-L / -R / -D)");
 });
+
+test("Stage 2B (OS-08): SSHBay Commander dual-pane, tabs, hotlist, F3 Text/Hex viewer, Alt+Enter props/chmod, F5-F8 & Production guard", async ({ page }) => {
+  const snap = baseSnapshot();
+  const calls = [];
+  let remoteEntries = [
+    { name: "app.conf", path: "/etc/app.conf", kind: "file", size: 1024, mode: "-rw-r--r--", modeOctal: "0644", owner: "root", group: "root", modifiedAt: new Date().toISOString() },
+    { name: "current", path: "/etc/current", kind: "link", size: 12, mode: "lrwxrwxrwx", modeOctal: "0777", owner: "ops", group: "ops", modifiedAt: new Date().toISOString(), symlinkTarget: "/opt/release-4" },
+  ];
+  const localEntries = [
+    { name: "deploy.yaml", path: "C:\\Users\\ops\\deploy.yaml", kind: "file", size: 2048, mode: "-rw-r--r--", modifiedAt: new Date().toISOString() },
+  ];
+
+  await mountStaticAndApi(page, (cmd, args) => {
+    calls.push({ cmd, args });
+    if (cmd === "list_fleet") return [snap];
+    if (cmd === "discover_ssh_hosts") return [];
+    if (cmd === "list_server_tags") return { [serverId]: "Production" };
+    if (cmd === "get_alert_thresholds") return { cpuPercent: 90, memoryPercent: 90, diskPercent: 85 };
+    if (cmd === "list_snippets" || cmd === "list_terminals" || cmd === "list_tunnels" || cmd === "list_tunnel_presets" || cmd === "get_extensions") return [];
+    if (cmd === "get_web_access") return { enabled: false, running: false, configuredPort: 47325, activePort: null, bindAddress: "127.0.0.1", url: null, token: null, connectedClients: 0, lastError: null };
+    if (cmd === "get_retention") return { rawSampleHours: 24, minuteAggregateDays: 7, operationDays: 90, databaseBytes: 4096 };
+    if (cmd === "get_edition_info") return { editionId: "open-source", editionName: "SSHBay Open Source", licenseName: "Apache-2.0", appVersion: "0.1.0", proWebsiteUrl: "https://sshbay.com/pro" };
+    if (cmd === "get_ui_prefs") return { timezone: "local", locale: "en" };
+    if (cmd === "get_update_settings") return { autoCheckUpdates: false, currentVersion: "0.1.0", lastCheckedAt: null, endpoint: "https://github.com/SSHBay/sshbay/releases/latest/download/latest.json" };
+    if (cmd === "get_server_detail") return { snapshot: snap, capabilities: null, operations: [] };
+    if (cmd === "commander_list_local") {
+      return {
+        path: args.path || "C:\\Users\\ops",
+        parent: "C:\\Users",
+        roots: [{ label: "Home", path: "C:\\Users\\ops", kind: "home" }, { label: "C:", path: "C:\\", kind: "drive" }],
+        truncated: false,
+        entries: localEntries,
+      };
+    }
+    if (cmd === "commander_list_remote") {
+      return { path: args.path || "/etc", parent: "/", homeDir: "/home/ops", truncated: false, entries: remoteEntries };
+    }
+    if (cmd === "commander_preview_remote") {
+      return { path: args.path, size: 1024, truncated: false, binary: false, content: "server_name sshbay.local;\nlisten 443;\n", hexPreview: "00000000  73 65 72 76 65 72 5f 6e  61 6d 65 20 73 73 68 62 |server_name sshb|\n" };
+    }
+    if (cmd === "commander_stat_remote") {
+      return {
+        path: args.path, name: "app.conf", kind: "file", size: 1024, mode: "-rw-r--r--", modeOctal: "0644",
+        owner: "root", group: "root", modifiedAt: new Date().toISOString(), symlinkTarget: "/opt/release-4",
+        sha256: args.includeSha256 ? "a".repeat(64) : null,
+      };
+    }
+    if (cmd === "commander_remote_chmod") return { ok: true, mode: "-rwxr-xr-x", modeOctal: args.modeOctal };
+    if (cmd === "commander_remote_mkdir") {
+      remoteEntries = [...remoteEntries, { name: args.name, path: `${args.parentDir}/${args.name}`, kind: "dir", size: 0, mode: "drwxr-xr-x", modeOctal: "0755", owner: "ops", group: "ops", modifiedAt: new Date().toISOString() }];
+      return { path: `${args.parentDir}/${args.name}` };
+    }
+    if (cmd === "commander_upload") {
+      return { transferId: "tr-1", serverId, direction: "upload", sourcePath: args.localPath, destPath: `${args.remoteDir}/deploy.yaml`, bytesTransferred: 2048, totalBytes: 2048, status: "completed", sha256: "f".repeat(64) };
+    }
+    if (cmd === "commander_remote_delete") {
+      remoteEntries = remoteEntries.filter((e) => e.path !== args.path);
+      return { deleted: true };
+    }
+    return {};
+  });
+
+  await page.goto(`http://127.0.0.1:47325/#token=${token}`);
+  await page.getByRole("button", { name: "Open", exact: true }).click();
+  await page.getByRole("button", { name: "Files", exact: true }).click();
+
+  await expect(page.getByRole("heading", { name: "SSHBay Commander" })).toBeVisible();
+  await expect(page.getByText("deploy.yaml")).toBeVisible();
+  await expect(page.getByText("app.conf")).toBeVisible();
+
+  // Multi-select checkbox & size sum
+  await page.getByLabel("Select app.conf").check();
+  await expect(page.getByText("1 selected · 1.0 KiB")).toBeVisible();
+
+  // New tab in right pane
+  await page.getByRole("button", { name: "New tab in right pane" }).click();
+  await expect(page.locator('[data-pane-side="right"] .cmd-tab')).toHaveCount(2);
+
+  // Quick filter
+  await page.getByLabel("Filter right pane").fill("app");
+  await expect(page.getByText("1 item (filtered from 2)")).toBeVisible();
+  await page.getByLabel("Filter right pane").fill("");
+
+  // F3 Text/Hex Viewer with search
+  await page.getByRole("button", { name: "F3 View" }).click();
+  await expect(page.locator("dialog[open]")).toContainText("server_name sshbay.local");
+  await page.locator("dialog[open]").getByLabel("Search viewer content").fill("443");
+  await expect(page.locator("dialog[open]")).toContainText("1/1 lines");
+  await page.locator("dialog[open]").getByRole("button", { name: "Hex", exact: true }).click();
+  await expect(page.locator("dialog[open] .log-box")).toContainText("73 65 72 76");
+  await page.locator("dialog[open]").getByRole("button", { name: "Close" }).first().click();
+
+  // Alt+Enter Properties + chmod + SHA-256
+  await page.getByRole("button", { name: "Alt+Enter Properties" }).click();
+  await expect(page.locator("dialog[open]")).toContainText("/opt/release-4");
+  await page.locator("dialog[open]").getByRole("button", { name: "Compute SHA-256" }).click();
+  await expect(page.locator("dialog[open]")).toContainText("a".repeat(16));
+  await page.locator("dialog[open]").getByLabel("Owner execute").check();
+  await page.locator("dialog[open]").getByRole("button", { name: "Apply chmod on Production" }).click();
+  expect(calls.some((c) => c.cmd === "commander_remote_chmod" && c.args.modeOctal === "0744")).toBe(true);
+
+  // F7 Mkdir
+  await page.getByRole("button", { name: "F7 Mkdir" }).click();
+  await page.locator("dialog[open] input").fill("releases");
+  await page.locator("dialog[open]").getByRole("button", { name: "Create folder" }).click();
+  await expect(page.getByText("releases/")).toBeVisible();
+
+  // Switch active pane to Left (Local) & F5 Copy (Upload to Remote)
+  await page.getByRole("button", { name: "Tab Switch pane" }).click();
+  await page.getByRole("button", { name: "F5 Copy" }).click();
+  expect(calls.some((c) => c.cmd === "commander_upload" && c.args.remoteDir === "/etc")).toBe(true);
+
+  // Switch back to Right (Remote) & F8 Delete with Production DELETE confirm
+  await page.getByRole("button", { name: "Tab Switch pane" }).click();
+  await page.getByRole("button", { name: "F8 Delete" }).click();
+  const delBtn = page.locator("dialog[open]").getByRole("button", { name: "Delete on Production" });
+  await expect(delBtn).toBeDisabled();
+  await page.locator("dialog[open]").getByLabel("Confirm Production delete").fill("DELETE");
+  await expect(delBtn).toBeEnabled();
+  await delBtn.click();
+  expect(calls.some((c) => c.cmd === "commander_remote_delete")).toBe(true);
+
+  // Directory Hotlist (Ctrl+D)
+  await page.getByRole("button", { name: "Ctrl+D Hotlist" }).click();
+  await expect(page.locator("dialog[open]")).toContainText("Directory Hotlist (Ctrl+D)");
+  await page.locator("dialog[open]").getByRole("button", { name: "Close" }).first().click();
+
+  const axeCmd = await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa"]).analyze();
+  expect(axeCmd.violations).toEqual([]);
+});

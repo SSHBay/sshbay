@@ -277,10 +277,15 @@ export function renderActiveView(ctx: RouterContext, act: RouterActions): HTMLEl
     }, { ...appOpsExtra.buildProcessCallbacks(toExtraHost(ctx, act), p.id, p.generation), isProd });
   }
   if (ctx.view === "files") {
-    return renderFilesView(connected, ctx.remoteDir, ctx.remotePreview, ctx.filesLoading, {
-      onNavigateDir: (path) => { void act.openRemoteDir(p.id, path); },
-      onPreviewFile: (path) => { void act.openRemoteFile(p.id, path); },
-      onDownloadFile: (path) => { void act.downloadRemoteFile(p.id, path); },
+    return renderFilesView({
+      serverId: p.id,
+      connected,
+      interactiveShell: p.access.interactiveShell,
+      isProd: isProductionTag(ctx.serverTags[p.id]),
+      state: ctx.commanderState,
+      render: act.renderBody,
+      flash: act.flash,
+      quickDownload: (path) => act.downloadRemoteFile(p.id, path),
     });
   }
   if (ctx.view === "review") {

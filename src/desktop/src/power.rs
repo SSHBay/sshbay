@@ -25,6 +25,7 @@ pub fn disconnect_reason(msg: u32, wparam: usize) -> Option<&'static str> {
 fn disconnect_all_for_power(state: &AppState, reason: &'static str) {
     state.terminals.close_all();
     state.tunnels.stop_all();
+    state.transfers.cancel_all();
     state.observations.disconnect_all();
     state.actions.cancel_all_reconcilers();
     state.emit("power-locked", serde_json::json!({ "reason": reason }));

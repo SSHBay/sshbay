@@ -25,6 +25,9 @@ pub async fn dispatch_command(state: Arc<AppState>, cmd: &str, args: Value) -> A
     if let Some(res) = crate::commands_tools::dispatch_tools(state.clone(), cmd, args.clone()).await {
         return res;
     }
+    if let Some(res) = crate::commands_commander::dispatch_commander(state.clone(), cmd, args.clone()).await {
+        return res;
+    }
     match cmd {
         "list_ssh_aliases" => Ok(json!(list_ssh_config_aliases())),
         "discover_ssh_hosts" => {
@@ -172,6 +175,7 @@ pub async fn dispatch_command(state: Arc<AppState>, cmd: &str, args: Value) -> A
                 state.observations.disconnect(&input.server_id);
                 state.terminals.close_for_server(&input.server_id);
                 state.tunnels.stop_for_server(&input.server_id);
+                state.transfers.cancel_for_server(&input.server_id);
                 state.actions.invalidate_server(&input.server_id);
             }
             state.emit("fleet-changed", json!({ "serverId": profile.id }));
@@ -189,6 +193,7 @@ pub async fn dispatch_command(state: Arc<AppState>, cmd: &str, args: Value) -> A
             state.observations.disconnect(&input.server_id);
             state.terminals.close_for_server(&input.server_id);
             state.tunnels.stop_for_server(&input.server_id);
+            state.transfers.cancel_for_server(&input.server_id);
             state.actions.invalidate_server(&input.server_id);
             state.emit("fleet-changed", json!({ "serverId": input.server_id }));
             Ok(json!({ "deleted": true }))
@@ -215,9 +220,11 @@ pub async fn dispatch_command(state: Arc<AppState>, cmd: &str, args: Value) -> A
                 state.observations.disconnect(&input.server_id);
                 state.terminals.close_for_server(&input.server_id);
                 state.tunnels.stop_for_server(&input.server_id);
+                state.transfers.cancel_for_server(&input.server_id);
             } else if !profile.access.interactive_shell {
                 state.terminals.close_for_server(&input.server_id);
                 state.tunnels.stop_non_local_for_server(&input.server_id);
+                state.transfers.cancel_for_server(&input.server_id);
             }
             state.emit("fleet-changed", json!({ "serverId": profile.id }));
             Ok(serde_json::to_value(profile).unwrap_or(Value::Null))
@@ -246,6 +253,7 @@ pub async fn dispatch_command(state: Arc<AppState>, cmd: &str, args: Value) -> A
             state.observations.disconnect(&input.server_id);
             state.terminals.close_for_server(&input.server_id);
             state.tunnels.stop_for_server(&input.server_id);
+            state.transfers.cancel_for_server(&input.server_id);
             state.actions.invalidate_server(&input.server_id);
             Ok(json!({ "disconnected": true }))
         }

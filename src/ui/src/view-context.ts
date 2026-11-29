@@ -1,6 +1,7 @@
 import { DEFAULT_THRESHOLDS } from "./app-actions";
 import * as appOpsExtra from "./app-ops-extra";
 import type { ThemePref, ViewId } from "./chrome";
+import { createInitialCommanderState, type CommanderState } from "./commander-types";
 import { FALLBACK_EDITION_INFO } from "./pro-catalog";
 import type { AddServerTab } from "./server-import";
 import type {
@@ -69,6 +70,7 @@ export interface RouterContext {
   remoteDir: RemoteDirListing | null;
   remotePreview: RemoteFilePreview | null;
   filesLoading: boolean;
+  commanderState: CommanderState;
   serverTags: Record<string, string>;
   thresholds: AlertThresholds;
   webAccess: WebAccessStatus | null;
@@ -114,7 +116,6 @@ export interface RouterActions {
   loadTunnels: () => Promise<void>;
   loadDiagnostics: (id: string) => Promise<void>;
   openRemoteDir: (id: string, path: string) => Promise<void>;
-  openRemoteFile: (id: string, path: string) => Promise<void>;
   downloadRemoteFile: (id: string, path: string) => Promise<void>;
   loadAccessExtras: (id: string, refresh: boolean) => Promise<void>;
   loadLogs: (serverId: string, item: WorkloadItem) => Promise<void>;
@@ -163,6 +164,7 @@ export function createInitialContext(theme: ThemePref, timezone: TimezonePref = 
     remoteDir: null,
     remotePreview: null,
     filesLoading: false,
+    commanderState: createInitialCommanderState(),
     serverTags: {},
     thresholds: { ...DEFAULT_THRESHOLDS },
     webAccess: null,
@@ -204,6 +206,7 @@ export function resetServerContext(ctx: RouterContext, serverId: string): void {
   ctx.hostDiag = null;
   ctx.remoteDir = null;
   ctx.remotePreview = null;
+  ctx.commanderState = createInitialCommanderState();
   ctx.metricHistory = null;
   ctx.metricHistoryLoading = false;
   ctx.workloadsState = { subtab: "all", filter: "all", search: "", openIds: new Set<string>(), logsByTarget: {} };

@@ -1,4 +1,6 @@
 import { api, buildPaletteItems, errMsg } from "./app-actions";
+import { handleTransferProgress } from "./commander-ops";
+import type { TransferInfo } from "./commander-types";
 import { openCommandPalette } from "./palette";
 import type { ProStatus, WebAccessStatus } from "./types";
 import { loadProExtras, type RouterContext } from "./view-router";
@@ -45,6 +47,11 @@ export function handleBackendEvent(bridge: EventBridge, event: string, payload: 
   }
   if (event === "tunnels-changed") {
     void bridge.loadTunnels();
+    return;
+  }
+  if (event === "transfer-progress" && payload && typeof payload === "object") {
+    handleTransferProgress(bridge.ctx.commanderState, payload as TransferInfo);
+    if (bridge.ctx.view === "files") bridge.renderBody();
     return;
   }
   if (event === "pro-status-changed" && payload) {

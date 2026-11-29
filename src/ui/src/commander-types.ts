@@ -1,0 +1,193 @@
+export interface LocalRootInfo {
+  label: string;
+  path: string;
+  kind: "home" | "downloads" | "drive" | string;
+}
+
+export interface CommanderEntry {
+  name: string;
+  path: string;
+  kind: "dir" | "file" | "link" | string;
+  size: number;
+  mode: string;
+  modeOctal?: string;
+  owner?: string;
+  group?: string;
+  modifiedAt: string | null;
+  symlinkTarget?: string;
+}
+
+export interface LocalDirListing {
+  path: string;
+  parent: string | null;
+  roots: LocalRootInfo[];
+  truncated: boolean;
+  entries: CommanderEntry[];
+}
+
+export interface CommanderRemoteDirListing {
+  path: string;
+  parent: string | null;
+  homeDir?: string | null;
+  truncated: boolean;
+  entries: CommanderEntry[];
+}
+
+export interface CommanderFilePreview {
+  path: string;
+  size: number;
+  truncated: boolean;
+  binary: boolean;
+  content: string;
+  hexPreview: string;
+}
+
+export interface CommanderFileStat {
+  path: string;
+  name: string;
+  kind: string;
+  size: number;
+  mode: string;
+  modeOctal: string | null;
+  owner: string | null;
+  group: string | null;
+  modifiedAt: string | null;
+  symlinkTarget: string | null;
+  sha256: string | null;
+}
+
+export interface TransferInfo {
+  transferId: string;
+  serverId: string;
+  direction: "upload" | "download" | string;
+  sourcePath: string;
+  destPath: string;
+  bytesTransferred: number;
+  totalBytes: number;
+  status: "running" | "verifying" | "completed" | "cancelled" | "failed" | string;
+  sha256?: string | null;
+  error?: string | null;
+}
+
+export interface HotlistBookmark {
+  id: string;
+  label: string;
+  side: "local" | "remote";
+  path: string;
+}
+
+export type PaneSide = "left" | "right";
+export type PaneMode = "local" | "remote";
+
+export interface CommanderTab {
+  id: string;
+  mode: PaneMode;
+  path: string;
+  parent: string | null;
+  homeDir?: string | null;
+  roots: LocalRootInfo[];
+  truncated: boolean;
+  entries: CommanderEntry[];
+  selected: string[];
+  cursorPath: string | null;
+  filter: string;
+  sortBy: "name" | "size" | "modified";
+  sortAsc: boolean;
+  loading: boolean;
+  error: string | null;
+}
+
+export interface CommanderPaneState {
+  tabs: CommanderTab[];
+  activeTabId: string;
+}
+
+export interface CommanderState {
+  initializedServerId: string | null;
+  activeSide: PaneSide;
+  left: CommanderPaneState;
+  right: CommanderPaneState;
+  inlinePreview: CommanderFilePreview | null;
+  transfers: Record<string, TransferInfo>;
+  hotlist: HotlistBookmark[];
+}
+
+const HOTLIST_KEY = "sshbay_commander_hotlist";
+
+const DEFAULT_HOTLIST: HotlistBookmark[] = [
+  { id: "hl-etc", label: "/etc", side: "remote", path: "/etc" },
+  { id: "hl-var-log", label: "/var/log", side: "remote", path: "/var/log" },
+  { id: "hl-opt", label: "/opt", side: "remote", path: "/opt" },
+  { id: "hl-srv", label: "/srv", side: "remote", path: "/srv" },
+];
+
+export function loadHotlist(): HotlistBookmark[] {
+  try {
+    const raw = localStorage.getItem(HOTLIST_KEY);
+    if (!raw) return [...DEFAULT_HOTLIST];
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [...DEFAULT_HOTLIST];
+    return parsed.filter(
+      (b): b is HotlistBookmark =>
+        Boolean(b) &&
+        typeof b === "object" &&
+        typeof (b as HotlistBookmark).id === "string" &&
+        typeof (b as HotlistBookmark).label === "string" &&
+        ((b as HotlistBookmark).side === "local" || (b as HotlistBookmark).side === "remote") &&
+        typeof (b as HotlistBookmark).path === "string",
+    );
+  } catch {
+    return [...DEFAULT_HOTLIST];
+  }
+}
+
+export function saveHotlist(items: HotlistBookmark[]): void {
+  try {
+    localStorage.setItem(HOTLIST_KEY, JSON.stringify(items.slice(0, 64)));
+  } catch { /* ignore storage quota */ }
+}
+
+let tabCounter = 1;
+export function createTab(mode: PaneMode, path: string): CommanderTab {
+  return {
+    id: `tab-${tabCounter++}`,
+    mode,
+    path,
+    parent: null,
+    roots: [],
+    truncated: false,
+    entries: [],
+    selected: [],
+    cursorPath: null,
+    filter: "",
+    sortBy: "name",
+    sortAsc: true,
+    loading: false,
+    error: null,
+  };
+}
+
+export function createInitialCommanderState(): CommanderState {
+  const leftTab = createTab("local", "");
+  const rightTab = createTab("remote", "/etc");
+  return {
+    initializedServerId: null,
+    activeSide: "right",
+    left: { tabs: [leftTab], activeTabId: leftTab.id },
+    right: { tabs: [rightTab], activeTabId: rightTab.id },
+    inlinePreview: null,
+    transfers: {},
+    hotlist: loadHotlist(),
+  };
+}
+
+export function activeTab(pane: CommanderPaneState): CommanderTab {
+  return pane.tabs.find((t) => t.id === pane.activeTabId) ?? pane.tabs[0]!;
+}
+
+export function formatShortBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KiB`;
+  if (bytes < 1024 ** 3) return `${(bytes / (1024 * 1024)).toFixed(2)} MiB`;
+  return `${(bytes / 1024 ** 3).toFixed(2)} GiB`;
+}

@@ -1,5 +1,6 @@
 use crate::acl::prepare_data_dir;
 use crate::actions::ActionManager;
+use crate::commander_transfer::TransferManager;
 use crate::error::AppResult;
 use crate::extensions::{ExtensionContext, ExtensionRegistry, SshbayExtension};
 use crate::observations::ObservationManager;
@@ -23,6 +24,7 @@ pub struct AppState {
     pub actions: Arc<ActionManager>,
     pub terminals: Arc<TerminalManager>,
     pub tunnels: Arc<TunnelManager>,
+    pub transfers: Arc<TransferManager>,
     pub web_access: Arc<WebAccessManager>,
     pub app_handle: OnceLock<tauri::AppHandle>,
 }
@@ -76,6 +78,12 @@ impl AppState {
             observations.clone(),
             events_tx.clone(),
         ));
+        let transfers = Arc::new(TransferManager::new(
+            data_dir.clone(),
+            store.clone(),
+            observations.clone(),
+            events_tx.clone(),
+        ));
         let web_access = Arc::new(WebAccessManager::new(
             data_dir.clone(),
             web_root,
@@ -92,6 +100,7 @@ impl AppState {
             actions,
             terminals,
             tunnels,
+            transfers,
             web_access,
             app_handle: OnceLock::new(),
         }))

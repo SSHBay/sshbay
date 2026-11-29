@@ -1,0 +1,366 @@
+import { errMsg } from "./app-actions";
+import { commanderApi, fileToBase64 } from "./commander-api";
+import {
+  activeTab,
+  createTab,
+  saveHotlist,
+  type CommanderEntry,
+  type CommanderState,
+  type CommanderTab,
+  type PaneMode,
+  type PaneSide,
+  type TransferInfo,
+} from "./commander-types";
+import {
+  openDeleteConfirmModal,
+  openHotlistModal,
+  openPropertiesModal,
+  openTextPromptModal,
+  openViewerModal,
+} from "./views/commander-modals";
+import { visibleEntries } from "./views/commander-pane";
+
+export interface CommanderHost {
+  serverId: string;
+  connected: boolean;
+  interactiveShell: boolean;
+  isProd: boolean;
+  state: CommanderState;
+  render: () => void;
+  flash: (tone: "ok" | "err" | "warn", text: string, err?: unknown) => void;
+  quickDownload: (remotePath: string) => Promise<void>;
+}
+
+export function getPane(state: CommanderState, side: PaneSide) {
+  return side === "left" ? state.left : state.right;
+}
+
+export function otherSide(side: PaneSide): PaneSide {
+  return side === "left" ? "right" : "left";
+}
+
+export async function loadTab(host: CommanderHost, side: PaneSide, pathOverride?: string): Promise<void> {
+  const tab = activeTab(getPane(host.state, side));
+  const targetPath = pathOverride !== undefined ? pathOverride : tab.path;
+  tab.loading = true;
+  tab.error = null;
+  host.render();
+  try {
+    if (tab.mode === "local") {
+      const listed = await commanderApi.listLocal(targetPath || undefined);
+      if (listed && Array.isArray(listed.entries)) {
+        tab.path = listed.path;
+        tab.parent = listed.parent;
+        tab.roots = listed.roots ?? [];
+        tab.truncated = Boolean(listed.truncated);
+        tab.entries = listed.entries;
+      } else {
+        tab.entries = [];
+      }
+    } else {
+      if (!host.connected) {
+        tab.entries = [];
+        return;
+      }
+      const listed = await commanderApi.listRemote(host.serverId, targetPath || "/etc");
+      tab.path = listed.path;
+      tab.parent = listed.parent;
+      tab.homeDir = listed.homeDir ?? tab.homeDir;
+      tab.truncated = Boolean(listed.truncated);
+      tab.entries = listed.entries;
+    }
+    tab.selected = [];
+    tab.cursorPath = tab.entries[0]?.path ?? null;
+  } catch (err) {
+    tab.error = errMsg(err);
+    host.flash("err", errMsg(err), err);
+  } finally {
+    tab.loading = false;
+    host.render();
+  }
+}
+
+export async function initCommanderIfNeeded(host: CommanderHost): Promise<void> {
+  if (host.state.initializedServerId === host.serverId) return;
+  host.state.initializedServerId = host.serverId;
+  host.state.inlinePreview = null;
+  await Promise.all([
+    loadTab(host, "left"),
+    host.connected ? loadTab(host, "right", "/etc") : Promise.resolve(),
+  ]);
+}
+
+export function selectedOrCursorEntries(tab: CommanderTab): CommanderEntry[] {
+  if (tab.selected.length > 0) {
+    const set = new Set(tab.selected);
+    return tab.entries.filter((e) => set.has(e.path));
+  }
+  const vis = visibleEntries(tab);
+  const found = vis.find((e) => e.path === tab.cursorPath) ?? vis[0];
+  return found ? [found] : [];
+}
+
+function requireRemoteWrite(host: CommanderHost): boolean {
+  if (!host.interactiveShell) {
+    host.flash("err", "Interactive shell access is required to modify remote files.", { code: "shellDenied" });
+    return false;
+  }
+  return true;
+}
+
+export async function viewEntryOp(host: CommanderHost, side: PaneSide, entry?: CommanderEntry): Promise<void> {
+  const tab = activeTab(getPane(host.state, side));
+  const target = entry ?? selectedOrCursorEntries(tab)[0];
+  if (!target) return;
+  if (target.kind === "dir") {
+    await loadTab(host, side, target.path);
+    return;
+  }
+  try {
+    const preview = tab.mode === "local"
+      ? await commanderApi.previewLocal(target.path)
+      : await commanderApi.previewRemote(host.serverId, target.path);
+    host.state.inlinePreview = preview;
+    host.render();
+    openViewerModal(
+      preview,
+      tab.mode === "remote" ? () => { void host.quickDownload(target.path); } : undefined,
+    );
+  } catch (err) {
+    host.flash("err", errMsg(err), err);
+  }
+}
+
+export async function propertiesOp(host: CommanderHost, side: PaneSide): Promise<void> {
+  const tab = activeTab(getPane(host.state, side));
+  const target = selectedOrCursorEntries(tab)[0];
+  if (!target) return;
+  try {
+    const stat = tab.mode === "local"
+      ? await commanderApi.statLocal(target.path, false)
+      : await commanderApi.statRemote(host.serverId, target.path, false);
+    openPropertiesModal({
+      stat,
+      side: tab.mode,
+      canWriteRemote: host.interactiveShell,
+      isProd: host.isProd,
+      onComputeSha256: () =>
+        tab.mode === "local"
+          ? commanderApi.statLocal(target.path, true)
+          : commanderApi.statRemote(host.serverId, target.path, true),
+      onApplyChmod: tab.mode === "remote"
+        ? async (modeOctal) => {
+            if (!requireRemoteWrite(host)) throw new Error("Interactive shell is required.");
+            await commanderApi.remoteChmod(host.serverId, target.path, modeOctal);
+            host.flash("ok", `Updated permissions on ${target.name} to ${modeOctal}.`);
+            await loadTab(host, side);
+          }
+        : undefined,
+    });
+  } catch (err) {
+    host.flash("err", errMsg(err), err);
+  }
+}
+
+export async function transferEntriesOp(
+  host: CommanderHost,
+  fromSide: PaneSide,
+  toSide: PaneSide,
+  move: boolean,
+  explicitPaths?: string[],
+): Promise<void> {
+  const srcTab = activeTab(getPane(host.state, fromSide));
+  const dstTab = activeTab(getPane(host.state, toSide));
+  const items = explicitPaths
+    ? srcTab.entries.filter((e) => explicitPaths.includes(e.path))
+    : selectedOrCursorEntries(srcTab);
+  if (items.length === 0) return;
+  if (!dstTab.path) {
+    host.flash("warn", "Open a destination directory in the opposite pane first.");
+    return;
+  }
+  if ((dstTab.mode === "remote" || (move && srcTab.mode === "remote")) && !requireRemoteWrite(host)) return;
+
+  let doneCount = 0;
+  for (const item of items) {
+    try {
+      if (srcTab.mode === "local" && dstTab.mode === "remote") {
+        if (item.kind === "dir") {
+          host.flash("warn", `Skipped folder "${item.name}" (upload regular files or create the remote folder first).`);
+          continue;
+        }
+        const tr = await commanderApi.upload(host.serverId, item.path, dstTab.path, false);
+        if (move) await commanderApi.localDelete(item.path);
+        doneCount += 1;
+        host.flash("ok", `Uploaded ${item.name} (SHA-256 ${tr.sha256?.slice(0, 12) ?? "verified"}).`);
+      } else if (srcTab.mode === "remote" && dstTab.mode === "local") {
+        if (item.kind === "dir") {
+          host.flash("warn", `Skipped folder "${item.name}" (download regular files directly).`);
+          continue;
+        }
+        const tr = await commanderApi.download(host.serverId, item.path, dstTab.path, false);
+        if (move) await commanderApi.remoteDelete(host.serverId, item.path);
+        doneCount += 1;
+        host.flash("ok", `Downloaded ${item.name} to ${dstTab.path} (SHA-256 ${tr.sha256?.slice(0, 12) ?? "verified"}).`);
+      } else if (srcTab.mode === "remote" && dstTab.mode === "remote") {
+        if (move) await commanderApi.remoteMove(host.serverId, item.path, dstTab.path, false);
+        else await commanderApi.remoteCopy(host.serverId, item.path, dstTab.path, false);
+        doneCount += 1;
+      } else {
+        if (move) await commanderApi.localMove(item.path, dstTab.path, false);
+        else await commanderApi.localCopy(item.path, dstTab.path, false);
+        doneCount += 1;
+      }
+    } catch (err) {
+      host.flash("err", errMsg(err), err);
+    }
+  }
+  if (doneCount > 0) {
+    if (srcTab.mode === dstTab.mode) {
+      host.flash("ok", `${move ? "Moved" : "Copied"} ${doneCount} item(s) to ${dstTab.path}.`);
+    }
+    await Promise.all([loadTab(host, toSide), move ? loadTab(host, fromSide) : Promise.resolve()]);
+  }
+}
+
+export async function dropExternalFilesOp(host: CommanderHost, toSide: PaneSide, files: FileList): Promise<void> {
+  const dstTab = activeTab(getPane(host.state, toSide));
+  if (dstTab.mode !== "remote") {
+    host.flash("warn", "Drop files onto a Remote pane to upload them to the server.");
+    return;
+  }
+  if (!dstTab.path) {
+    host.flash("warn", "Open a remote destination directory first.");
+    return;
+  }
+  if (!requireRemoteWrite(host)) return;
+
+  let uploaded = 0;
+  for (const file of Array.from(files)) {
+    try {
+      const b64 = await fileToBase64(file);
+      const tr = await commanderApi.uploadBytes(host.serverId, dstTab.path, file.name, b64, false);
+      uploaded += 1;
+      host.flash("ok", `Uploaded ${file.name} via drag-and-drop (SHA-256 ${tr.sha256?.slice(0, 12) ?? "verified"}).`);
+    } catch (err) {
+      host.flash("err", errMsg(err), err);
+    }
+  }
+  if (uploaded > 0) await loadTab(host, toSide);
+}
+
+export function mkdirOp(host: CommanderHost, side: PaneSide): void {
+  const tab = activeTab(getPane(host.state, side));
+  if (!tab.path) return;
+  if (tab.mode === "remote" && !requireRemoteWrite(host)) return;
+  openTextPromptModal({
+    title: `F7 New folder (${tab.mode})`,
+    label: `Folder name inside ${tab.path}`,
+    confirmLabel: "Create folder",
+    onConfirm: async (name) => {
+      if (tab.mode === "local") await commanderApi.localMkdir(tab.path, name);
+      else await commanderApi.remoteMkdir(host.serverId, tab.path, name);
+      host.flash("ok", `Created folder "${name}".`);
+      await loadTab(host, side);
+    },
+  });
+}
+
+export function renameOp(host: CommanderHost, side: PaneSide): void {
+  const tab = activeTab(getPane(host.state, side));
+  const target = selectedOrCursorEntries(tab)[0];
+  if (!target) return;
+  if (tab.mode === "remote" && !requireRemoteWrite(host)) return;
+  openTextPromptModal({
+    title: `F2 Rename (${tab.mode})`,
+    label: `New name for ${target.name}`,
+    initialValue: target.name,
+    confirmLabel: "Rename",
+    onConfirm: async (newName) => {
+      if (tab.mode === "local") await commanderApi.localRename(target.path, newName);
+      else await commanderApi.remoteRename(host.serverId, target.path, newName);
+      host.flash("ok", `Renamed "${target.name}" to "${newName}".`);
+      await loadTab(host, side);
+    },
+  });
+}
+
+export function deleteOp(host: CommanderHost, side: PaneSide): void {
+  const tab = activeTab(getPane(host.state, side));
+  const items = selectedOrCursorEntries(tab);
+  if (items.length === 0) return;
+  if (tab.mode === "remote" && !requireRemoteWrite(host)) return;
+  openDeleteConfirmModal({
+    side: tab.mode,
+    paths: items.map((e) => e.path),
+    isProd: host.isProd,
+    onConfirm: async () => {
+      for (const item of items) {
+        if (tab.mode === "local") await commanderApi.localDelete(item.path);
+        else await commanderApi.remoteDelete(host.serverId, item.path);
+      }
+      host.flash("ok", `Deleted ${items.length} item(s).`);
+      await loadTab(host, side);
+    },
+  });
+}
+
+export function openHotlistOp(host: CommanderHost, side: PaneSide): void {
+  const tab = activeTab(getPane(host.state, side));
+  openHotlistModal({
+    hotlist: host.state.hotlist,
+    currentSide: tab.mode,
+    currentPath: tab.path,
+    onJump: (bm) => {
+      tab.mode = bm.side;
+      void loadTab(host, side, bm.path);
+    },
+    onAdd: (label, bmSide, path) => {
+      host.state.hotlist = [...host.state.hotlist, { id: `hl-${Date.now()}`, label, side: bmSide, path }];
+      saveHotlist(host.state.hotlist);
+    },
+    onRemove: (id) => {
+      host.state.hotlist = host.state.hotlist.filter((b) => b.id !== id);
+      saveHotlist(host.state.hotlist);
+    },
+  });
+}
+
+export function addTabOp(host: CommanderHost, side: PaneSide): void {
+  const pane = getPane(host.state, side);
+  if (pane.tabs.length >= 8) return;
+  const cur = activeTab(pane);
+  const next = createTab(cur.mode, cur.path);
+  pane.tabs = [...pane.tabs, next];
+  pane.activeTabId = next.id;
+  void loadTab(host, side, next.path);
+}
+
+export function closeTabOp(host: CommanderHost, side: PaneSide, tabId?: string): void {
+  const pane = getPane(host.state, side);
+  if (pane.tabs.length <= 1) return;
+  const targetId = tabId ?? pane.activeTabId;
+  pane.tabs = pane.tabs.filter((tb) => tb.id !== targetId);
+  if (!pane.tabs.some((tb) => tb.id === pane.activeTabId)) {
+    pane.activeTabId = pane.tabs[pane.tabs.length - 1]!.id;
+  }
+  host.render();
+}
+
+export function switchModeOp(host: CommanderHost, side: PaneSide, mode: PaneMode): void {
+  const tab = activeTab(getPane(host.state, side));
+  if (tab.mode === mode) return;
+  tab.mode = mode;
+  tab.path = mode === "remote" ? "/etc" : "";
+  tab.entries = [];
+  tab.selected = [];
+  void loadTab(host, side);
+}
+
+export function handleTransferProgress(state: CommanderState, ev: TransferInfo): void {
+  if (ev.status === "completed" || ev.status === "cancelled" || ev.status === "failed") {
+    delete state.transfers[ev.transferId];
+  } else {
+    state.transfers[ev.transferId] = ev;
+  }
+}

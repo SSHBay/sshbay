@@ -642,13 +642,14 @@ test("plain TypeScript desktop UI covers fleet, Wave 1 features (tunnels, files,
   await expect(presetRow).toHaveCount(0);
   await expect(page.getByText("No saved tunnel presets for this server yet.")).toBeVisible();
 
-  // Read-only remote file browser + bounded text preview.
+  // Dual-pane SSHBay Commander + bounded text preview + verified download.
   await page.getByRole("button", { name: "Files", exact: true }).click();
-  await expect(page.getByText("Read-only remote file browser")).toBeVisible();
+  await expect(page.getByRole("heading", { name: "SSHBay Commander" })).toBeVisible();
   await page.getByRole("button", { name: "Download hostname" }).click();
   await expect(page.getByText(/Downloaded Downloads\/SSHBay-Downloads/)).toBeVisible();
   await page.getByRole("button", { name: "hostname", exact: true }).click();
-  await expect(page.locator(".log-box")).toContainText("prod-eu");
+  await expect(page.locator("dialog[open] .log-box")).toContainText("prod-eu");
+  await page.locator("dialog[open]").getByRole("button", { name: "Close" }).first().click();
 
   // Terminal -> saved command snippets drawer + add custom snippet.
   await page.getByRole("button", { name: "Terminal", exact: true }).click();

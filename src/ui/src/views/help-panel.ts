@@ -107,13 +107,17 @@ const HELP_DOCS: HelpTopicDoc[] = [
   },
   {
     id: "files",
-    tab: "Files",
-    title: "Read-only SFTP browser & verified download",
-    intro: "Browse remote paths up to 256 entries, preview text files up to 128 KiB, and download artifacts into Downloads/SSHBay-Downloads with SHA-256 verification.",
+    tab: "Files (Commander)",
+    title: "SSHBay Commander (Dual-Pane SFTP File Manager)",
+    intro: "Manage Local <-> Remote and Remote <-> Remote directories over pinned native OpenSSH with SHA-256 verification, multi-tabs, breadcrumbs, quick filters, and drag-and-drop.",
     recipes: [
       {
-        heading: "Safe local filenames",
-        summary: "Downloaded filenames are sanitized against traversal and never overwrite existing files locally.",
+        heading: "Keyboard shortcuts (F2-F8, Alt+Enter, Ctrl+D)",
+        summary: "Tab switches panes, Space/Insert multi-selects with total byte sum, Ctrl+T/Ctrl+W manage tabs, Ctrl+D opens Directory Hotlist, F3 opens the Text/Hex Viewer with search, F5 copies/uploads/downloads, F6 moves, F7 creates folders, F8 deletes with root/$HOME protection, and Alt+Enter opens Properties & chmod.",
+      },
+      {
+        heading: "Permissions & safety",
+        summary: "Browsing, F3 Viewer, and downloads work under read-only View. Uploads, move, rename, mkdir, delete, and chmod require Interactive shell, with extra confirmation on Production servers.",
       },
     ],
   },
