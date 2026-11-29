@@ -3,6 +3,7 @@ import { el, icon } from "./dom";
 import { t } from "./i18n";
 import { isDesktopRuntime } from "./ipc";
 import type { RouterContext } from "./view-context";
+import { createInitialLiveLogState } from "./views/live-logs-panel";
 
 export type DetachedPaneKind = "terminal" | "files" | "logs" | "network";
 
@@ -127,17 +128,28 @@ export async function loadDetachedPanesOp(ctx: RouterContext): Promise<void> {
   } catch { ctx.detachedPanes = []; }
 }
 
-export async function rehydrateLiveLogOp(ctx: RouterContext): Promise<void> {
+export async function rehydrateLiveLogOp(ctx: RouterContext, targetId?: string): Promise<void> {
   if (!ctx.serverId) return;
   try {
     const streams = await api.listLogStreams();
     const match = Array.isArray(streams)
-      ? streams.find((s) => s.serverId === ctx.serverId)
+      ? streams.find((s) => s.serverId === ctx.serverId && (!targetId || s.targetId === targetId))
       : undefined;
     if (match && ctx.liveLogState.active?.streamId !== match.streamId) {
       ctx.liveLogState.active = match;
       ctx.liveLogState.closedReason = null;
     }
+  } catch { /* ignore */ }
+}
+
+export async function stopOrphanedLogStreams(serverId: string, targetId?: string): Promise<void> {
+  try {
+    const streams = await api.listLogStreams();
+    if (!Array.isArray(streams)) return;
+    const matches = streams.filter(
+      (s) => s.serverId === serverId && (!targetId || s.targetId === targetId),
+    );
+    await Promise.allSettled(matches.map((s) => api.stopLogStream(s.streamId)));
   } catch { /* ignore */ }
 }
 
@@ -151,6 +163,12 @@ export async function detachPaneOp(
     const info = await api.detachToolPane(pane, serverId, extra);
     if (!host.ctx.detachedPanes.some((p) => p.label === info.label)) {
       host.ctx.detachedPanes = [...host.ctx.detachedPanes, info];
+    }
+    if (pane === "logs") {
+      const active = host.ctx.liveLogState.active;
+      if (active && active.serverId === serverId && (!extra?.targetId || active.targetId === extra.targetId)) {
+        host.ctx.liveLogState = createInitialLiveLogState();
+      }
     }
     host.renderBody();
   } catch (err) { host.flash("err", errMsg(err), err); }
@@ -167,10 +185,19 @@ export async function focusDetachedPaneOp(host: DetachHost, label: string): Prom
 
 export async function dockDetachedPaneOp(host: DetachHost, label: string): Promise<void> {
   try {
+    const docked = host.ctx.detachedPanes.find((p) => p.label === label);
     await api.dockToolPane(label);
     host.ctx.detachedPanes = host.ctx.detachedPanes.filter((p) => p.label !== label);
-    if (label.startsWith("pane-terminal-")) await host.hydrateTerminals();
-    if (label.startsWith("pane-logs-")) await rehydrateLiveLogOp(host.ctx);
+    if (docked?.pane === "terminal" || label.startsWith("pane-terminal-")) {
+      await host.hydrateTerminals();
+    }
+    if (docked?.pane === "logs" || label.startsWith("pane-logs-")) {
+      if (!docked || docked.serverId === host.ctx.serverId) {
+        await rehydrateLiveLogOp(host.ctx, docked?.targetId);
+      } else {
+        await stopOrphanedLogStreams(docked.serverId, docked.targetId);
+      }
+    }
     host.renderBody();
   } catch (err) { host.flash("err", errMsg(err), err); }
 }

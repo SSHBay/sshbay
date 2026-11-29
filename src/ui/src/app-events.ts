@@ -1,12 +1,12 @@
 import { api, buildPaletteItems, errMsg } from "./app-actions";
 import { handleTransferProgress } from "./commander-ops";
 import type { TransferInfo } from "./commander-types";
-import { rehydrateLiveLogOp, type DetachedPaneInfo } from "./detached-pane";
+import { rehydrateLiveLogOp, stopOrphanedLogStreams, type DetachedPaneInfo } from "./detached-pane";
 import { openCommandPalette } from "./palette";
 import type { ProStatus, WebAccessStatus } from "./types";
 import { loadProExtras, type RouterContext } from "./view-router";
 import type { ThemePref, ViewId } from "./chrome";
-import { appendLogLines, markLogStreamClosed } from "./views/live-logs-panel";
+import { appendLogLines, markLogStreamClosed, syncMountedLiveLogsDom } from "./views/live-logs-panel";
 import type { TerminalController } from "./views/terminal";
 
 export interface EventBridge {
@@ -58,14 +58,22 @@ export function handleBackendEvent(bridge: EventBridge, event: string, payload: 
     return;
   }
   if (event === "detached-panes-changed" && Array.isArray(payload)) {
-    const prevTerm = bridge.ctx.detachedPanes.some((p) => p.pane === "terminal");
-    const prevLogs = bridge.ctx.detachedPanes.some((p) => p.pane === "logs");
-    bridge.ctx.detachedPanes = payload as DetachedPaneInfo[];
-    const nowTerm = bridge.ctx.detachedPanes.some((p) => p.pane === "terminal");
-    const nowLogs = bridge.ctx.detachedPanes.some((p) => p.pane === "logs");
-    if (prevTerm && !nowTerm && bridge.hydrateTerminals) void bridge.hydrateTerminals();
-    if (prevLogs && !nowLogs) {
-      void rehydrateLiveLogOp(bridge.ctx).then(() => bridge.renderBody());
+    const prevPanes = bridge.ctx.detachedPanes;
+    const nextPanes = payload as DetachedPaneInfo[];
+    bridge.ctx.detachedPanes = nextPanes;
+    const removedTerms = prevPanes.filter(
+      (p) => p.pane === "terminal" && !nextPanes.some((n) => n.label === p.label),
+    );
+    const removedLogs = prevPanes.filter(
+      (p) => p.pane === "logs" && !nextPanes.some((n) => n.label === p.label),
+    );
+    if (removedTerms.length > 0 && bridge.hydrateTerminals) void bridge.hydrateTerminals();
+    for (const pane of removedLogs) {
+      if (pane.serverId === bridge.ctx.serverId) {
+        void rehydrateLiveLogOp(bridge.ctx, pane.targetId).then(() => bridge.renderBody());
+      } else {
+        void stopOrphanedLogStreams(pane.serverId, pane.targetId);
+      }
     }
     bridge.renderBody();
     return;
@@ -73,7 +81,9 @@ export function handleBackendEvent(bridge: EventBridge, event: string, payload: 
   if (event === "log-stream-data" && payload && typeof payload === "object") {
     const p = payload as { streamId?: string; lines?: string[] };
     if (p.streamId && Array.isArray(p.lines) && appendLogLines(bridge.ctx.liveLogState, p.streamId, p.lines)) {
-      if (bridge.ctx.view === "workloads") bridge.renderBody();
+      if (bridge.ctx.view === "workloads" && !syncMountedLiveLogsDom(document, bridge.ctx.liveLogState)) {
+        bridge.renderBody();
+      }
     }
     return;
   }

@@ -42,7 +42,7 @@ async function mountStaticAndApi(page, handler) {
     const url = new URL(route.request().url());
     if (url.pathname === "/api/invoke") {
       const body = route.request().postDataJSON();
-      const res = handler(body.cmd, body.args ?? {});
+      const res = await handler(body.cmd, body.args ?? {});
       if (res && res.__error) {
         return route.fulfill({ status: res.status ?? 400, json: { code: res.code, message: res.message } });
       }
@@ -483,10 +483,28 @@ test("Stage 2D (OS-09): live log filter keeps focus, stream controls, and Compos
     images: [], volumes: [], networks: [],
   };
 
+  let pushWsEvent = null;
+  await page.routeWebSocket("ws://127.0.0.1:47325/api/events", (ws) => {
+    ws.onMessage((raw) => {
+      try {
+        const msg = JSON.parse(String(raw));
+        if (msg.type === "auth") {
+          ws.send(JSON.stringify({ type: "ready" }));
+          pushWsEvent = (event, payload) => ws.send(JSON.stringify({ type: "event", event, payload }));
+        }
+      } catch { /* ignore */ }
+    });
+  });
+
   await mountStaticAndApi(page, (cmd, args) => {
     calls.push({ cmd, args });
     if (cmd === "list_fleet") return [snap];
-    if (cmd === "discover_ssh_hosts" || cmd === "list_snippets" || cmd === "list_terminals" || cmd === "list_tunnels" || cmd === "list_tunnel_presets" || cmd === "get_extensions" || cmd === "list_detached_panes" || cmd === "list_log_streams") return [];
+    if (cmd === "discover_ssh_hosts" || cmd === "list_snippets" || cmd === "list_terminals" || cmd === "list_tunnels" || cmd === "list_tunnel_presets" || cmd === "get_extensions" || cmd === "list_detached_panes") return [];
+    if (cmd === "list_log_streams") {
+      return [
+        { streamId: "orphan-other", serverId: "other-srv-1", kind: "systemd", targetId: "redis.service", runtime: null },
+      ];
+    }
     if (cmd === "list_server_tags") return { [serverId]: "Production" };
     if (cmd === "get_alert_thresholds") return { cpuPercent: 90, memoryPercent: 90, diskPercent: 85 };
     if (cmd === "get_web_access") return { enabled: false, running: false, configuredPort: 47325, activePort: null, bindAddress: "127.0.0.1", url: null, token: null, connectedClients: 0, lastError: null };
@@ -506,7 +524,7 @@ test("Stage 2D (OS-09): live log filter keeps focus, stream controls, and Compos
   await page.getByRole("button", { name: "Open", exact: true }).click();
   await page.getByRole("button", { name: "Workloads", exact: true }).click();
 
-  // 1. Live log streaming (-f) for systemd unit + HIGH-01 filter input focus preservation
+  // 1. Live log streaming (-f) for systemd unit + REM-01 in-place DOM sync preserving filter focus under active batches
   await page.locator("details.workload-row summary").first().click();
   await page.getByRole("button", { name: "Follow live (-f)" }).click();
   await expect(page.getByText("Live logs: nginx.service")).toBeVisible();
@@ -515,8 +533,21 @@ test("Stage 2D (OS-09): live log filter keeps focus, stream controls, and Compos
   await logFilter.pressSequentially("err");
   await expect(logFilter).toBeFocused();
   await expect(logFilter).toHaveValue("err");
+  await expect.poll(() => Boolean(pushWsEvent)).toBe(true);
+  pushWsEvent("log-stream-data", { streamId: "stream-99", lines: ["info: booted", "error: upstream reset"] });
+  await expect(page.locator('[data-live-log-pre="1"]')).toHaveText("error: upstream reset");
+  await expect(page.locator('[data-live-log-meta="1"]')).toContainText("2/2000 buffered lines");
+  await expect(logFilter).toBeFocused();
   await page.locator("#main").getByRole("button", { name: "Pause", exact: true }).click();
   await expect(page.locator("#main").getByRole("button", { name: "Resume", exact: true })).toBeVisible();
+  pushWsEvent("log-stream-data", { streamId: "stream-99", lines: ["error: while paused"] });
+  await expect(page.locator('[data-live-log-pill="1"]')).toContainText("Paused (+1)");
+  // REM-02: Closing a detached pane-logs window for another server stops its orphaned backend stream
+  pushWsEvent("detached-panes-changed", [
+    { label: "pane-logs-othersrv1-redisservice", pane: "logs", serverId: "other-srv-1", title: "Redis", targetKind: "systemd", targetId: "redis.service" },
+  ]);
+  pushWsEvent("detached-panes-changed", []);
+  await expect.poll(() => calls.some((c) => c.cmd === "stop_log_stream" && c.args.streamId === "orphan-other")).toBe(true);
   await page.getByRole("button", { name: "Stop stream" }).click();
   expect(calls.some((c) => c.cmd === "stop_log_stream" && c.args.streamId === "stream-99")).toBe(true);
 
@@ -657,4 +688,73 @@ test("Stage 2E (OS-10 & OS-11): Inspectors, Split-Broadcast role=alert & Light-t
 
   const axeTerm = await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa"]).analyze();
   expect(axeTerm.violations).toEqual([]);
+});
+
+test("REM-03: terminal hydration orders replay before newer live chunks and drops duplicate seq", async ({ page }) => {
+  const snap = baseSnapshot();
+  const termInfo = { sessionId: "sess-rehyd", serverId, displayName: "Wave2 Host", alias: "wave2-eu", account: "ops", endpoint: "203.0.113.44:22" };
+  let pushWsEvent = null;
+  let releaseReplay = null;
+  const replayRequested = new Promise((resolve) => {
+    releaseReplay = resolve;
+  });
+  let replayGateResolve = null;
+
+  await page.routeWebSocket("ws://127.0.0.1:47325/api/events", (ws) => {
+    ws.onMessage((raw) => {
+      try {
+        const msg = JSON.parse(String(raw));
+        if (msg.type === "auth") {
+          ws.send(JSON.stringify({ type: "ready" }));
+          pushWsEvent = (event, payload) => ws.send(JSON.stringify({ type: "event", event, payload }));
+        }
+      } catch { /* ignore */ }
+    });
+  });
+
+  await mountStaticAndApi(page, async (cmd) => {
+    if (cmd === "list_fleet") return [snap];
+    if (cmd === "list_terminals") return [termInfo];
+    if (cmd === "get_terminal_replay") {
+      releaseReplay();
+      await new Promise((resolve) => { replayGateResolve = resolve; });
+      return {
+        sessionId: "sess-rehyd",
+        data: Buffer.from("ALPHA_HISTORY\r\n", "utf8").toString("base64"),
+        seq: 5,
+      };
+    }
+    if (cmd === "discover_ssh_hosts" || cmd === "list_snippets" || cmd === "list_tunnels" || cmd === "list_tunnel_presets" || cmd === "get_extensions" || cmd === "list_detached_panes" || cmd === "list_log_streams") return [];
+    if (cmd === "list_server_tags") return {};
+    if (cmd === "get_alert_thresholds") return { cpuPercent: 90, memoryPercent: 90, diskPercent: 85 };
+    if (cmd === "get_web_access") return { enabled: false, running: false, configuredPort: 47325, activePort: null, bindAddress: "127.0.0.1", url: null, token: null, connectedClients: 0, lastError: null };
+    if (cmd === "get_retention") return mockRetentionStatus();
+    if (cmd === "get_edition_info") return mockEditionInfo();
+    if (cmd === "get_ui_prefs") return { timezone: "local", locale: "en" };
+    if (cmd === "get_update_settings") return { autoCheckUpdates: false, currentVersion: "0.1.0", lastCheckedAt: null, endpoint: "https://github.com/SSHBay/sshbay/releases/latest/download/latest.json" };
+    if (cmd === "get_server_detail") return { snapshot: snap, capabilities: null, operations: [] };
+    if (cmd === "terminal_resize" || cmd === "terminal_write") return { ok: true };
+    return {};
+  });
+
+  await page.goto(`http://127.0.0.1:47325/#token=${token}`);
+  await replayRequested;
+  await expect.poll(() => Boolean(pushWsEvent)).toBe(true);
+  // Emit a duplicate chunk (seq 5 <= replay seq 5) and a newer live chunk (seq 6 > 5) while replay is in flight.
+  pushWsEvent("terminal-output", { sessionId: "sess-rehyd", data: Buffer.from("ALPHA_HISTORY\r\n", "utf8").toString("base64"), seq: 5 });
+  pushWsEvent("terminal-output", { sessionId: "sess-rehyd", data: Buffer.from("BETA_LIVE\r\n", "utf8").toString("base64"), seq: 6 });
+  await page.waitForTimeout(80);
+  replayGateResolve();
+
+  await page.getByRole("button", { name: "Open", exact: true }).click();
+  await page.getByRole("button", { name: "Terminal", exact: true }).click();
+  await page.getByRole("button", { name: "Search (Ctrl+Shift+F)", exact: true }).click();
+  const searchIn = page.getByLabel("Find in terminal scrollback");
+  await searchIn.fill("ALPHA_HISTORY");
+  await expect(page.locator(".terminal-search-bar")).toContainText("1 / 1");
+  await searchIn.fill("BETA_LIVE");
+  await expect(page.locator(".terminal-search-bar")).toContainText("1 / 1");
+  const rowsText = await page.locator(".xterm-rows").innerText();
+  expect(rowsText.indexOf("ALPHA_HISTORY")).toBeGreaterThanOrEqual(0);
+  expect(rowsText.indexOf("BETA_LIVE")).toBeGreaterThan(rowsText.indexOf("ALPHA_HISTORY"));
 });

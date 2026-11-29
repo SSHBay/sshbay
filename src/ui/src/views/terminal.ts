@@ -12,6 +12,7 @@ import {
   exportTerminalTranscript,
   renderTerminalHeaderCard,
   TerminalReplayGate,
+  type SequencedChunk,
 } from "./terminal-toolbar";
 
 interface MountedTerminal {
@@ -42,7 +43,7 @@ export interface TerminalControllerCallbacks {
 /** Persistent xterm.js controller so terminal buffers survive view switches cleanly. */
 export class TerminalController {
   private readonly mounted = new Map<string, MountedTerminal>();
-  private readonly pendingOutput = new Map<string, string[]>();
+  private readonly pendingOutput = new Map<string, SequencedChunk[]>();
   private readonly replayGate = new TerminalReplayGate();
   private readonly earlyClosed = new Set<string>();
   private serverTags: Record<string, string> = {};
@@ -193,7 +194,7 @@ export class TerminalController {
     const queued = this.pendingOutput.get(info.sessionId);
     if (queued) {
       this.pendingOutput.delete(info.sessionId);
-      for (const b64 of queued) this.writeRawBase64(entry, b64);
+      for (const item of queued) this.writeBase64(info.sessionId, item.data, item.seq);
     }
     if (this.earlyClosed.delete(info.sessionId)) {
       this.remove(info.sessionId);
@@ -207,29 +208,33 @@ export class TerminalController {
   }
 
   beginReplay(sessionId: string): void {
-    this.replayGate.begin(sessionId);
+    const pending = this.pendingOutput.get(sessionId) ?? [];
+    this.pendingOutput.delete(sessionId);
+    this.replayGate.begin(sessionId, pending);
   }
 
   applyReplay(sessionId: string, base64: string, seq: number): void {
     const chunks = this.replayGate.finish(sessionId, base64, seq);
-    for (const chunk of chunks) this.deliverBase64(sessionId, chunk);
+    const entry = this.mounted.get(sessionId);
+    if (!entry) return;
+    for (const chunk of chunks) this.writeRawBase64(entry, chunk);
   }
 
   writeBase64(sessionId: string, base64: string, seq?: number): void {
-    if (!this.replayGate.acceptLive(sessionId, base64, seq)) return;
-    this.deliverBase64(sessionId, base64);
-  }
-
-  private deliverBase64(sessionId: string, base64: string): void {
+    if (this.replayGate.isReplaying(sessionId)) {
+      this.replayGate.acceptLive(sessionId, base64, seq);
+      return;
+    }
     const entry = this.mounted.get(sessionId);
     if (!entry) {
       const list = this.pendingOutput.get(sessionId) ?? [];
       if (list.length < 64) {
-        list.push(base64);
+        list.push({ data: base64, seq });
         this.pendingOutput.set(sessionId, list);
       }
       return;
     }
+    if (!this.replayGate.acceptLive(sessionId, base64, seq)) return;
     this.writeRawBase64(entry, base64);
   }
 

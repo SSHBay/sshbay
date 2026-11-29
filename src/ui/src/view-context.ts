@@ -216,8 +216,14 @@ export function createInitialContext(theme: ThemePref, timezone: TimezonePref = 
 }
 
 export function resetServerContext(ctx: RouterContext, serverId: string): void {
-  if (ctx.liveLogState.active && ctx.liveLogState.closedReason === null) {
-    void api.stopLogStream(ctx.liveLogState.active.streamId).catch(() => {});
+  const active = ctx.liveLogState.active;
+  if (active && ctx.liveLogState.closedReason === null) {
+    const ownedByDetached = ctx.detachedPanes.some(
+      (p) => p.pane === "logs" && p.serverId === active.serverId && (!p.targetId || p.targetId === active.targetId),
+    );
+    if (!ownedByDetached) {
+      void api.stopLogStream(active.streamId).catch(() => {});
+    }
   }
   ctx.serverId = serverId;
   ctx.detail = null;

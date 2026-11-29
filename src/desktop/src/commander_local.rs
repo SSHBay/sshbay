@@ -3,8 +3,8 @@
 //! properties with SHA-256, UNC path rejection, and guarded local file mutations.
 
 pub use crate::commander_types::{
-    format_hex_dump, validate_local_disk_path, CommanderEntry, CommanderFilePreview,
-    CommanderFileStat, LocalDirListing, LocalRootInfo,
+    enumerate_local_roots, format_hex_dump, validate_local_disk_path, CommanderEntry,
+    CommanderFilePreview, CommanderFileStat, LocalDirListing, LocalRootInfo,
 };
 use crate::error::{AppError, AppResult};
 use crate::file_transfer::sanitize_filename_segment;
@@ -17,42 +17,6 @@ use std::path::{Path, PathBuf};
 const MAX_LOCAL_ENTRIES: usize = 1000;
 const MAX_PREVIEW_BYTES: usize = 128 * 1024;
 const MAX_HASH_BYTES: u64 = 256 * 1024 * 1024;
-
-pub fn enumerate_local_roots() -> Vec<LocalRootInfo> {
-    let mut roots = Vec::new();
-    if let Some(home) = dirs::home_dir() {
-        roots.push(LocalRootInfo {
-            label: "Home".into(),
-            path: home.to_string_lossy().into_owned(),
-            kind: "home".into(),
-        });
-    }
-    if let Some(dl) = dirs::download_dir() {
-        roots.push(LocalRootInfo {
-            label: "Downloads".into(),
-            path: dl.to_string_lossy().into_owned(),
-            kind: "downloads".into(),
-        });
-    }
-    #[cfg(windows)]
-    {
-        for letter in b'A'..=b'Z' {
-            let drive = format!("{}:\\", letter as char);
-            if Path::new(&drive).exists() {
-                roots.push(LocalRootInfo {
-                    label: format!("{}:", letter as char),
-                    path: drive,
-                    kind: "drive".into(),
-                });
-            }
-        }
-    }
-    #[cfg(not(windows))]
-    {
-        roots.push(LocalRootInfo { label: "/".into(), path: "/".into(), kind: "drive".into() });
-    }
-    roots
-}
 
 pub fn validate_local_entry_name(raw: &str) -> AppResult<String> {
     let trimmed = raw.trim();
@@ -365,6 +329,17 @@ fn check_local_copy_move_target(src: &Path, dst_dir: &Path, dst: &Path, overwrit
     Ok(())
 }
 
+fn remove_existing_non_dir_for_overwrite(dst: &Path) -> AppResult<()> {
+    if let Ok(dm) = fs::symlink_metadata(dst) {
+        if dm.file_type().is_symlink() {
+            fs::remove_file(dst).or_else(|_| fs::remove_dir(dst))?;
+        } else if !dm.is_dir() {
+            fs::remove_file(dst)?;
+        }
+    }
+    Ok(())
+}
+
 pub fn local_copy(src_path: &str, dest_dir: &str, overwrite: bool) -> AppResult<String> {
     let src = validate_local_disk_path(src_path)?;
     let dst_dir = validate_local_disk_path(dest_dir)?;
@@ -372,6 +347,7 @@ pub fn local_copy(src_path: &str, dest_dir: &str, overwrite: bool) -> AppResult<
     let safe_name = sanitize_filename_segment(name, "item");
     let dst = dst_dir.join(safe_name);
     check_local_copy_move_target(&src, &dst_dir, &dst, overwrite)?;
+    if overwrite { remove_existing_non_dir_for_overwrite(&dst)?; }
     copy_recursive(&src, &dst, 0)?;
     Ok(dst.to_string_lossy().into_owned())
 }
@@ -383,13 +359,7 @@ pub fn local_move(src_path: &str, dest_dir: &str, overwrite: bool) -> AppResult<
     let name = src.file_name().and_then(|s| s.to_str()).ok_or_else(|| AppError::bad_request("invalidPath", "Missing filename."))?;
     let dst = dst_dir.join(validate_local_entry_name(name)?);
     check_local_copy_move_target(&src, &dst_dir, &dst, overwrite)?;
-    if overwrite {
-        if let Ok(dm) = fs::symlink_metadata(&dst) {
-            if !dm.is_dir() || dm.file_type().is_symlink() {
-                let _ = fs::remove_file(&dst);
-            }
-        }
-    }
+    if overwrite { remove_existing_non_dir_for_overwrite(&dst)?; }
     if fs::rename(&src, &dst).is_err() {
         copy_recursive(&src, &dst, 0)?;
         if src.is_dir() { fs::remove_dir_all(&src)?; } else { fs::remove_file(&src)?; }
@@ -405,6 +375,10 @@ pub fn local_delete(raw_path: &str) -> AppResult<()> {
     if lmeta.is_dir() && !lmeta.file_type().is_symlink() {
         fs::remove_dir_all(&target)
             .map_err(|e| AppError::unavailable("localWriteFailed", format!("Could not remove folder: {e}")))?;
+    } else if lmeta.file_type().is_symlink() {
+        fs::remove_file(&target)
+            .or_else(|_| fs::remove_dir(&target))
+            .map_err(|e| AppError::unavailable("localWriteFailed", format!("Could not remove symlink: {e}")))?;
     } else {
         fs::remove_file(&target)
             .map_err(|e| AppError::unavailable("localWriteFailed", format!("Could not remove file: {e}")))?;
@@ -479,5 +453,36 @@ mod tests {
         assert!(Path::new(&copied).is_file());
         local_delete(&sub).unwrap();
         assert!(!Path::new(&sub).exists());
+    }
+
+    #[test]
+    fn local_copy_overwrite_replaces_file_and_never_follows_symlink() {
+        let tmp = tempfile::tempdir().unwrap();
+        let src_dir = PathBuf::from(local_mkdir(&tmp.path().to_string_lossy(), "src").unwrap());
+        let dst_dir = PathBuf::from(local_mkdir(&tmp.path().to_string_lossy(), "dst").unwrap());
+        let src_file = src_dir.join("data.txt");
+        let dst_file = dst_dir.join("data.txt");
+        fs::write(&src_file, b"new-content").unwrap();
+        fs::write(&dst_file, b"old-content").unwrap();
+
+        assert_eq!(local_copy(&src_file.to_string_lossy(), &dst_dir.to_string_lossy(), false).unwrap_err().code, "fileExists");
+        local_copy(&src_file.to_string_lossy(), &dst_dir.to_string_lossy(), true).unwrap();
+        assert_eq!(fs::read(&dst_file).unwrap(), b"new-content");
+
+        // If the OS allows unprivileged symlinks, prove overwrite unlinks the symlink instead of writing through it.
+        let victim = tmp.path().join("victim.txt");
+        fs::write(&victim, b"do-not-touch").unwrap();
+        let link_dst = dst_dir.join("data.txt");
+        fs::remove_file(&link_dst).unwrap();
+        #[cfg(windows)]
+        let linked = std::os::windows::fs::symlink_file(&victim, &link_dst).is_ok();
+        #[cfg(unix)]
+        let linked = std::os::unix::fs::symlink(&victim, &link_dst).is_ok();
+        if linked {
+            local_copy(&src_file.to_string_lossy(), &dst_dir.to_string_lossy(), true).unwrap();
+            assert_eq!(fs::read(&victim).unwrap(), b"do-not-touch");
+            assert!(!fs::symlink_metadata(&link_dst).unwrap().file_type().is_symlink());
+            assert_eq!(fs::read(&link_dst).unwrap(), b"new-content");
+        }
     }
 }

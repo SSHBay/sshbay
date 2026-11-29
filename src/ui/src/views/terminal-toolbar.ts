@@ -131,20 +131,24 @@ export function createSearchStrip(getTarget: () => Terminal | null): SearchStrip
   return { element: strip, toggle, close };
 }
 
-interface SequencedChunk {
+export interface SequencedChunk {
   data: string;
   seq?: number;
 }
 
-/** Coordinates 64-KiB terminal replay snapshots with live sequenced output events (HIGH-06). */
+/** Coordinates 64-KiB terminal replay snapshots with live sequenced output events (HIGH-06 / REM-03). */
 export class TerminalReplayGate {
   private readonly replaying = new Set<string>();
   private readonly queue = new Map<string, SequencedChunk[]>();
   private readonly lastSeq = new Map<string, number>();
 
-  begin(sessionId: string): void {
+  begin(sessionId: string, initialQueued: SequencedChunk[] = []): void {
     this.replaying.add(sessionId);
-    this.queue.set(sessionId, []);
+    this.queue.set(sessionId, [...initialQueued]);
+  }
+
+  isReplaying(sessionId: string): boolean {
+    return this.replaying.has(sessionId);
   }
 
   /** Accepts live output; returns false if buffered during replay or dropped as duplicate/stale. */

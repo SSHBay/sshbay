@@ -14,6 +14,7 @@ import {
   createInitialLiveLogState,
   markLogStreamClosed,
   renderLiveLogsPanel,
+  syncMountedLiveLogsDom,
 } from "./views/live-logs-panel";
 import { renderNetworkView } from "./views/network";
 import { createInitialProcessState } from "./views/processes-panel";
@@ -233,8 +234,9 @@ export async function startDetachedApp(root: HTMLElement): Promise<void> {
   const hydrateDetachedTerminals = async () => {
     const existing = await api.listTerminals().catch(() => []);
     for (const info of existing.filter((s) => s.serverId === params.serverId)) {
-      termCtrl.attach(info);
+      if (termCtrl.hasSession(info.sessionId)) continue;
       termCtrl.beginReplay(info.sessionId);
+      termCtrl.attach(info);
       const rep = await api.getTerminalReplay(info.sessionId).catch(() => null);
       termCtrl.applyReplay(info.sessionId, rep?.data ?? "", rep?.seq ?? 0);
     }
@@ -302,7 +304,9 @@ export async function startDetachedApp(root: HTMLElement): Promise<void> {
       if (p.sessionId) termCtrl.remove(p.sessionId);
     } else if (event === "log-stream-data" && payload && typeof payload === "object") {
       const p = payload as { streamId?: string; lines?: string[] };
-      if (p.streamId && Array.isArray(p.lines) && appendLogLines(liveLogState, p.streamId, p.lines)) renderBody();
+      if (p.streamId && Array.isArray(p.lines) && appendLogLines(liveLogState, p.streamId, p.lines)) {
+        if (!syncMountedLiveLogsDom(document, liveLogState)) renderBody();
+      }
     } else if (event === "log-stream-closed" && payload && typeof payload === "object") {
       const p = payload as { streamId?: string; reason?: string };
       if (p.streamId && markLogStreamClosed(liveLogState, p.streamId, p.reason ?? "ended")) renderBody();

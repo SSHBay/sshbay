@@ -306,3 +306,39 @@ pub fn verify_sha256_match(remote_sha: &str, local_sha: &str, context: &str) -> 
     }
     Ok(())
 }
+
+pub fn enumerate_local_roots() -> Vec<LocalRootInfo> {
+    let mut roots = Vec::new();
+    if let Some(home) = dirs::home_dir() {
+        roots.push(LocalRootInfo {
+            label: "Home".into(),
+            path: home.to_string_lossy().into_owned(),
+            kind: "home".into(),
+        });
+    }
+    if let Some(dl) = dirs::download_dir() {
+        roots.push(LocalRootInfo {
+            label: "Downloads".into(),
+            path: dl.to_string_lossy().into_owned(),
+            kind: "downloads".into(),
+        });
+    }
+    #[cfg(windows)]
+    {
+        for letter in b'A'..=b'Z' {
+            let drive = format!("{}:\\", letter as char);
+            if std::path::Path::new(&drive).exists() {
+                roots.push(LocalRootInfo {
+                    label: format!("{}:", letter as char),
+                    path: drive,
+                    kind: "drive".into(),
+                });
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        roots.push(LocalRootInfo { label: "/".into(), path: "/".into(), kind: "drive".into() });
+    }
+    roots
+}

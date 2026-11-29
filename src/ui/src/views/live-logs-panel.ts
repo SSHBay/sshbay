@@ -57,18 +57,58 @@ export function markLogStreamClosed(state: LiveLogState, streamId: string, reaso
   return true;
 }
 
+function getVisibleLines(state: LiveLogState): string[] {
+  const q = state.filter.trim().toLowerCase();
+  return q ? state.lines.filter((l) => l.toLowerCase().includes(q)) : state.lines;
+}
+
+function formatLiveLogMeta(state: LiveLogState): string {
+  const info = state.active;
+  if (!info) return "";
+  return `${info.kind === "systemd" ? "journalctl -f" : `${info.runtime ?? "docker"} logs -f`} · ${state.lines.length}/${MAX_UI_LOG_LINES} buffered lines`;
+}
+
+function renderLiveLogStatusPill(state: LiveLogState): HTMLElement {
+  const isRunning = state.closedReason === null;
+  return !isRunning
+    ? statusPill("muted", `Stopped (${state.closedReason})`)
+    : state.paused
+      ? statusPill("warn", `Paused${state.pausedDropped > 0 ? ` (+${state.pausedDropped})` : ""}`)
+      : statusPill("ok", t("logs.liveBadge"));
+}
+
+/** Updates a mounted live-log panel in place so 75ms log batches never replace inputs or steal focus. */
+export function syncMountedLiveLogsDom(root: ParentNode, state: LiveLogState): boolean {
+  const info = state.active;
+  if (!info) return false;
+  const panel = Array.from(root.querySelectorAll<HTMLElement>("[data-live-log-stream]"))
+    .find((node) => node.dataset.liveLogStream === info.streamId);
+  if (!panel) return false;
+  const pre = panel.querySelector<HTMLElement>('[data-live-log-pre="1"]');
+  if (!pre) return false;
+  if (!state.paused) {
+    const visible = getVisibleLines(state);
+    pre.textContent = visible.length > 0 ? visible.join("\n") : t("logs.waiting");
+    if (state.autoScroll) {
+      requestAnimationFrame(() => {
+        pre.scrollTop = pre.scrollHeight;
+      });
+    }
+  }
+  const meta = panel.querySelector<HTMLElement>('[data-live-log-meta="1"]');
+  if (meta) meta.textContent = formatLiveLogMeta(state);
+  const pillHost = panel.querySelector<HTMLElement>('[data-live-log-pill="1"]');
+  if (pillHost) pillHost.replaceChildren(renderLiveLogStatusPill(state));
+  return true;
+}
+
 export function renderLiveLogsPanel(state: LiveLogState, cb: LiveLogCallbacks): HTMLElement | null {
   const info = state.active;
   if (!info) return null;
 
-  const getVisible = () => {
-    const q = state.filter.trim().toLowerCase();
-    return q ? state.lines.filter((l) => l.toLowerCase().includes(q)) : state.lines;
-  };
-
-  const pre = el("pre", { className: "log-box", style: "max-height:360px;" });
+  const pre = el("pre", { className: "log-box", "data-live-log-pre": "1", style: "max-height:360px;" });
   const syncPre = () => {
-    const visible = getVisible();
+    const visible = getVisibleLines(state);
     pre.textContent = visible.length > 0 ? visible.join("\n") : t("logs.waiting");
     if (state.autoScroll && !state.paused) {
       requestAnimationFrame(() => {
@@ -97,11 +137,7 @@ export function renderLiveLogsPanel(state: LiveLogState, cb: LiveLogCallbacks): 
     : null;
 
   const isRunning = state.closedReason === null;
-  const pill = !isRunning
-    ? statusPill("muted", `Stopped (${state.closedReason})`)
-    : state.paused
-      ? statusPill("warn", `Paused${state.pausedDropped > 0 ? ` (+${state.pausedDropped})` : ""}`)
-      : statusPill("ok", t("logs.liveBadge"));
+  const pillHost = el("span", { "data-live-log-pill": "1" }, renderLiveLogStatusPill(state));
 
   return el(
     "section",
@@ -112,8 +148,8 @@ export function renderLiveLogsPanel(state: LiveLogState, cb: LiveLogCallbacks): 
       el(
         "div",
         null,
-        el("div", { className: "row-actions" }, el("h3", null, `${t("logs.titlePrefix")}: ${info.targetId}`), pill),
-        el("div", { className: "muted" }, `${info.kind === "systemd" ? "journalctl -f" : `${info.runtime ?? "docker"} logs -f`} · ${state.lines.length}/${MAX_UI_LOG_LINES} buffered lines`),
+        el("div", { className: "row-actions" }, el("h3", null, `${t("logs.titlePrefix")}: ${info.targetId}`), pillHost),
+        el("div", { className: "muted", "data-live-log-meta": "1" }, formatLiveLogMeta(state)),
       ),
       el(
         "div",
@@ -133,7 +169,7 @@ export function renderLiveLogsPanel(state: LiveLogState, cb: LiveLogCallbacks): 
           ? el("button", { type: "button", className: "btn sm", "aria-pressed": state.paused ? "true" : "false", onClick: cb.onTogglePause }, state.paused ? t("logs.resume") : t("logs.pause"))
           : null,
         el("button", { type: "button", className: "btn sm", onClick: cb.onClear }, t("logs.clear")),
-        el("button", { type: "button", className: "btn sm", onClick: () => { void copyTextSafe(getVisible().join("\n")).then((ok) => { if (ok) copyLbl.textContent = t("common.copied"); }); } }, icon("copy", 13), copyLbl),
+        el("button", { type: "button", className: "btn sm", onClick: () => { void copyTextSafe(getVisibleLines(state).join("\n")).then((ok) => { if (ok) copyLbl.textContent = t("common.copied"); }); } }, icon("copy", 13), copyLbl),
         popOutBtn,
         isRunning
           ? el("button", { type: "button", className: "btn danger sm", onClick: () => cb.onStop(info.streamId) }, t("logs.stopStream"))

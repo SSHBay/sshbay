@@ -138,13 +138,11 @@ class App {
     try {
       const existing = await api.listTerminals();
       for (const info of existing) {
-        const had = this.terminalCtrl.hasSession(info.sessionId);
+        if (this.terminalCtrl.hasSession(info.sessionId)) continue;
+        this.terminalCtrl.beginReplay(info.sessionId);
         this.terminalCtrl.attach(info);
-        if (!had) {
-          this.terminalCtrl.beginReplay(info.sessionId);
-          const rep = await api.getTerminalReplay(info.sessionId).catch(() => null);
-          this.terminalCtrl.applyReplay(info.sessionId, rep?.data ?? "", rep?.seq ?? 0);
-        }
+        const rep = await api.getTerminalReplay(info.sessionId).catch(() => null);
+        this.terminalCtrl.applyReplay(info.sessionId, rep?.data ?? "", rep?.seq ?? 0);
       }
     } catch { /* ignore */ }
   }

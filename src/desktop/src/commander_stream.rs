@@ -27,6 +27,27 @@ where
     }
 }
 
+/// Continuously drains OpenSSH stderr (retaining at most 64 KiB for fingerprint checks)
+/// so verbose SSH/ProxyJump diagnostics never fill OS pipe buffers and deadlock transfers.
+fn spawn_stderr_drain(mut stderr: tokio::process::ChildStderr) -> tokio::task::JoinHandle<String> {
+    tokio::spawn(async move {
+        let mut acc = Vec::new();
+        let mut sbuf = [0u8; 2048];
+        loop {
+            match stderr.read(&mut sbuf).await {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    if acc.len() < 64 * 1024 {
+                        let take = (64 * 1024 - acc.len()).min(n);
+                        acc.extend_from_slice(&sbuf[..take]);
+                    }
+                }
+            }
+        }
+        String::from_utf8_lossy(&acc).into_owned()
+    })
+}
+
 #[allow(clippy::too_many_arguments)]
 pub async fn stream_upload<F>(
     binding: &SshAliasBinding,
@@ -46,7 +67,7 @@ where
     let mut child = spawn_streaming_ssh(binding, lease, REMOTE_UPLOAD_PY)?;
     let mut stdin = child.stdin.take().unwrap();
     let mut stdout = child.stdout.take().unwrap();
-    let mut stderr = child.stderr.take().unwrap();
+    let stderr_task = spawn_stderr_drain(child.stderr.take().unwrap());
 
     let header = format!(
         "{}\n",
@@ -96,11 +117,7 @@ where
     on_progress(sent, total_bytes, "verifying");
 
     let mut out_bytes = Vec::new();
-    let mut err_bytes = Vec::new();
-    let finish_io = tokio::time::timeout(CHUNK_IO_TIMEOUT, async {
-        tokio::try_join!(stdout.read_to_end(&mut out_bytes), stderr.read_to_end(&mut err_bytes))
-    })
-    .await;
+    let finish_io = tokio::time::timeout(CHUNK_IO_TIMEOUT, stdout.read_to_end(&mut out_bytes)).await;
     if finish_io.is_err() {
         let _ = child.kill().await;
         return Err(AppError::unavailable("timeout", "Upload verification timed out waiting for remote response."));
@@ -108,7 +125,11 @@ where
     finish_io.unwrap()?;
     let _ = child.wait().await;
 
-    let stderr_str = String::from_utf8_lossy(&err_bytes);
+    let stderr_str = tokio::time::timeout(Duration::from_secs(5), stderr_task)
+        .await
+        .ok()
+        .and_then(|r| r.ok())
+        .unwrap_or_default();
     if verified_fingerprint_from_stderr(&stderr_str).as_deref() != Some(expected_hk) {
         return Err(AppError::conflict("remoteIdentityChanged", "SSH host key verification mismatch."));
     }
@@ -143,7 +164,7 @@ where
     let mut child = spawn_streaming_ssh(binding, lease, REMOTE_DOWNLOAD_PY)?;
     let mut stdin = child.stdin.take().unwrap();
     let stdout = child.stdout.take().unwrap();
-    let mut stderr = child.stderr.take().unwrap();
+    let stderr_task = spawn_stderr_drain(child.stderr.take().unwrap());
 
     let req_line = format!("{}\n", json!({ "path": remote_path }));
     if let Err(e) = io_timeout(stdin.write_all(req_line.as_bytes()), "Download request write").await {
@@ -152,12 +173,6 @@ where
     }
     let _ = io_timeout(stdin.flush(), "Download request flush").await;
     drop(stdin);
-
-    let stderr_task = tokio::spawn(async move {
-        let mut b = Vec::new();
-        let _ = stderr.read_to_end(&mut b).await;
-        String::from_utf8_lossy(&b).into_owned()
-    });
 
     let mut reader = BufReader::new(stdout);
     let mut hdr_line = String::new();
@@ -235,7 +250,11 @@ where
     }
     let _ = child.wait().await;
 
-    let stderr_str = stderr_task.await.unwrap_or_default();
+    let stderr_str = tokio::time::timeout(Duration::from_secs(5), stderr_task)
+        .await
+        .ok()
+        .and_then(|r| r.ok())
+        .unwrap_or_default();
     if verified_fingerprint_from_stderr(&stderr_str).as_deref() != Some(expected_hk) {
         return Err(AppError::conflict("remoteIdentityChanged", "SSH host key verification mismatch."));
     }
