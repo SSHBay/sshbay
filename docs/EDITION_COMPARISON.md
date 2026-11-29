@@ -75,6 +75,13 @@ Status values: `Implemented (OS)`, `Planned (OS)`, `Planned (Pro)`.
 | Pro Commander Power-Tools (`PRO-15`: Directory Sync, Multi-Rename, Server-to-Server, `F4` Diff Edit, Transfer Queue, Archives, FTP/FTPS) | No | Yes | Planned (Pro) |
 | Validated remote config editing with diff, syntax check and auto-backup | No | Yes | Planned (Pro) |
 
+### Remote desktop and hybrid Windows fleets
+
+| Capability | Open Source (Apache-2.0) | SSHBay Pro | Status |
+| --- | --- | --- | --- |
+| Native RDP launcher & 1-click RDP-over-SSH tunnel (`-L`) with strict NLA, zero stored passwords, session control & lock teardown (`OS-13`) | Planned | Same | Planned (OS) |
+| Embedded multi-session Rust `IronRDP` workspace (tabs/split-view, SSPI auth, RD Gateway, session audit) & agentless Windows Server telemetry over native Windows OpenSSH (`PRO-16`) | No | Yes | Planned (Pro) |
+
 ### Reporting and exports
 
 | Capability | Open Source (Apache-2.0) | SSHBay Pro | Status |

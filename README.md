@@ -1,8 +1,12 @@
 <div align="center">
 
+<p>
+  <img src="src/desktop/icons/128x128@2x.png" alt="SSHBay logo" width="96" height="96" />
+</p>
+
 <h1>SSHBay</h1>
 
-<p><strong>A calm, native Windows desktop workspace for managing Linux (Ubuntu) servers over the OpenSSH you already use.</strong></p>
+<p><strong>A calm Windows workspace for managing servers over native OpenSSH.</strong></p>
 
 <p>
   <a href="https://sshbay.com">sshbay.com</a> ·
@@ -31,7 +35,7 @@
 
 </div>
 
-SSHBay connects via native OpenSSH (`ssh.exe`), trusts only host keys already pinned in `~/.ssh/known_hosts`, never asks for or stores a `sudo` password or SSH passphrase, and **never modifies `~/.ssh/config` or `~/.ssh/known_hosts`**. Built with Tauri 2, Rust, SQLite and plain TypeScript: no bundled Chromium, no resident Node server, no React.
+SSHBay connects via native OpenSSH (`ssh.exe`), trusts only host keys already pinned in `~/.ssh/known_hosts`, never asks for or stores a `sudo` password or SSH passphrase, and **never modifies `~/.ssh/config` or `~/.ssh/known_hosts`**. Version `0.1.0` targets Linux hosts (with full guided helper actions on Ubuntu LTS); multi-distro Linux and Windows server workflows are on the roadmap. Built with Tauri 2, Rust, SQLite, and plain TypeScript without a bundled Chromium runtime.
 
 ![SSHBay Fleet Overview (Dark Theme)](docs/assets/fleet-dark.png)
 
@@ -41,7 +45,7 @@ SSHBay connects via native OpenSSH (`ssh.exe`), trusts only host keys already pi
 
 - **Flexible server onboarding (4 workflows)**:
   1. **OpenSSH auto-discovery**: scans `~/.ssh/config` and `Include` files read-only, displays resolved `user@host:port` endpoints and `~/.ssh/known_hosts` pin status, and supports 1-click or batch import.
-  2. **Quick connect (Direct OpenSSH profiles)**: enter `Host`, `User`, `Port`, optional `IdentityFile`, and optional `ProxyJump (-J)` — or paste an existing `ssh ...` command — with non-mutating **Test connection** latency/host-key/agent diagnostics, executed via native OpenSSH `-F none` flags without touching `~/.ssh/config`.
+  2. **Quick connect (Direct OpenSSH profiles)**: enter `Host`, `User`, `Port`, optional `IdentityFile`, and optional `ProxyJump (-J)` (or paste an existing `ssh ...` command) with non-mutating **Test connection** latency/host-key/agent diagnostics, executed via native OpenSSH `-F none` flags without touching `~/.ssh/config`.
   3. **OpenSSH alias**: add any configured `Host` alias manually.
   4. **CSV / JSON bulk import**: import local server lists while stripping any password/secret fields automatically.
 - **Fleet overview** with live CPU, memory, disk and uptime metrics, per-server environment tags, local alert thresholds, and secret-free **Operator notes & runbook** per host.
