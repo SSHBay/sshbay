@@ -23,7 +23,7 @@ jobs:
       - run: npm --prefix src/ui ci
       - run: npm --prefix src/ui run build
 
-      - name: Build signed NSIS installer & updater metadata
+      - name: Build NSIS (.exe) & WiX (.msi) installers & signed updater metadata
         uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -31,22 +31,53 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
           projectPath: src/desktop
-          args: --bundles nsis
-          tagName: ${{ github.ref_name }}
-          releaseName: SSHBay ${{ github.ref_name }}
+          args: --bundles nsis,msi
+          tagName: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || '' }}
+          releaseName: ${{ startsWith(github.ref, 'refs/tags/') && format('SSHBay {0}', github.ref_name) || '' }}
           releaseDraft: true
           prerelease: false
           includeUpdaterJson: true
+          updaterJsonPreferNsis: true
 
       - name: Generate SHA256SUMS.txt
         shell: pwsh
         run: |
-          $bundleDir = "src/desktop/target/release/bundle/nsis"
-          $files = Get-ChildItem $bundleDir -File | Where-Object { $_.Extension -in ".exe", ".zip" }
+          $bundleRoot = "src/desktop/target/release/bundle"
+          $bundleDirs = @((Join-Path $bundleRoot "nsis"), (Join-Path $bundleRoot "msi")) | Where-Object { Test-Path $_ }
+          $files = foreach ($dir in $bundleDirs) {
+            Get-ChildItem $dir -File | Where-Object { $_.Extension -in ".exe", ".msi", ".zip" }
+          }
+          $files = @($files | Sort-Object Name)
+          $hasExe = @($files | Where-Object { $_.Extension -eq ".exe" }).Count -gt 0
+          $hasMsi = @($files | Where-Object { $_.Extension -eq ".msi" }).Count -gt 0
+          if (-not $hasExe -or -not $hasMsi) {
+            throw "Expected both .exe (NSIS) and .msi (WiX) installers under $bundleRoot (found: $($files.Name -join ', '))"
+          }
           $lines = foreach ($f in $files) {
             $h = (Get-FileHash $f.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
             "$h  $($f.Name)"
           }
-          $out = Join-Path $bundleDir "SHA256SUMS.txt"
-          $lines | Set-Content -Path $out -Encoding ascii
-          Write-Host "Wrote $out"
+          $out = Join-Path $bundleRoot "SHA256SUMS.txt"
+          [System.IO.File]::WriteAllText($out, (($lines -join "`n") + "`n"), [System.Text.UTF8Encoding]::new($false))
+          Write-Host "Wrote $out ($($files.Count) artifacts, LF-only)"
+
+      - name: Upload SHA256SUMS.txt to release
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $sumsFile = "src/desktop/target/release/bundle/SHA256SUMS.txt"
+          $uploaded = $false
+          for ($attempt = 1; $attempt -le 3; $attempt++) {
+            gh release upload "${{ github.ref_name }}" $sumsFile --clobber
+            if ($LASTEXITCODE -eq 0) {
+              $uploaded = $true
+              break
+            }
+            Write-Warning "gh release upload attempt $attempt failed; retrying in 5s..."
+            Start-Sleep -Seconds 5
+          }
+          if (-not $uploaded) {
+            throw "Failed to upload SHA256SUMS.txt to release ${{ github.ref_name }} after 3 attempts."
+          }

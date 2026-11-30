@@ -23,7 +23,7 @@ Authoritative pre-public-release and per-release gate checklist. **Do not push a
 ## 3. Architecture, Data Safety & Upgrade Integrity
 
 - [x] **Edition boundary check:** No Open Source capability gated or degraded; security fixes shared across editions.
-- [x] **SQLite schema versioning & data migration:** `%LOCALAPPDATA%\SSHBay\control.sqlite3` automatically migrates once from legacy `Hostward` or `VpsControl` directories; `PRAGMA user_version = 2` + fail-closed guard + `pro_*` round-trip tests pass.
+- [x] **SQLite schema versioning & data migration:** `%LOCALAPPDATA%\SSHBay\control.sqlite3` automatically migrates once from legacy `Hostward` or `VpsControl` directories; `PRAGMA user_version = 3` + fail-closed guard + `pro_*` round-trip tests pass.
 - [x] **Clean helper naming & protocol v1:** `/usr/local/libexec/sshbay-action` + installer scripts (`scripts/Install-UbuntuProductionActions.*`) updated consistently ahead of `v0.1.0`.
 - [x] **External link security check:** `open_url_in_browser` stays `http://127.0.0.1:` loopback-only; `open_external_link` allows only allowlisted `"pro"` over `https://`.
 
@@ -40,14 +40,15 @@ Re-run cleanly on the release commit before packaging:
 
 - [ ] **Frontend type-check & production bundle:** `npm --prefix src/ui run build` → 0 errors/warnings.
 - [ ] **Rust backend tests & Clippy:** `cargo test --manifest-path src/desktop/Cargo.toml` and `cargo clippy --manifest-path src/desktop/Cargo.toml --all-targets -- -D warnings` → all pass, 0 warnings.
-- [ ] **Remote Python tests:** `python -m unittest discover -s tests/remote/actions -p "test_*.py" -v` and `tests/remote/checks` → 100% pass.
+- [ ] **Remote Python & installer script tests:** `python -m unittest discover -s tests/remote/actions -p "test_*.py" -v`, `tests/remote/checks`, and `pwsh -NoProfile -File tests/scripts/Install-SSHBay.Tests.ps1` -> 100% pass.
 - [ ] **Playwright UI + Accessibility (WCAG 2.2 AA):** `npm --prefix src/ui test` → all pass, `axe-core` = `0` violations, English-only UI.
 - [ ] **CI `<500` line rule & release gates:** `./scripts/Check-ReleaseGates.ps1 -Release` → exit 0.
 
 ## 6. Packaging, Signing & Release Distribution (Milestone 3)
 
-- [ ] **Build NSIS installer:** `cd src/desktop; cargo tauri build --bundles nsis` succeeds cleanly.
-- [ ] **Code signing (`COM-03`):** `v0.1.0` ships unsigned NSIS installer with published SHA-256 checksums; Authenticode code signing and timestamping deferred to Milestone 4.
+- [ ] **Build NSIS (`.exe`) & WiX (`.msi`) installers:** `cd src/desktop; cargo tauri build --bundles nsis,msi` succeeds cleanly.
+- [ ] **Code signing (`COM-03`):** `v0.1.0` ships unsigned NSIS `.exe` and WiX `.msi` installers with published `SHA256SUMS.txt` checksums; Authenticode code signing and timestamping deferred to Milestone 4.
+- [ ] **Sync website checksums:** Update `sshbay.com` (`index.html`) file sizes and SHA-256 digests from the CI-published `v0.1.0` `SHA256SUMS.txt` before flipping the release public.
 - [ ] **Clean-VM install smoke test:** Install on clean Windows, verify onboarding, and verify upgrade/reinstall preserves `%LOCALAPPDATA%\SSHBay\`.
 - [x] **Documentation & screenshots ready:** `README.md` screenshots/steps updated, `docs/QUICKSTART.md` and `CHANGELOG.md` created (`SHA-256` checksums & public website readiness remain before `v0.1.0` tagging).
 - [ ] **Post-Public GitHub Security Activation (Launch Reminder):** Immediately after flipping `SSHBay/sshbay` from Private to Public, enable **Private vulnerability reporting** under **Settings → Advanced Security** on `SSHBay/sshbay`, and re-apply the Org Advanced Security configuration (`Secret scanning`, `Push protection`, `CodeQL`, `Dependabot`).

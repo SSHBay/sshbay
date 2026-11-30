@@ -41,6 +41,35 @@ SSHBay connects via native OpenSSH (`ssh.exe`), trusts only host keys already pi
 
 ---
 
+## Install
+
+One command downloads the release package from GitHub Releases, verifies its `SHA-256` digest against `SHA256SUMS.txt`, and launches setup:
+
+```powershell
+# Windows PowerShell
+irm https://sshbay.com/install.ps1 | iex
+```
+
+```bash
+# WSL (installs Windows desktop app) · macOS & Linux native builds Planned
+curl -fsSL https://sshbay.com/install.sh | bash
+```
+
+**Direct Windows downloads (`.exe` / `.msi`):** Prefer downloading an installer file directly? Grab either **`SSHBay_0.1.0_x64-setup.exe`** (per-user NSIS setup, no admin prompt required) or **`SSHBay_0.1.0_x64_en-US.msi`** (standard Windows Installer for `msiexec` and managed rollouts) alongside `SHA256SUMS.txt` from **[GitHub Releases](https://github.com/SSHBay/sshbay/releases)**. The initial `v0.1.0` installers ship unsigned with verified `SHA-256` checksums; Authenticode signing is scheduled for Milestone 4.
+
+**Platform status:** Running `install.sh` inside WSL (or Git Bash) installs the Windows desktop app on your host today. Native macOS (`arm64` & `x64` `.dmg`) and Linux (`x86_64` & `aarch64` `.deb` / `.AppImage`) desktop builds are **Planned** ([Milestone 6 (`FUT-02`)](docs/FEATURE_ROADMAP.md#11-future-development-opportunities)).
+
+The installer contacts `api.github.com` to resolve the latest release tag and `github.com/SSHBay/sshbay/releases` (following release asset redirects to `*.githubusercontent.com`) to download the package and `SHA256SUMS.txt`. Pinning `SSHBAY_VERSION` (or `--version`) skips the GitHub API lookup, not the release download. See the [privacy policy](https://sshbay.com/privacy/) for the complete network boundaries.
+
+Want the `.msi` package, a pinned version, or a verified download without launching setup?
+
+```powershell
+# Windows PowerShell: select .msi and pin a release tag (add $env:SSHBAY_DOWNLOAD_ONLY = "1" to save without running)
+$env:SSHBAY_FORMAT = "msi"; $env:SSHBAY_VERSION = "v0.1.0"; irm https://sshbay.com/install.ps1 | iex
+```
+
+---
+
 ## Features
 
 - **Flexible server onboarding (4 workflows)**:
@@ -109,8 +138,8 @@ npm --prefix src/ui run build
 cargo build --release --manifest-path src/desktop/Cargo.toml
 ./scripts/Install-SSHBayShortcut.ps1        # optional Start Menu shortcut
 
-# Installer (NSIS)
-cd src/desktop; cargo tauri build --bundles nsis
+# Installers (NSIS .exe & WiX .msi)
+cd src/desktop; cargo tauri build --bundles nsis,msi
 ```
 
 Run the verification suites:
@@ -120,6 +149,7 @@ cargo clippy --manifest-path src/desktop/Cargo.toml --all-targets -- -D warnings
 cargo test --manifest-path src/desktop/Cargo.toml
 python -m unittest discover -s tests/remote/actions -p "test_*.py"
 python -m unittest discover -s tests/remote/checks -p "test_*.py"
+pwsh -NoProfile -File tests/scripts/Install-SSHBay.Tests.ps1
 npm --prefix src/ui test                     # Playwright + axe-core (WCAG 2.2 AA)
 ./scripts/Check-ReleaseGates.ps1 -Release   # <500 lines/file, URL, hygiene & license audit
 node scripts/Capture-DocsScreenshots.mjs    # Refresh docs/assets/*.png

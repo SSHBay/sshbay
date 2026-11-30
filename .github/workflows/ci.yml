@@ -42,10 +42,16 @@ jobs:
           cache: npm
           cache-dependency-path: src/ui/package-lock.json
       - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
       - run: npm --prefix src/ui ci
       - run: npm --prefix src/ui run build
       - run: cargo test --manifest-path src/desktop/Cargo.toml
       - run: cargo clippy --manifest-path src/desktop/Cargo.toml --all-targets -- -D warnings
+      - name: Test installer scripts
+        shell: pwsh
+        run: pwsh -NoProfile -File tests/scripts/Install-SSHBay.Tests.ps1
       - name: Source files stay under 500 lines
         shell: pwsh
         run: |

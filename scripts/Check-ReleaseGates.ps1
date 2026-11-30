@@ -99,6 +99,21 @@ if ($privateLeftovers) {
     Pass "Public tree contains no docs/private or personal operational files."
 }
 
+# 4b. Installer script presence and LF-only hygiene gate
+$installPs1 = Join-Path $repoRoot "scripts/install.ps1"
+$installSh = Join-Path $repoRoot "scripts/install.sh"
+if (-not (Test-Path -LiteralPath $installPs1) -or -not (Test-Path -LiteralPath $installSh)) {
+    Fail "Missing release installer scripts (scripts/install.ps1 and/or scripts/install.sh)."
+} else {
+    $shBytes = [System.IO.File]::ReadAllBytes($installSh)
+    $hasBom = ($shBytes.Length -ge 3 -and $shBytes[0] -eq 0xEF -and $shBytes[1] -eq 0xBB -and $shBytes[2] -eq 0xBF)
+    if ($hasBom -or ($shBytes -contains 0x0D)) {
+        Fail "scripts/install.sh must be UTF-8 without BOM and LF-only line endings."
+    } else {
+        Pass "Installer scripts present and scripts/install.sh is UTF-8 LF-only."
+    }
+}
+
 # 5. Offline Apache-2.0 & third-party license audit (Rust Windows target + npm lockfile)
 $pythonCmd = Get-Command python -ErrorAction SilentlyContinue
 $cargoCmd = Get-Command cargo -ErrorAction SilentlyContinue

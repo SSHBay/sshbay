@@ -7,6 +7,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ## [Unreleased]
 
 ### Added
+- **One-line per-platform installers & Windows `.msi` package support**:
+  - Added fail-closed `SHA-256`-verifying installer scripts (`scripts/install.ps1` for Windows PowerShell 5.1/7 and `scripts/install.sh` for WSL/Git Bash, with `Planned` status guidance on native macOS/Linux until Milestone 6) plus automated loopback fixture tests (`tests/scripts/Install-SSHBay.Tests.ps1`).
+  - Enabled WiX `.msi` bundling alongside NSIS `.exe` in `src/desktop/tauri.conf.json` and `.github/workflows/release.yml` (generating and uploading `SHA256SUMS.txt` for all release installers).
+  - Added a per-platform `## Install` guide to `README.md` and `docs/QUICKSTART.md` covering one-line installs, direct `.exe`/`.msi` downloads, and explicit network boundaries.
 - **Native RDP Launcher & 1-Click RDP-over-SSH Tunnel (`OS-13`)**:
   - Unlimited RDP host profiles stored locally in SQLite (with secret-free workspace backup export/import), supporting both 1-click pinned-host-key SSH `-L` bastion tunnels (including automatic bastion connect/teardown and auto free local port allocation) and direct LAN/VPN targets.
   - Hardened ephemeral user-DACL `.rdp` files enforcing strict NLA/TLS (`enablecredsspsupport:i:1`, `authentication level:i:2`), disabled local drive/smartcard/USB/mic redirection, zero stored passwords (delegated to native Windows CredSSP / Credential Manager), session focus/disconnect controls, `Ctrl+K` launch entries, Activity Log tracking, and automatic cleanup on exit or Windows lock/suspend.
@@ -26,8 +30,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
   - Updated `README.md` with badges and reproducible Playwright screenshots (`scripts/Capture-DocsScreenshots.mjs`), `docs/QUICKSTART.md`, and this `CHANGELOG.md`.
 
 ### Changed
-- SQLite schema version bumped to `user_version = 2` with automatic, data-preserving migration adding optional `direct_*` columns to `servers`.
-- Deferred Authenticode code signing (`COM-03`) to Milestone 4; `v0.1.0` will publish an unsigned NSIS installer alongside SHA-256 checksums.
+- SQLite schema version bumped to `user_version = 3` with automatic, data-preserving migrations adding optional `direct_*` columns and RDP profiles.
+- Deferred Authenticode code signing (`COM-03`) to Milestone 4; `v0.1.0` will publish unsigned NSIS (`.exe`) and WiX (`.msi`) installers alongside `SHA256SUMS.txt` checksums.
 
 ## [0.1.0-baseline] - 2026-11-27
 
