@@ -43,7 +43,7 @@
   },
   "plugins": {
     "updater": {
-      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IERCNkY3MzFCNEU2MThFODIKUldTQ2ptRk9HM052MnpEWUxLY1N3aGR0L3U4RzN0ZXQ2Ry9VbkJlSFl0dU5yTmhCWVp4MnYvdkEK",
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDQ5Q0QyRUU0QTRERUM4M0QKUldROXlONms1QzdOU1UwZUZ0RmNjNENhWjMzcmVrU08zU25qRDNueE10Q2FFV2VTUmY5a2pQWTIK",
       "endpoints": [
         "https://github.com/SSHBay/sshbay/releases/latest/download/latest.json"
       ],
