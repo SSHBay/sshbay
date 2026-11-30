@@ -103,11 +103,11 @@ def is_secret_val(v):
     if re.search(r'://[^/\s:@]+:[^/\s@]+@', v): return True
     return v.startswith(('eyJ','ghp_','gho_','glpat-','sk-','AKIA','xoxb-','xoxp-'))
 def redact(entry):
-    s = str(entry)[:200]
-    if '=' not in s: return s
+    s = str(entry)
+    if '=' not in s: return s[:200]
     k, v = s.split('=', 1)
-    if is_secret_key(k) or is_secret_val(v): return k + '=•••••••• (redacted)'
-    return k + '=' + v
+    if is_secret_key(k) or is_secret_val(v): return k[:80] + '=•••••••• (redacted)'
+    return (k + '=' + v)[:200]
 exe = shutil.which('{rt}')
 if not exe:
     print(json.dumps({{'found':False}})); raise SystemExit(0)

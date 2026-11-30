@@ -3,9 +3,10 @@
 use crate::error::{AppError, AppResult};
 use crate::ssh::{acquire_pinned_known_hosts, is_valid_host, resolve_alias, resolve_binding, run_ssh, ssh_executable, SshAliasBinding};
 use crate::ssh_discovery::{discover_ssh_config_hosts, validate_direct_config, DirectSshConfig};
+use crate::ssh_proxyjump::find_known_host_lines_for_endpoint;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::{Duration, Instant};
 use tokio::process::Command;
@@ -96,20 +97,21 @@ pub async fn test_connection_spec(
                 port: d.port,
                 known_hosts: vec![],
                 direct: Some(d),
+                proxy_jump: None,
+                jump_hops: vec![],
             })
             .await?
         }
         None => resolve_alias(alias).await?,
     };
 
-    let known_status = infer_known_hosts_status(&binding);
-    let pinned_fp = find_matching_known_host_fp(&binding);
+    let (known_status, pinned_fp) = inspect_known_hosts(&binding)?;
     let lease = match pinned_fp.as_deref() {
         Some(fp) => Some(acquire_pinned_known_hosts(data_dir, &binding, fp)?),
         None => None,
     };
 
-    if lease.is_none() && known_status != "hashed" {
+    if lease.is_none() {
         let endpoint = binding.endpoint();
         return Ok(SshConnectionDiagnostic {
             reachable: false,
@@ -122,7 +124,7 @@ pub async fn test_connection_spec(
             distro_id: None,
             distro_pretty: None,
             ubuntu_supported: false,
-            detail: "Host key is not pinned in ~/.ssh/known_hosts yet (or only hashed entries exist).".into(),
+            detail: "Host key is not pinned in ~/.ssh/known_hosts yet.".into(),
             remediation: Some(format!(
                 "Run OpenSSH once in your terminal to verify and pin the fingerprint: ssh {}",
                 if binding.direct.is_some() { format!("-p {} {}@{}", binding.port, binding.account, binding.host) } else { binding.alias.clone() }
@@ -209,9 +211,12 @@ pub fn parse_os_release_kv(stdout: &str) -> (Option<String>, Option<String>) {
 
 async fn probe_ssh_agent() -> (bool, usize) {
     #[cfg(windows)]
-    let bin = Path::new(r"C:\Windows\System32\OpenSSH\ssh-add.exe").to_path_buf();
+    let bin = {
+        let root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
+        PathBuf::from(root).join("System32").join("OpenSSH").join("ssh-add.exe")
+    };
     #[cfg(not(windows))]
-    let bin = Path::new("/usr/bin/ssh-add").to_path_buf();
+    let bin = PathBuf::from("/usr/bin/ssh-add");
     if !bin.is_file() {
         return (false, 0);
     }
@@ -233,49 +238,18 @@ async fn probe_ssh_agent() -> (bool, usize) {
     (out.status.success() || count > 0 || text.contains("no identities"), count)
 }
 
-fn infer_known_hosts_status(binding: &SshAliasBinding) -> String {
+fn inspect_known_hosts(binding: &SshAliasBinding) -> AppResult<(String, Option<String>)> {
+    let (_lines, fp) = find_known_host_lines_for_endpoint(&binding.known_hosts, &binding.host, binding.port)?;
+    if fp.is_some() {
+        return Ok(("pinned".into(), fp));
+    }
     if binding.direct.is_none() {
         let discovered = discover_ssh_config_hosts(&HashSet::new());
         if let Some(found) = discovered.into_iter().find(|d| d.alias.eq_ignore_ascii_case(&binding.alias)) {
-            return found.host_key_status;
+            return Ok((found.host_key_status, None));
         }
     }
-    if find_matching_known_host_fp(binding).is_some() {
-        "pinned".into()
-    } else {
-        "missing".into()
-    }
-}
-
-fn find_matching_known_host_fp(binding: &SshAliasBinding) -> Option<String> {
-    if !is_valid_host(&binding.host) {
-        return None;
-    }
-    let target_plain = binding.host.to_ascii_lowercase();
-    let target_bracket = format!("[{target_plain}]:{}", binding.port);
-    for path in &binding.known_hosts {
-        let Ok(content) = std::fs::read_to_string(path) else { continue };
-        for raw in content.lines() {
-            let line = raw.trim();
-            if line.is_empty() || line.starts_with('#') || line.starts_with('@') {
-                continue;
-            }
-            let Some(hosts_field) = line.split_whitespace().next() else { continue };
-            if hosts_field.starts_with("|1|") {
-                continue;
-            }
-            let matches = hosts_field.split(',').any(|p| {
-                let pat = p.trim().to_ascii_lowercase();
-                if binding.port == 22 { pat == target_plain || pat == target_bracket } else { pat == target_bracket }
-            });
-            if matches {
-                if let Some(fp) = crate::ssh::known_host_line_fingerprint(line) {
-                    return Some(fp);
-                }
-            }
-        }
-    }
-    None
+    Ok(("missing".into(), None))
 }
 
 #[cfg(test)]

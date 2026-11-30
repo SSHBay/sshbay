@@ -57,6 +57,13 @@ class EffectNotStarted(ActionFailure):
         super().__init__(code, stage)
 
 
+class DefiniteFailure(ActionFailure):
+    """A production command terminated and host invariants (dpkg / unit job) remain clean."""
+
+    def __init__(self, code: str, stage: str = "execution"):
+        super().__init__(code, stage)
+
+
 def failure_detail(error: Exception, stage: str, effect_possible: bool) -> str:
     code = error.code if isinstance(error, Rejected) and error.code in FAILURE_CODES else "unexpectedFailure"
     observed_stage = error.stage if isinstance(error, ActionFailure) else stage

@@ -230,7 +230,7 @@ pub fn spawn_streaming_ssh(binding: &SshAliasBinding, lease: &PinnedKnownHostsLe
         "-o".into(), "ServerAliveCountMax=2".into(),
         "-v".into(), "-o".into(), "LogLevel=DEBUG1".into(),
     ]);
-    binding.push_target_args(&mut args);
+    binding.push_target_args_with_lease(&mut args, Some(&lease.path))?;
     args.push(wrap_python_timeout(py_script, 3600));
 
     let mut cmd = Command::new(ssh);
@@ -248,8 +248,11 @@ pub fn spawn_streaming_ssh(binding: &SshAliasBinding, lease: &PinnedKnownHostsLe
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
-    cmd.spawn()
-        .map_err(|_| AppError::unavailable("nativeClientUnavailable", "Could not start native OpenSSH streaming process."))
+    let child = cmd
+        .spawn()
+        .map_err(|_| AppError::unavailable("nativeClientUnavailable", "Could not start native OpenSSH streaming process."))?;
+    crate::job_object::assign_child_to_job(child.id());
+    Ok(child)
 }
 
 pub fn validate_local_disk_path(raw: &str) -> AppResult<PathBuf> {

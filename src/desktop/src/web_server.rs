@@ -56,6 +56,7 @@ struct RunningServer {
     port: u16,
     token: Arc<Mutex<String>>,
     token_rev_tx: watch::Sender<u64>,
+    limiter: Arc<Mutex<AuthLimiter>>,
     clients: Arc<AtomicUsize>,
     stop_tx: watch::Sender<bool>,
     handle: tokio::task::JoinHandle<()>,
@@ -164,22 +165,25 @@ impl WebAccessManager {
             let actual_port = listener.local_addr()?.port();
             let token = Arc::new(Mutex::new(generate_token()));
             let (token_rev_tx, token_rev_rx) = watch::channel(0u64);
+            let limiter = Arc::new(Mutex::new(AuthLimiter::new()));
             let clients = Arc::new(AtomicUsize::new(0));
             let (stop_tx, stop_rx) = watch::channel(false);
             let web_root = self.web_root.clone();
             let asset_loader = self.asset_loader.clone();
             let events_tx = self.events_tx.clone();
             let token_task = token.clone();
+            let limiter_task = limiter.clone();
             let clients_task = clients.clone();
 
             let handle = tokio::spawn(async move {
-                serve_loop(listener, actual_port, web_root, asset_loader, token_task, token_rev_rx, clients_task, events_tx, dispatch, stop_rx).await;
+                serve_loop(listener, actual_port, web_root, asset_loader, token_task, token_rev_rx, limiter_task, clients_task, events_tx, dispatch, stop_rx).await;
             });
 
             self.state.lock().unwrap().running = Some(RunningServer {
                 port: actual_port,
                 token,
                 token_rev_tx,
+                limiter,
                 clients,
                 stop_tx,
                 handle,
@@ -195,6 +199,7 @@ impl WebAccessManager {
             let guard = self.state.lock().unwrap();
             if let Some(ref srv) = guard.running {
                 *srv.token.lock().unwrap() = generate_token();
+                srv.limiter.lock().unwrap().clear();
                 let next = srv.token_rev_tx.borrow().wrapping_add(1);
                 let _ = srv.token_rev_tx.send(next);
             } else {
@@ -227,13 +232,13 @@ async fn serve_loop(
     asset_loader: Option<AssetFn>,
     token: Arc<Mutex<String>>,
     token_rev_rx: watch::Receiver<u64>,
+    limiter: Arc<Mutex<AuthLimiter>>,
     clients: Arc<AtomicUsize>,
     events_tx: broadcast::Sender<(String, Value)>,
     dispatch: DispatchFn,
     mut stop_rx: watch::Receiver<bool>,
 ) {
     let sem = Arc::new(Semaphore::new(MAX_CONNECTIONS));
-    let limiter = Arc::new(Mutex::new(AuthLimiter::new()));
     loop {
         tokio::select! {
             _ = stop_rx.changed() => { if *stop_rx.borrow() { break; } }

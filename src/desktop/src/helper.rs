@@ -69,6 +69,7 @@ pub fn find_project_root() -> Option<PathBuf> {
             }
         }
     }
+    #[cfg(debug_assertions)]
     candidates.push(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../.."));
     for root in candidates {
         if root.join("scripts/Install-UbuntuProductionActions.ps1").is_file()

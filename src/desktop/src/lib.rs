@@ -6,6 +6,7 @@ pub mod checks;
 pub mod collector_scripts;
 pub mod collectors;
 pub mod commander_local;
+pub mod commander_local_guard;
 pub mod commander_remote;
 pub mod commander_remote_script;
 pub mod commander_stream;
@@ -26,6 +27,7 @@ pub mod extensions;
 pub mod file_transfer;
 pub mod files;
 pub mod helper;
+pub mod job_object;
 pub mod log_stream;
 pub mod metrics_history;
 pub mod observations;
@@ -39,6 +41,8 @@ pub mod ssh;
 pub mod ssh_diagnostics;
 pub mod ssh_discovery;
 pub mod ssh_hostkey;
+pub mod ssh_proxyjump;
+pub mod ssh_proxyjump_cmd;
 pub mod state;
 pub mod storage;
 pub mod storage_schema;
@@ -89,7 +93,14 @@ fn resolve_web_root(app: &tauri::App) -> PathBuf {
             }
         }
     }
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../ui/dist")
+    #[cfg(debug_assertions)]
+    {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../ui/dist")
+    }
+    #[cfg(not(debug_assertions))]
+    {
+        PathBuf::new()
+    }
 }
 
 pub fn run() {
@@ -169,7 +180,7 @@ pub fn run_with_context(
                         state.windows.close_all(app);
                     }
                     window.state::<power::PowerWatcher>().stop();
-                    state.teardown_all_sessions();
+                    state.teardown_all_sessions("app-exit");
                     state.web_access.stop();
                 } else if let Some(info) = state.windows.on_window_destroyed(window.label()) {
                     if info.pane == "logs" {

@@ -66,7 +66,7 @@ pub async fn list_remote_dir(
     if !profile.access.view {
         return Err(AppError::forbidden("viewDenied", "View access is required to browse files."));
     }
-    let (binding, target, _) = observations.verified_binding(server_id)?;
+    let (binding, target) = crate::commander_types::verified_fresh_binding(observations, server_id).await?;
     let lease = acquire_pinned_known_hosts(data_dir, &binding, &target.host_key)?;
 
     let path_json = serde_json::to_string(&path).map_err(|e| AppError::internal(e.to_string()))?;
@@ -144,7 +144,7 @@ pub async fn preview_remote_file(
     if !profile.access.view {
         return Err(AppError::forbidden("viewDenied", "View access is required to read files."));
     }
-    let (binding, target, _) = observations.verified_binding(server_id)?;
+    let (binding, target) = crate::commander_types::verified_fresh_binding(observations, server_id).await?;
     let lease = acquire_pinned_known_hosts(data_dir, &binding, &target.host_key)?;
 
     let path_json = serde_json::to_string(&path).map_err(|e| AppError::internal(e.to_string()))?;

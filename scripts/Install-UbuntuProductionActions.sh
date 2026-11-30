@@ -84,6 +84,16 @@ from journal import Journal
 
 services = [item.strip() for item in sys.argv[1].split(",") if item.strip()]
 probes = [item.strip() for item in sys.argv[2].split(",") if item.strip()] if len(sys.argv) > 2 else []
+target = Path("/etc/sshbay-actions/policy.json")
+if not probes and target.exists() and not target.is_symlink():
+    try:
+        st = target.lstat()
+        if st.st_uid == 0 and (st.st_mode & 0o022) == 0:
+            prev = json.loads(target.read_text(encoding="utf-8"))
+            if isinstance(prev.get("localProbes"), list):
+                probes = [str(u).strip() for u in prev["localProbes"] if isinstance(u, str) and u.strip()]
+    except Exception:
+        pass
 machine_id = Path("/etc/machine-id").read_text(encoding="ascii").strip()
 policy = {
     "protocol": 1,
@@ -102,7 +112,6 @@ policy = {
 if probes:
     policy["localProbes"] = probes
 validate_production_policy(policy, machine_id)
-target = Path("/etc/sshbay-actions/policy.json")
 tmp = Path("/etc/sshbay-actions/policy.json.tmp")
 tmp.write_text(json.dumps(policy, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 os.chown(tmp, 0, 0)

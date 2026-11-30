@@ -272,7 +272,7 @@ pub fn import_workspace_backup(
         .collect();
     let mut rdp_profiles_imported = 0usize;
     if let Some(rarr) = obj.get("rdpProfiles").and_then(Value::as_array) {
-        for r in rarr {
+        for r in rarr.iter().take(512) {
             let Some(robj) = r.as_object() else { continue };
             let Some(name) = robj.get("name").and_then(Value::as_str) else { continue };
             let Some(target_host) = robj.get("targetHost").and_then(Value::as_str) else { continue };

@@ -15,6 +15,7 @@ use crate::web_server::{AssetFn, WebAccessManager};
 use crate::windows::WindowManager;
 use serde_json::Value;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use tokio::sync::broadcast;
 
@@ -35,6 +36,7 @@ pub struct AppState {
     pub web_access: Arc<WebAccessManager>,
     pub windows: Arc<WindowManager>,
     pub app_handle: OnceLock<tauri::AppHandle>,
+    pub teardown_epoch: Arc<AtomicU64>,
 }
 
 impl AppState {
@@ -50,14 +52,17 @@ impl AppState {
         let data_dir = prepare_data_dir()?;
         let db_path = data_dir.join("control.sqlite3");
         let store = Arc::new(Store::open(&db_path)?);
+        let _ = crate::storage_v3::sweep_interrupted_rdp_operations(&db_path);
         let prefs = Arc::new(WorkspacePrefs::open(&db_path)?);
         let (events_tx, _) = broadcast::channel(1024);
+        let teardown_epoch = Arc::new(AtomicU64::new(0));
         let extensions = Arc::new(ExtensionRegistry::new(ext_list));
         let observations = Arc::new(ObservationManager::new(
             data_dir.clone(),
             store.clone(),
             events_tx.clone(),
         ));
+        observations.set_teardown_epoch(teardown_epoch.clone());
         let ext_ctx = ExtensionContext {
             data_dir: data_dir.clone(),
             store: store.clone(),
@@ -95,6 +100,7 @@ impl AppState {
             tunnels.clone(),
             events_tx.clone(),
         ));
+        rdp.set_teardown_epoch(teardown_epoch.clone());
         let transfers = Arc::new(TransferManager::new(
             data_dir.clone(),
             store.clone(),
@@ -131,6 +137,7 @@ impl AppState {
             web_access,
             windows,
             app_handle: OnceLock::new(),
+            teardown_epoch,
         }))
     }
 
@@ -144,9 +151,10 @@ impl AppState {
         self.actions.invalidate_server(server_id);
     }
 
-    pub fn teardown_all_sessions(&self) {
+    pub fn teardown_all_sessions(&self, reason: &'static str) {
+        self.teardown_epoch.fetch_add(1, Ordering::SeqCst);
         self.terminals.close_all();
-        self.rdp.stop_all("power-locked");
+        self.rdp.stop_all(reason);
         self.tunnels.stop_all();
         self.transfers.cancel_all();
         self.log_streams.stop_all();

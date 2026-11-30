@@ -7,7 +7,8 @@ use crate::containers::{validate_container_id, validate_runtime};
 use crate::error::{AppError, AppResult};
 use crate::observations::ObservationManager;
 use crate::ssh::{
-    acquire_pinned_known_hosts, ssh_executable, verified_fingerprint_from_stderr, REQUIRED_OPTIONS,
+    acquire_pinned_known_hosts, ssh_executable, stderr_contains_verified_fingerprint,
+    REQUIRED_OPTIONS,
 };
 use crate::storage::Store;
 use regex::Regex;
@@ -215,7 +216,7 @@ impl LogStreamManager {
             "-o".into(), "ServerAliveCountMax=2".into(),
             "-v".into(), "-o".into(), "LogLevel=DEBUG1".into(),
         ]);
-        fresh.push_target_args(&mut args);
+        fresh.push_target_args_with_lease(&mut args, Some(&lease.path))?;
         args.push(remote_cmd);
 
         let mut cmd = Command::new(ssh);
@@ -235,6 +236,7 @@ impl LogStreamManager {
         let mut child = cmd
             .spawn()
             .map_err(|_| AppError::unavailable("nativeClientUnavailable", "Could not start OpenSSH log stream."))?;
+        crate::job_object::assign_child_to_job(child.id());
         let mut stdout = child.stdout.take().unwrap();
         let mut stderr = child.stderr.take().unwrap();
 
@@ -278,8 +280,8 @@ impl LogStreamManager {
                                 acc.extend_from_slice(&buf[..take]);
                                 if let Some(tx) = tx_opt.take() {
                                     let text = String::from_utf8_lossy(&acc);
-                                    if let Some(fp) = verified_fingerprint_from_stderr(&text) {
-                                        let _ = tx.send(fp == expected_hk_task);
+                                    if stderr_contains_verified_fingerprint(&text, &expected_hk_task) {
+                                        let _ = tx.send(true);
                                     } else {
                                         tx_opt = Some(tx);
                                     }
@@ -290,8 +292,7 @@ impl LogStreamManager {
                 }
                 if let Some(tx) = tx_opt.take() {
                     let text = String::from_utf8_lossy(&acc);
-                    let ok = verified_fingerprint_from_stderr(&text).as_deref() == Some(expected_hk_task.as_str());
-                    let _ = tx.send(ok);
+                    let _ = tx.send(stderr_contains_verified_fingerprint(&text, &expected_hk_task));
                 }
             });
 

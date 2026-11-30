@@ -29,7 +29,25 @@ pub fn prepare_data_dir() -> AppResult<PathBuf> {
             }
         }
     }
+    for name in ["control.sqlite3", "control.sqlite3-wal", "control.sqlite3-shm", "web-server.json"] {
+        ensure_private_file(&path.join(name))?;
+    }
     Ok(path)
+}
+
+/// Ensures an existing data file is a regular non-reparse file and carries a private user ACL.
+pub fn ensure_private_file(path: &Path) -> AppResult<()> {
+    check_regular_file(path)?;
+    if path.exists() {
+        #[cfg(windows)]
+        apply_windows_private_acl(path, false)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
+        }
+    }
+    Ok(())
 }
 
 /// Ensures `dir` exists, is not a reparse point / symlink, and is restricted to the current user.

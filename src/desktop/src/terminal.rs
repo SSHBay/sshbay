@@ -154,7 +154,7 @@ impl TerminalManager {
         }
         cmd.arg("-tt");
         let mut target_args = Vec::new();
-        fresh.push_target_args(&mut target_args);
+        fresh.push_target_args_with_lease(&mut target_args, Some(&lease.path))?;
         for arg in target_args {
             cmd.arg(arg);
         }
@@ -170,6 +170,7 @@ impl TerminalManager {
             .slave
             .spawn_command(cmd)
             .map_err(|e| AppError::unavailable("terminalUnavailable", format!("Could not start SSH terminal: {e}")))?;
+        crate::job_object::assign_child_to_job(child.process_id());
         drop(pair.slave);
 
         let mut reader = match pair.master.try_clone_reader() {

@@ -158,6 +158,7 @@ pub fn init_schema(conn: &Connection) -> AppResult<()> {
             uptime_samples INTEGER NOT NULL,
             PRIMARY KEY (server_id, generation, boot_id, bucket_at)
         );
+        CREATE INDEX IF NOT EXISTS idx_metric_rollups_bucket ON metric_rollups(bucket_at);
         CREATE TABLE IF NOT EXISTS server_tags (
             server_id TEXT PRIMARY KEY,
             tag TEXT NOT NULL

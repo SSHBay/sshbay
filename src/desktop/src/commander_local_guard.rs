@@ -1,0 +1,185 @@
+//! Local filesystem security guards for SSHBay Commander:
+//! - Blocks reading, listing, modifying, uploading, or downloading inside `~/.ssh` and `%LOCALAPPDATA%\SSHBay`.
+//! - Detects Windows NTFS reparse points / directory junctions alongside symlinks.
+//! - Prevents deleting or overwriting filesystem roots and protected OS/user directories.
+
+use crate::error::{AppError, AppResult};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+#[cfg(windows)]
+pub fn is_local_link_or_reparse(meta: &fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+    meta.file_type().is_symlink() || (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0)
+}
+
+#[cfg(not(windows))]
+pub fn is_local_link_or_reparse(meta: &fs::Metadata) -> bool {
+    meta.file_type().is_symlink()
+}
+
+/// Canonicalizes the deepest existing ancestor so NTFS junctions or symlink parents
+/// pointing into `~/.ssh` or `%LOCALAPPDATA%\SSHBay` cannot bypass path comparisons.
+pub fn normalize_for_compare(p: &Path) -> String {
+    let raw = if let Ok(c) = fs::canonicalize(p) {
+        c
+    } else {
+        let mut tail = Vec::new();
+        let mut cur = p.to_path_buf();
+        while !cur.exists() {
+            let Some(name) = cur.file_name() else { break };
+            tail.push(name.to_os_string());
+            let Some(parent) = cur.parent() else { break };
+            cur = parent.to_path_buf();
+        }
+        let mut base = fs::canonicalize(&cur).unwrap_or(cur);
+        for seg in tail.into_iter().rev() {
+            base.push(seg);
+        }
+        base
+    };
+    let s = raw.to_string_lossy();
+    let stripped = s.strip_prefix(r"\\?\").unwrap_or(&s);
+    let trimmed = stripped.trim_end_matches(['\\', '/']);
+    #[cfg(windows)]
+    {
+        trimmed.replace('/', "\\").to_ascii_lowercase()
+    }
+    #[cfg(not(windows))]
+    {
+        if trimmed.is_empty() { "/".into() } else { trimmed.into() }
+    }
+}
+
+pub fn is_same_or_subpath_local(candidate_norm: &str, root_norm: &str) -> bool {
+    if candidate_norm == root_norm {
+        return true;
+    }
+    let sep = if cfg!(windows) { '\\' } else { '/' };
+    let prefix = if root_norm == "/" { "/".to_string() } else { format!("{root_norm}{sep}") };
+    candidate_norm.starts_with(&prefix)
+}
+
+fn collect_blocked_commander_roots() -> Vec<PathBuf> {
+    let mut roots = Vec::new();
+    if let Some(home) = dirs::home_dir() {
+        roots.push(home.join(".ssh"));
+    }
+    if let Some(local_app) = dirs::data_local_dir() {
+        roots.push(local_app.join("SSHBay"));
+    }
+    if let Some(roaming) = dirs::data_dir() {
+        roots.push(roaming.join("SSHBay"));
+    }
+    #[cfg(windows)]
+    {
+        if let Ok(up) = std::env::var("USERPROFILE") {
+            let p = PathBuf::from(&up);
+            if p.is_absolute() {
+                roots.push(p.join(".ssh"));
+            }
+        }
+        if let Ok(la) = std::env::var("LOCALAPPDATA") {
+            let p = PathBuf::from(&la);
+            if p.is_absolute() {
+                roots.push(p.join("SSHBay"));
+            }
+        }
+    }
+    roots
+}
+
+/// Blocks ALL Commander local access (list, preview, stat, upload, download, mutations)
+/// inside `~/.ssh` and `%LOCALAPPDATA%\SSHBay` (including via symlinks or NTFS junctions).
+pub fn ensure_allowed_local_commander_path(target: &Path) -> AppResult<()> {
+    let norm = normalize_for_compare(target);
+    for blocked in collect_blocked_commander_roots() {
+        let bnorm = normalize_for_compare(&blocked);
+        if !bnorm.is_empty() && is_same_or_subpath_local(&norm, &bnorm) {
+            return Err(AppError::forbidden(
+                "protectedPath",
+                "Access to local SSH keys (~/.ssh) and SSHBay application state is blocked in Commander.",
+            ));
+        }
+    }
+    Ok(())
+}
+
+pub fn is_blocked_commander_entry(target: &Path) -> bool {
+    ensure_allowed_local_commander_path(target).is_err()
+}
+
+fn collect_protected_local_paths() -> Vec<PathBuf> {
+    let mut list = collect_blocked_commander_roots();
+    if let Some(home) = dirs::home_dir() {
+        list.push(home.clone());
+        if let Some(parent) = home.parent() {
+            if parent.parent().is_some() {
+                list.push(parent.to_path_buf());
+            }
+        }
+    }
+    #[cfg(windows)]
+    {
+        for key in ["SystemRoot", "ProgramFiles", "ProgramFiles(x86)", "ProgramData", "USERPROFILE"] {
+            if let Ok(val) = std::env::var(key) {
+                let p = PathBuf::from(&val);
+                if p.is_absolute() {
+                    list.push(p);
+                }
+            }
+        }
+        for fallback in [r"C:\Windows", r"C:\Users", r"C:\Program Files", r"C:\Program Files (x86)", r"C:\ProgramData"] {
+            list.push(PathBuf::from(fallback));
+        }
+    }
+    list
+}
+
+pub fn ensure_safe_local_delete(target: &Path) -> AppResult<()> {
+    ensure_allowed_local_commander_path(target)?;
+    if target.parent().is_none() {
+        return Err(AppError::forbidden("protectedPath", "Refusing to modify or delete a filesystem root."));
+    }
+    let norm = normalize_for_compare(target);
+    if norm.is_empty() || norm == "/" || (norm.len() == 2 && norm.ends_with(':')) {
+        return Err(AppError::forbidden("protectedPath", "Refusing to modify or delete a drive or root directory."));
+    }
+    for protected in collect_protected_local_paths() {
+        let pnorm = normalize_for_compare(&protected);
+        if !pnorm.is_empty() && norm == pnorm {
+            return Err(AppError::forbidden("protectedPath", "Refusing to modify or delete a protected system or user directory."));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn commander_blocks_ssh_and_app_state_subpaths() {
+        if let Some(home) = dirs::home_dir() {
+            assert_eq!(
+                ensure_allowed_local_commander_path(&home.join(".ssh")).unwrap_err().code,
+                "protectedPath"
+            );
+            assert_eq!(
+                ensure_allowed_local_commander_path(&home.join(".ssh").join("config")).unwrap_err().code,
+                "protectedPath"
+            );
+            assert_eq!(
+                ensure_allowed_local_commander_path(&home.join(".ssh").join("id_ed25519")).unwrap_err().code,
+                "protectedPath"
+            );
+        }
+        if let Some(local_app) = dirs::data_local_dir() {
+            assert_eq!(
+                ensure_allowed_local_commander_path(&local_app.join("SSHBay").join("control.sqlite3")).unwrap_err().code,
+                "protectedPath"
+            );
+        }
+    }
+}

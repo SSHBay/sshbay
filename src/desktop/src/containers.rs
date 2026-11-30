@@ -311,7 +311,7 @@ async fn run_py(
     script: &str,
     err_code: &str,
 ) -> AppResult<Value> {
-    let (binding, target, _) = observations.verified_binding(server_id)?;
+    let (binding, target) = crate::commander_types::verified_fresh_binding(observations, server_id).await?;
     let lease = acquire_pinned_known_hosts(data_dir, &binding, &target.host_key)?;
     let out = run_ssh(&binding, Some(&lease.path), &wrap_python(script), None, Duration::from_secs(24), 512 * 1024).await?;
     if out.host_key.as_deref() != Some(target.host_key.as_str()) {

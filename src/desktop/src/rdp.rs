@@ -15,9 +15,10 @@ use crate::tunnels::TunnelManager;
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::process::Stdio;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use tokio::process::Command;
 use tokio::sync::{broadcast, oneshot};
@@ -103,8 +104,22 @@ fn describe_end_reason(reason: &str) -> &'static str {
         "disconnected" => "Disconnected from SSHBay",
         "tunnel-closed" => "Underlying SSH -L tunnel closed",
         "server-disconnected" => "SSH bastion server disconnected",
-        "power-locked" => "Windows locked, suspended, or SSHBay closed",
+        "system-suspend" => "Windows suspended",
+        "app-exit" => "SSHBay closed",
+        "app-update" => "SSHBay updating",
+        "power-locked" => "Windows session locked",
         _ => "Session ended",
+    }
+}
+
+struct LaunchGuard {
+    set: Arc<Mutex<HashSet<String>>>,
+    key: String,
+}
+
+impl Drop for LaunchGuard {
+    fn drop(&mut self) {
+        self.set.lock().unwrap().remove(&self.key);
     }
 }
 
@@ -116,6 +131,8 @@ pub struct RdpManager {
     tunnels: Arc<TunnelManager>,
     events_tx: broadcast::Sender<(String, Value)>,
     sessions: Arc<Mutex<HashMap<String, ActiveRdpSession>>>,
+    launching: Arc<Mutex<HashSet<String>>>,
+    teardown_epoch: Mutex<Arc<AtomicU64>>,
 }
 
 impl RdpManager {
@@ -136,7 +153,17 @@ impl RdpManager {
             tunnels,
             events_tx,
             sessions: Arc::new(Mutex::new(HashMap::new())),
+            launching: Arc::new(Mutex::new(HashSet::new())),
+            teardown_epoch: Mutex::new(Arc::new(AtomicU64::new(0))),
         }
+    }
+
+    pub fn set_teardown_epoch(&self, epoch: Arc<AtomicU64>) {
+        *self.teardown_epoch.lock().unwrap() = epoch;
+    }
+
+    fn current_epoch(&self) -> u64 {
+        self.teardown_epoch.lock().unwrap().load(Ordering::SeqCst)
     }
 
     pub fn list_sessions(&self) -> Vec<RdpSessionInfo> {
@@ -152,6 +179,7 @@ impl RdpManager {
     }
 
     pub async fn launch(&self, profile_id: &str) -> AppResult<RdpSessionInfo> {
+        let epoch = self.current_epoch();
         if let Some(existing) = self
             .sessions
             .lock()
@@ -165,9 +193,14 @@ impl RdpManager {
             }
             return Ok(existing);
         }
+        if !self.launching.lock().unwrap().insert(profile_id.to_string()) {
+            return Err(AppError::conflict("rdpLaunchInProgress", "This RDP profile is already launching."));
+        }
+        let _launch_guard = LaunchGuard { set: self.launching.clone(), key: profile_id.to_string() };
 
         let profile = self.rdp_store.get_profile(profile_id)?;
         let mstsc = resolve_mstsc_executable()?;
+        let mut ev_rx = self.events_tx.subscribe();
 
         let (connect_host, connect_port, local_port, tunnel_id, bastion_profile) =
             if let Some(ref sid) = profile.bastion_server_id {
@@ -235,6 +268,15 @@ impl RdpManager {
                 ));
             }
         };
+        crate::job_object::assign_child_to_job(child.id());
+        if self.current_epoch() != epoch {
+            let _ = child.start_kill();
+            let _ = std::fs::remove_file(&rdp_path);
+            if let Some(ref tid) = tunnel_id {
+                let _ = self.tunnels.stop(tid);
+            }
+            return Err(AppError::conflict("sessionInterrupted", "Session was cancelled by lock, suspend, or shutdown."));
+        }
 
         let connect_address = format!("{connect_host}:{connect_port}");
         let started_at = Utc::now().to_rfc3339();
@@ -283,7 +325,6 @@ impl RdpManager {
         let tunnels_ref = self.tunnels.clone();
         let store_ref = self.store.clone();
         let events_ref = self.events_tx.clone();
-        let mut ev_rx = self.events_tx.subscribe();
         let sid_ref = session_id;
         tokio::spawn(async move {
             let reason = tokio::select! {
@@ -295,9 +336,13 @@ impl RdpManager {
                 _ = child.wait() => "window-closed",
                 _ = async {
                     if let Some(ref tid) = tunnel_id {
+                        if !tunnels_ref.is_active(tid) {
+                            return;
+                        }
                         loop {
                             match ev_rx.recv().await {
                                 Ok((ev, _)) if ev == "tunnels-changed" && !tunnels_ref.is_active(tid) => break,
+                                Err(broadcast::error::RecvError::Lagged(_)) if !tunnels_ref.is_active(tid) => break,
                                 Err(broadcast::error::RecvError::Closed) => break,
                                 _ => continue,
                             }
@@ -312,17 +357,24 @@ impl RdpManager {
                 }
             };
             let _ = std::fs::remove_file(&rdp_path);
+            let had_tunnel = tunnel_id.is_some();
             if let Some(ref tid) = tunnel_id {
                 let _ = tunnels_ref.stop(tid);
             }
             sessions_ref.lock().unwrap().remove(&sid_ref);
             let now = Utc::now().to_rfc3339();
-            op.status = "succeeded".into();
+            let final_status = if reason == "tunnel-closed" { "failed" } else { "succeeded" };
+            let suffix = if had_tunnel {
+                "ephemeral .rdp removed and SSH tunnel closed."
+            } else {
+                "ephemeral .rdp removed."
+            };
+            op.status = final_status.into();
             op.updated_at = now.clone();
             op.events.push(OperationEvent {
-                status: "succeeded".into(),
+                status: final_status.into(),
                 occurred_at: now,
-                detail: format!("{}; ephemeral .rdp removed and SSH tunnel closed.", describe_end_reason(reason)),
+                detail: format!("{}; {suffix}", describe_end_reason(reason)),
             });
             persist_op(&store_ref, &events_ref, &op);
             let _ = events_ref.send(("rdp-sessions-changed".into(), json!({ "sessionId": sid_ref })));

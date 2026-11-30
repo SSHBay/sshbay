@@ -239,11 +239,16 @@ fn parse_url_host_static(raw: &str) -> AppResult<(String, u16, bool)> {
     let raw_host = url
         .host_str()
         .ok_or_else(|| AppError::bad_request("invalidEndpointHost", "Missing hostname."))?;
+    if raw_host.ends_with('.') {
+        return Err(AppError::bad_request(
+            "invalidEndpointHost",
+            "Trailing dots in URL hostnames are not supported.",
+        ));
+    }
     let host = raw_host
         .strip_prefix('[')
         .and_then(|s| s.strip_suffix(']'))
-        .unwrap_or(raw_host)
-        .trim_end_matches('.');
+        .unwrap_or(raw_host);
     if let Ok(ip) = host.parse::<IpAddr>() {
         if is_non_public_ip(ip) {
             return Err(AppError::forbidden("privateEndpointDenied", "Private or loopback IP destinations are denied."));
@@ -280,6 +285,10 @@ fn is_non_public_ip(ip: IpAddr) -> bool {
                 return is_non_public_ip(IpAddr::V4(compat));
             }
             let s = v6.segments();
+            if s[0] == 0 && s[1] == 0 && s[2] == 0 && s[3] == 0 && s[4] == 0xffff && s[5] == 0 {
+                let embedded = std::net::Ipv4Addr::from(((s[6] as u32) << 16) | (s[7] as u32));
+                return is_non_public_ip(IpAddr::V4(embedded));
+            }
             v6.is_loopback()
                 || v6.is_unspecified()
                 || v6.is_multicast()
@@ -287,7 +296,8 @@ fn is_non_public_ip(ip: IpAddr) -> bool {
                 || (s[0] & 0xffc0) == 0xfe80
                 || (s[0] & 0xffc0) == 0xfec0
                 || s[0] == 0x2002
-                || (s[0] == 0x2001 && s[1] == 0)
+                || (s[0] == 0x2001 && (s[1] == 0 || s[1] == 0x0db8))
+                || (s[0] == 0x0100 && s[1] == 0 && s[2] == 0 && s[3] == 0)
                 || (s[0] == 0x0064 && s[1] == 0xff9b && (s[2] == 0 || s[2] == 1))
         }
     }
@@ -307,6 +317,10 @@ mod tests {
         assert!(validate_public_https_url("https://[fd00::1]/health").is_err());
         assert!(validate_public_https_url("https://[fe80::1]/health").is_err());
         assert!(validate_public_https_url("https://[::ffff:127.0.0.1]/health").is_err());
+        assert!(validate_public_https_url("https://[::ffff:0:127.0.0.1]/health").is_err());
+        assert!(validate_public_https_url("https://[2001:db8::1]/health").is_err());
+        assert!(validate_public_https_url("https://[100::1]/health").is_err());
+        assert!(validate_public_https_url("https://example.com./health").is_err());
         assert!(validate_public_https_url("https://user:pass@example.com").is_err());
     }
 

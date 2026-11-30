@@ -191,6 +191,7 @@ pub async fn dispatch_command(state: Arc<AppState>, cmd: &str, args: Value) -> A
             state.store.delete_server(&input.server_id, input.generation)?;
             state.teardown_server_sessions(&input.server_id);
             state.emit("fleet-changed", json!({ "serverId": input.server_id }));
+            state.emit("rdp-profiles-changed", json!({ "serverId": input.server_id }));
             Ok(json!({ "deleted": true }))
         }
         "set_access" => {

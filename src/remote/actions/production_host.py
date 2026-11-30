@@ -6,7 +6,7 @@ from pathlib import Path
 import stat
 import time
 
-from contract import CODE, ROOT, EffectNotStarted, Rejected, digest, read_json, require
+from contract import CODE, ROOT, DefiniteFailure, EffectNotStarted, Rejected, digest, read_json, require
 from linux_host import file_hash, root_path, run, safe_bytes
 from production_policy import PRODUCTION_POLICY, validate_production_policy
 
@@ -76,8 +76,15 @@ class ProductionHost:
         conn = None
         try:
             if parsed.scheme == "https":
-                conn = http.client.HTTPSConnection("127.0.0.1", parsed.port, timeout=4.0,
-                                                   context=ssl.create_default_context())
+                import socket
+                ctx = ssl.create_default_context()
+
+                class _LoopbackHTTPS(http.client.HTTPSConnection):
+                    def connect(self_conn):
+                        raw_sock = socket.create_connection(("127.0.0.1", parsed.port), timeout=self_conn.timeout)
+                        self_conn.sock = ctx.wrap_socket(raw_sock, server_hostname=parsed.hostname)
+
+                conn = _LoopbackHTTPS(parsed.hostname, parsed.port, timeout=4.0, context=ctx)
             else:
                 conn = http.client.HTTPConnection("127.0.0.1", parsed.port, timeout=4.0)
             host_hdr = f"{parsed.hostname}:{parsed.port}"
@@ -183,24 +190,41 @@ class ProductionHost:
                 raise EffectNotStarted(error.code, "preconditions") from error
             if baseline_now != manifest["baseline"]:
                 raise EffectNotStarted("evidenceChanged", "preconditions")
-            run(["/usr/bin/systemctl", "restart", "--", name], timeout=60)
-            deadline = time.monotonic() + 10.0
-            while True:
+            try:
+                run(["/usr/bin/systemctl", "restart", "--", name], timeout=60)
+                deadline = time.monotonic() + 10.0
+                while True:
+                    try:
+                        observed = self.unit(name, require_running=True)
+                        if observed["invocationId"] != manifest["baseline"]["invocationId"]:
+                            return
+                    except Rejected:
+                        pass
+                    if time.monotonic() >= deadline:
+                        raise Rejected("verificationFailed")
+                    time.sleep(0.3)
+            except Rejected as error:
                 try:
-                    observed = self.unit(name, require_running=True)
-                    if observed["invocationId"] != manifest["baseline"]["invocationId"]:
-                        return
+                    st = run(["/usr/bin/systemctl", "show", "--property=ActiveState", "--value", "--", name], timeout=5).strip()
+                    if st not in ("activating", "deactivating", "reloading"):
+                        raise DefiniteFailure(error.code, "execution") from error
+                except DefiniteFailure:
+                    raise
                 except Rejected:
                     pass
-                if time.monotonic() >= deadline:
-                    raise Rejected("verificationFailed")
-                time.sleep(0.3)
+                raise
         elif kind == "aptRefresh":
             ProductionAptBackend(self).perform_refresh(manifest)
         elif kind == "packageUpdate":
             ProductionAptBackend(self).perform_packages(manifest)
         else:
             raise Rejected("invalidRequest")
+
+    def can_retire_stale_unresolved(self) -> bool:
+        try:
+            return run(["/usr/bin/dpkg", "--audit"], timeout=10).strip() == ""
+        except Rejected:
+            return False
 
     def launch(self, operation_id: str, kind: str = "serviceRestart") -> None:
         from contract import operation_id as validate_id

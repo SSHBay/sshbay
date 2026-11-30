@@ -132,6 +132,39 @@ pub fn set_meta_string(db_path: &Path, key: &str, value: &str) -> AppResult<()> 
     Ok(())
 }
 
+/// Marks any stale `running` RDP operations left by a crash or unclean exit as cancelled.
+pub fn sweep_interrupted_rdp_operations(db_path: &Path) -> AppResult<usize> {
+    let conn = open_hardened_connection(db_path)?;
+    let mut stmt = conn.prepare(
+        "SELECT id, payload FROM operations WHERE id LIKE 'rdp-%' AND status = 'running'",
+    )?;
+    let rows: Vec<(String, String)> = stmt
+        .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+        .filter_map(Result::ok)
+        .collect();
+    let now = chrono::Utc::now().to_rfc3339();
+    let mut updated = 0usize;
+    for (id, payload) in rows {
+        if let Ok(mut op) = serde_json::from_str::<crate::action_types::ChangeOperation>(&payload) {
+            op.status = "cancelled".into();
+            op.updated_at = now.clone();
+            op.events.push(crate::action_types::OperationEvent {
+                status: "cancelled".into(),
+                occurred_at: now.clone(),
+                detail: "Previous SSHBay process ended before RDP session cleanup completed.".into(),
+            });
+            if let Ok(next_json) = serde_json::to_string(&op) {
+                let _ = conn.execute(
+                    "UPDATE operations SET status = 'cancelled', payload = ?1, updated_at = ?2 WHERE id = ?3",
+                    params![next_json, &now, &id],
+                );
+                updated += 1;
+            }
+        }
+    }
+    Ok(updated)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

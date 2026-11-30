@@ -4,7 +4,7 @@ pub use crate::ssh_discovery::DirectSshConfig;
 pub use crate::storage_schema::{
     MetricMinute, RetentionStatus, ServerAccess, ServerProfile, VerifiedTarget,
 };
-use crate::acl::check_regular_file;
+use crate::acl::ensure_private_file;
 use crate::error::{AppError, AppResult};
 use crate::metrics_history::{build_retention, map_minute};
 use crate::storage_schema::{
@@ -23,7 +23,11 @@ pub struct Store {
 impl Store {
     pub fn open(path: impl AsRef<Path>) -> AppResult<Self> {
         let path = path.as_ref().to_path_buf();
-        check_regular_file(&path)?;
+        ensure_private_file(&path)?;
+        let raw = path.to_string_lossy();
+        for suffix in ["-wal", "-shm"] {
+            ensure_private_file(Path::new(&format!("{raw}{suffix}")))?;
+        }
         let store = Self { path };
         let conn = store.conn()?;
         init_schema(&conn)?;

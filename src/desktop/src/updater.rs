@@ -138,10 +138,8 @@ pub async fn install_update(state: &AppState) -> AppResult<Value> {
         .await
         .map_err(|e| AppError::unavailable("updateInstallFailed", format!("Signed update verification/install failed: {e}")))?;
 
-    state.terminals.close_all();
-    state.tunnels.stop_all();
-    state.observations.disconnect_all();
-    state.actions.cancel_all_reconcilers();
+    state.teardown_all_sessions("app-update");
+    state.web_access.stop();
     let restart_handle = handle.clone();
     tauri::async_runtime::spawn(async move {
         tokio::time::sleep(std::time::Duration::from_millis(250)).await;

@@ -1,12 +1,14 @@
 //! Hardened native OpenSSH alias resolution, known_hosts pinning, and bounded command execution.
 
 use crate::error::{AppError, AppResult};
+use crate::job_object::assign_child_to_job;
 pub use crate::ssh_discovery::list_ssh_config_aliases;
 use crate::ssh_discovery::{expand_ssh_path, split_ssh_tokens, validate_direct_config, DirectSshConfig};
 pub use crate::ssh_hostkey::{
-    acquire_pinned_known_hosts, known_host_line_fingerprint, verified_fingerprint_from_stderr,
-    PinnedKnownHostsLease,
+    acquire_pinned_known_hosts, known_host_line_fingerprint, stderr_contains_verified_fingerprint,
+    verified_fingerprint_from_stderr, PinnedKnownHostsLease,
 };
+use crate::ssh_proxyjump::{build_hardened_proxy_command, resolve_jump_chain, ResolvedJumpHop};
 use crate::storage::ServerProfile;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
@@ -56,6 +58,10 @@ pub struct SshAliasBinding {
     pub known_hosts: Vec<PathBuf>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub direct: Option<DirectSshConfig>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proxy_jump: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub jump_hops: Vec<ResolvedJumpHop>,
 }
 
 impl SshAliasBinding {
@@ -70,9 +76,6 @@ impl SshAliasBinding {
     pub fn push_target_args(&self, args: &mut Vec<String>) {
         if let Some(ref d) = self.direct {
             args.extend(["-F".into(), "none".into(), "-p".into(), d.port.to_string(), "-l".into(), d.user.clone()]);
-            if let Some(ref jump) = d.proxy_jump {
-                args.extend(["-J".into(), jump.clone()]);
-            }
             if let Some(ref key) = d.identity_file {
                 args.extend(["-o".into(), "IdentitiesOnly=yes".into(), "-i".into(), expand_ssh_path(key).to_string_lossy().into_owned()]);
             }
@@ -80,6 +83,20 @@ impl SshAliasBinding {
         } else {
             args.extend(["--".into(), self.alias.clone()]);
         }
+    }
+
+    pub fn push_target_args_with_lease(&self, args: &mut Vec<String>, pinned_kh: Option<&Path>) -> AppResult<()> {
+        if !self.jump_hops.is_empty() {
+            let ssh = ssh_executable()?;
+            if let Some(pc) = build_hardened_proxy_command(&ssh, &self.jump_hops, pinned_kh)? {
+                args.push("-o".into());
+                args.push("ProxyJump=none".into());
+                args.push("-o".into());
+                args.push(format!("ProxyCommand={pc}"));
+            }
+        }
+        self.push_target_args(args);
+        Ok(())
     }
 }
 
@@ -173,6 +190,8 @@ async fn resolve_target(alias: &str, direct: Option<&DirectSshConfig>) -> AppRes
         port: 22,
         known_hosts: vec![],
         direct: validated_direct.clone(),
+        proxy_jump: None,
+        jump_hops: vec![],
     };
     probe_binding.push_target_args(&mut args);
 
@@ -188,6 +207,7 @@ async fn resolve_target(alias: &str, direct: Option<&DirectSshConfig>) -> AppRes
     let mut account = None;
     let mut port: Option<u16> = None;
     let mut known_hosts = Vec::new();
+    let mut config_proxy_jump: Option<String> = None;
     let home = dirs::home_dir().unwrap_or_default();
     let prog_data = std::env::var("ProgramData").unwrap_or_else(|_| r"C:\ProgramData".into());
 
@@ -198,6 +218,9 @@ async fn resolve_target(alias: &str, direct: Option<&DirectSshConfig>) -> AppRes
             "hostname" => host = Some(val.to_string()),
             "user" => account = Some(val.to_string()),
             "port" => port = val.parse::<u16>().ok().filter(|p| *p > 0),
+            "proxyjump" if !val.eq_ignore_ascii_case("none") && !val.is_empty() => {
+                config_proxy_jump = Some(val.to_string());
+            }
             "userknownhostsfile" | "globalknownhostsfile" => {
                 for tok in split_ssh_tokens(val) {
                     if tok.eq_ignore_ascii_case("none") || known_hosts.len() >= 16 {
@@ -229,6 +252,16 @@ async fn resolve_target(alias: &str, direct: Option<&DirectSshConfig>) -> AppRes
         AppError::unavailable("invalidNativeResolution", "OpenSSH alias resolved an invalid port.")
     })?;
 
+    let proxy_jump = validated_direct
+        .as_ref()
+        .and_then(|d| d.proxy_jump.clone())
+        .or(config_proxy_jump);
+    let fallback_id = validated_direct.as_ref().and_then(|d| d.identity_file.as_deref());
+    let jump_hops = match proxy_jump.as_deref() {
+        Some(raw) => resolve_jump_chain(raw, fallback_id).await?,
+        None => Vec::new(),
+    };
+
     Ok(SshAliasBinding {
         alias: alias.to_string(),
         host,
@@ -236,6 +269,8 @@ async fn resolve_target(alias: &str, direct: Option<&DirectSshConfig>) -> AppRes
         port,
         known_hosts,
         direct: validated_direct,
+        proxy_jump,
+        jump_hops,
     })
 }
 
@@ -268,7 +303,7 @@ pub async fn run_ssh(
     args.push("-v".into());
     args.push("-o".into());
     args.push("LogLevel=DEBUG1".into());
-    binding.push_target_args(&mut args);
+    binding.push_target_args_with_lease(&mut args, pinned_known_hosts)?;
     args.push(remote_command.into());
 
     spawn_ssh(&ssh, &args, stdin_bytes, timeout, max_bytes).await
@@ -301,6 +336,7 @@ async fn spawn_ssh(
     let mut child = cmd
         .spawn()
         .map_err(|_| AppError::unavailable("nativeClientUnavailable", "Could not start native OpenSSH process."))?;
+    assign_child_to_job(child.id());
 
     let mut child_stdin = child.stdin.take();
     let child_stdout = child.stdout.take().unwrap();
@@ -393,6 +429,8 @@ debug1: Host '203.0.113.10' is known and matches the ED25519 host key.\n";
         let direct_binding = SshAliasBinding {
             alias: "quick-node".into(), host: "203.0.113.10".into(), account: "ops".into(), port: 2222, known_hosts: vec![],
             direct: Some(DirectSshConfig { host: "203.0.113.10".into(), user: "ops".into(), port: 2222, identity_file: Some("/keys/id_ed25519".into()), proxy_jump: None }),
+            proxy_jump: None,
+            jump_hops: vec![],
         };
         let mut args = Vec::new();
         direct_binding.push_target_args(&mut args);

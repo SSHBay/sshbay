@@ -2,6 +2,10 @@
 //! Supports Windows drive enumeration, Home/Downloads shortcuts, bounded previews (text + hex),
 //! properties with SHA-256, UNC path rejection, and guarded local file mutations.
 
+use crate::commander_local_guard::{
+    ensure_allowed_local_commander_path, ensure_safe_local_delete, is_blocked_commander_entry,
+    is_local_link_or_reparse, is_same_or_subpath_local, normalize_for_compare,
+};
 pub use crate::commander_types::{
     enumerate_local_roots, format_hex_dump, validate_local_disk_path, CommanderEntry,
     CommanderFilePreview, CommanderFileStat, LocalDirListing, LocalRootInfo,
@@ -42,94 +46,12 @@ pub fn validate_local_entry_name(raw: &str) -> AppResult<String> {
     Ok(trimmed.to_string())
 }
 
-fn normalize_for_compare(p: &Path) -> String {
-    let raw = fs::canonicalize(p).unwrap_or_else(|_| {
-        if let (Some(parent), Some(name)) = (p.parent(), p.file_name()) {
-            if let Ok(canon_parent) = fs::canonicalize(parent) {
-                return canon_parent.join(name);
-            }
-        }
-        p.to_path_buf()
-    });
-    let s = raw.to_string_lossy();
-    let stripped = s.strip_prefix(r"\\?\").unwrap_or(&s);
-    let trimmed = stripped.trim_end_matches(['\\', '/']);
-    #[cfg(windows)]
-    {
-        trimmed.replace('/', "\\").to_ascii_lowercase()
-    }
-    #[cfg(not(windows))]
-    {
-        if trimmed.is_empty() { "/".into() } else { trimmed.into() }
-    }
-}
-
-fn is_same_or_subpath_local(candidate_norm: &str, root_norm: &str) -> bool {
-    if candidate_norm == root_norm {
-        return true;
-    }
-    let sep = if cfg!(windows) { '\\' } else { '/' };
-    let prefix = if root_norm == "/" { "/".to_string() } else { format!("{root_norm}{sep}") };
-    candidate_norm.starts_with(&prefix)
-}
-
-fn collect_protected_local_paths() -> Vec<PathBuf> {
-    let mut list = Vec::new();
-    if let Some(home) = dirs::home_dir() {
-        list.push(home.clone());
-        list.push(home.join(".ssh"));
-        if let Some(parent) = home.parent() {
-            if parent.parent().is_some() {
-                list.push(parent.to_path_buf());
-            }
-        }
-    }
-    if let Some(local_app) = dirs::data_local_dir() {
-        list.push(local_app.join("SSHBay"));
-    }
-    #[cfg(windows)]
-    {
-        for key in ["SystemRoot", "ProgramFiles", "ProgramFiles(x86)", "ProgramData", "USERPROFILE"] {
-            if let Ok(val) = std::env::var(key) {
-                let p = PathBuf::from(&val);
-                if p.is_absolute() {
-                    if key == "USERPROFILE" {
-                        list.push(p.join(".ssh"));
-                    }
-                    list.push(p);
-                }
-            }
-        }
-        for fallback in [r"C:\Windows", r"C:\Users", r"C:\Program Files", r"C:\Program Files (x86)", r"C:\ProgramData"] {
-            list.push(PathBuf::from(fallback));
-        }
-    }
-    list
-}
-
-pub fn ensure_safe_local_delete(target: &Path) -> AppResult<()> {
-    if target.parent().is_none() {
-        return Err(AppError::forbidden("protectedPath", "Refusing to modify or delete a filesystem root."));
-    }
-    let norm = normalize_for_compare(target);
-    if norm.is_empty() || norm == "/" || (norm.len() == 2 && norm.ends_with(':')) {
-        return Err(AppError::forbidden("protectedPath", "Refusing to modify or delete a drive or root directory."));
-    }
-    for protected in collect_protected_local_paths() {
-        let pnorm = normalize_for_compare(&protected);
-        if !pnorm.is_empty() && norm == pnorm {
-            return Err(AppError::forbidden("protectedPath", "Refusing to modify or delete a protected system or user directory."));
-        }
-    }
-    Ok(())
-}
-
 fn format_mtime(meta: &fs::Metadata) -> Option<String> {
     meta.modified().ok().map(|t| DateTime::<Utc>::from(t).to_rfc3339())
 }
 
 fn format_local_mode(meta: &fs::Metadata) -> String {
-    let prefix = if meta.file_type().is_symlink() { 'l' } else if meta.is_dir() { 'd' } else { '-' };
+    let prefix = if is_local_link_or_reparse(meta) { 'l' } else if meta.is_dir() { 'd' } else { '-' };
     if meta.permissions().readonly() { format!("{prefix}r--r--r--") } else { format!("{prefix}rw-r--r--") }
 }
 
@@ -140,6 +62,7 @@ pub fn list_local_dir(raw_path: Option<&str>) -> AppResult<LocalDirListing> {
             .or_else(dirs::download_dir)
             .unwrap_or_else(|| PathBuf::from(if cfg!(windows) { r"C:\" } else { "/" })),
     };
+    ensure_allowed_local_commander_path(&target)?;
     let meta = fs::metadata(&target)
         .map_err(|e| AppError::unavailable("localReadFailed", format!("Could not open local directory: {e}")))?;
     if !meta.is_dir() {
@@ -156,8 +79,11 @@ pub fn list_local_dir(raw_path: Option<&str>) -> AppResult<LocalDirListing> {
             break;
         }
         let path = entry.path();
+        if is_blocked_commander_entry(&path) {
+            continue;
+        }
         let Ok(lmeta) = fs::symlink_metadata(&path) else { continue };
-        let is_link = lmeta.file_type().is_symlink();
+        let is_link = is_local_link_or_reparse(&lmeta);
         let is_dir = lmeta.is_dir() || (is_link && fs::metadata(&path).map(|m| m.is_dir()).unwrap_or(false));
         let kind = if is_dir { "dir" } else if is_link { "link" } else { "file" };
         let symlink_target = if is_link { fs::read_link(&path).ok().map(|p| p.to_string_lossy().into_owned()) } else { None };
@@ -191,6 +117,12 @@ pub fn list_local_dir(raw_path: Option<&str>) -> AppResult<LocalDirListing> {
 
 pub fn preview_local_file(raw_path: &str) -> AppResult<CommanderFilePreview> {
     let target = validate_local_disk_path(raw_path)?;
+    ensure_allowed_local_commander_path(&target)?;
+    let lmeta = fs::symlink_metadata(&target)
+        .map_err(|e| AppError::unavailable("localReadFailed", format!("Could not stat local file: {e}")))?;
+    if is_local_link_or_reparse(&lmeta) {
+        return Err(AppError::forbidden("symlinkBlocked", "Refusing to preview symlinks or NTFS reparse points."));
+    }
     let meta = fs::metadata(&target)
         .map_err(|e| AppError::unavailable("localReadFailed", format!("Could not stat local file: {e}")))?;
     if !meta.is_file() {
@@ -221,13 +153,14 @@ pub fn preview_local_file(raw_path: &str) -> AppResult<CommanderFilePreview> {
 
 pub fn stat_local_entry(raw_path: &str, include_sha256: bool) -> AppResult<CommanderFileStat> {
     let target = validate_local_disk_path(raw_path)?;
+    ensure_allowed_local_commander_path(&target)?;
     let lmeta = fs::symlink_metadata(&target)
         .map_err(|e| AppError::unavailable("localReadFailed", format!("Could not stat path: {e}")))?;
-    let is_link = lmeta.file_type().is_symlink();
+    let is_link = is_local_link_or_reparse(&lmeta);
     let is_dir = lmeta.is_dir() || (is_link && fs::metadata(&target).map(|m| m.is_dir()).unwrap_or(false));
     let kind = if is_dir { "dir" } else if is_link { "link" } else { "file" };
     let symlink_target = if is_link { fs::read_link(&target).ok().map(|p| p.to_string_lossy().into_owned()) } else { None };
-    let sha256 = if include_sha256 && lmeta.is_file() {
+    let sha256 = if include_sha256 && lmeta.is_file() && !is_link {
         if lmeta.len() > MAX_HASH_BYTES {
             return Err(AppError::bad_request("fileTooLarge", "File exceeds 256 MiB checksum cap."));
         }
@@ -260,8 +193,10 @@ pub fn stat_local_entry(raw_path: &str, include_sha256: bool) -> AppResult<Comma
 
 pub fn local_mkdir(parent_dir: &str, name: &str) -> AppResult<String> {
     let parent = validate_local_disk_path(parent_dir)?;
+    ensure_allowed_local_commander_path(&parent)?;
     let safe = validate_local_entry_name(name)?;
     let next = parent.join(safe);
+    ensure_allowed_local_commander_path(&next)?;
     fs::create_dir(&next)
         .map_err(|e| AppError::unavailable("localWriteFailed", format!("Could not create folder: {e}")))?;
     Ok(next.to_string_lossy().into_owned())
@@ -287,8 +222,8 @@ fn copy_recursive(src: &Path, dst: &Path, depth: u8) -> AppResult<()> {
         return Err(AppError::bad_request("depthLimit", "Directory nesting exceeds safe copy depth."));
     }
     let meta = fs::symlink_metadata(src)?;
-    if meta.file_type().is_symlink() {
-        return Err(AppError::bad_request("symlinkCopyBlocked", "Refusing to follow symlinks during local copy."));
+    if is_local_link_or_reparse(&meta) {
+        return Err(AppError::bad_request("symlinkCopyBlocked", "Refusing to follow symlinks or NTFS junctions during local copy."));
     }
     if meta.is_dir() {
         fs::create_dir_all(dst)?;
@@ -303,6 +238,9 @@ fn copy_recursive(src: &Path, dst: &Path, depth: u8) -> AppResult<()> {
 }
 
 fn check_local_copy_move_target(src: &Path, dst_dir: &Path, dst: &Path, overwrite: bool) -> AppResult<()> {
+    ensure_allowed_local_commander_path(src)?;
+    ensure_allowed_local_commander_path(dst_dir)?;
+    ensure_allowed_local_commander_path(dst)?;
     let src_meta = fs::symlink_metadata(src)
         .map_err(|e| AppError::not_found("notFound", format!("Source path not found: {e}")))?;
     let src_norm = normalize_for_compare(src);
@@ -319,10 +257,10 @@ fn check_local_copy_move_target(src: &Path, dst_dir: &Path, dst: &Path, overwrit
         if !overwrite {
             return Err(AppError::conflict("fileExists", "Destination already exists."));
         }
-        if dst_meta.is_dir() && !dst_meta.file_type().is_symlink() {
+        if dst_meta.is_dir() && !is_local_link_or_reparse(&dst_meta) {
             return Err(AppError::conflict("fileExists", "Cannot overwrite an existing directory."));
         }
-        if src_meta.is_dir() && !src_meta.file_type().is_symlink() {
+        if src_meta.is_dir() && !is_local_link_or_reparse(&src_meta) {
             return Err(AppError::conflict("fileExists", "Cannot overwrite an existing entry with a directory."));
         }
     }
@@ -331,7 +269,7 @@ fn check_local_copy_move_target(src: &Path, dst_dir: &Path, dst: &Path, overwrit
 
 fn remove_existing_non_dir_for_overwrite(dst: &Path) -> AppResult<()> {
     if let Ok(dm) = fs::symlink_metadata(dst) {
-        if dm.file_type().is_symlink() {
+        if is_local_link_or_reparse(&dm) {
             fs::remove_file(dst).or_else(|_| fs::remove_dir(dst))?;
         } else if !dm.is_dir() {
             fs::remove_file(dst)?;
@@ -372,13 +310,13 @@ pub fn local_delete(raw_path: &str) -> AppResult<()> {
     ensure_safe_local_delete(&target)?;
     let lmeta = fs::symlink_metadata(&target)
         .map_err(|e| AppError::not_found("notFound", format!("Path not found: {e}")))?;
-    if lmeta.is_dir() && !lmeta.file_type().is_symlink() {
+    if lmeta.is_dir() && !is_local_link_or_reparse(&lmeta) {
         fs::remove_dir_all(&target)
             .map_err(|e| AppError::unavailable("localWriteFailed", format!("Could not remove folder: {e}")))?;
-    } else if lmeta.file_type().is_symlink() {
+    } else if is_local_link_or_reparse(&lmeta) {
         fs::remove_file(&target)
             .or_else(|_| fs::remove_dir(&target))
-            .map_err(|e| AppError::unavailable("localWriteFailed", format!("Could not remove symlink: {e}")))?;
+            .map_err(|e| AppError::unavailable("localWriteFailed", format!("Could not remove symlink or junction: {e}")))?;
     } else {
         fs::remove_file(&target)
             .map_err(|e| AppError::unavailable("localWriteFailed", format!("Could not remove file: {e}")))?;

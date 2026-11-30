@@ -10,7 +10,7 @@ import uuid
 SOURCE = Path(__file__).resolve().parents[3] / "src" / "remote" / "actions"
 sys.path.insert(0, str(SOURCE))
 
-from contract import EffectNotStarted, Rejected, decode_request
+from contract import DefiniteFailure, EffectNotStarted, Rejected, decode_request
 from journal import Journal
 from production_policy import (
     FORBIDDEN_SERVICES, valid_local_probe_url, valid_production_targets,
@@ -240,6 +240,51 @@ class ProductionActionTests(unittest.TestCase):
                 })
             svc.recover_unclaimed(op_id)
             self.assertEqual((op_id, "aptRefresh"), host.launched[-1])
+
+    def test_definite_failure_and_stale_worker_retirement_avoid_permanent_host_busy(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            now = datetime(2026, 11, 30, 12, 0, tzinfo=timezone.utc)
+            host = FakeProductionHost()
+            host.clean_dpkg = True
+            host.can_retire_stale_unresolved = lambda: host.clean_dpkg
+            svc = ActionService(host, Journal(Path(tmp) / "journal.sqlite3"), clock=lambda: now)
+
+            ev = svc.handle({"protocol": 1, "verb": "inspect", "machineId": host.machine,
+                             "kind": "serviceRestart", "targets": ["pm2-gunbot.service"]})["evidence"]
+            op1 = str(uuid.uuid4())
+            svc.handle({"protocol": 1, "verb": "accept", "machineId": host.machine, "operationId": op1,
+                        "manifestHash": "1" * 64, "expiresAt": (now + timedelta(minutes=2)).isoformat(),
+                        "revision": ev["revision"]})
+            host.fail_perform = DefiniteFailure("commandFailed", "execution")
+            self.assertFalse(svc.worker(op1))
+            host.active_jobs.discard(op1)
+            self.assertEqual("failed", svc.handle({"protocol": 1, "verb": "status", "machineId": host.machine,
+                                                   "operationId": op1, "manifestHash": "1" * 64})["status"])
+
+            # Next operation succeeds immediately without hostBusy.
+            host.fail_perform = None
+            op2 = str(uuid.uuid4())
+            accepted = svc.handle({"protocol": 1, "verb": "accept", "machineId": host.machine, "operationId": op2,
+                                   "manifestHash": "2" * 64, "expiresAt": (now + timedelta(minutes=2)).isoformat(),
+                                   "revision": ev["revision"]})
+            self.assertEqual("accepted", accepted["status"])
+
+            # Simulate dead worker that left op2 in unknown state: retired when clean, blocked when dirty.
+            host.fail_perform = RuntimeError("worker crashed")
+            self.assertFalse(svc.worker(op2))
+            host.active_jobs.discard(op2)
+            host.clean_dpkg = False
+            op3 = str(uuid.uuid4())
+            with self.assertRaisesRegex(Rejected, "hostBusy"):
+                svc.handle({"protocol": 1, "verb": "accept", "machineId": host.machine, "operationId": op3,
+                            "manifestHash": "3" * 64, "expiresAt": (now + timedelta(minutes=2)).isoformat(),
+                            "revision": ev["revision"]})
+            host.clean_dpkg = True
+            host.fail_perform = None
+            accepted3 = svc.handle({"protocol": 1, "verb": "accept", "machineId": host.machine, "operationId": op3,
+                                    "manifestHash": "3" * 64, "expiresAt": (now + timedelta(minutes=2)).isoformat(),
+                                    "revision": ev["revision"]})
+            self.assertEqual("accepted", accepted3["status"])
 
 
 if __name__ == "__main__":

@@ -23,7 +23,8 @@ pub fn disconnect_reason(msg: u32, wparam: usize) -> Option<&'static str> {
 
 #[cfg_attr(not(windows), allow(dead_code))]
 fn disconnect_all_for_power(state: &AppState, reason: &'static str) {
-    state.teardown_all_sessions();
+    let teardown_reason = if reason == "suspend" { "system-suspend" } else { "power-locked" };
+    state.teardown_all_sessions(teardown_reason);
     state.emit("power-locked", serde_json::json!({ "reason": reason }));
 }
 
@@ -56,7 +57,11 @@ mod imp {
         if let Some(reason) = disconnect_reason(msg, wparam) {
             let state = slot().lock().ok().and_then(|g| g.clone());
             if let Some(state) = state {
-                std::thread::spawn(move || disconnect_all_for_power(&state, reason));
+                if reason == "suspend" {
+                    disconnect_all_for_power(&state, reason);
+                } else {
+                    std::thread::spawn(move || disconnect_all_for_power(&state, reason));
+                }
             }
         } else if msg == WM_DESTROY {
             WTSUnRegisterSessionNotification(hwnd);

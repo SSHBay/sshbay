@@ -4,6 +4,7 @@
 
 use crate::acl::ensure_private_dir;
 use crate::commander_local::validate_local_entry_name;
+use crate::commander_local_guard::{ensure_allowed_local_commander_path, is_local_link_or_reparse};
 use crate::commander_remote::{validate_remote_commander_path, validate_remote_segment};
 use crate::commander_stream::{stream_download, stream_upload, MAX_STREAM_BYTES};
 pub use crate::commander_types::TransferInfo;
@@ -173,6 +174,12 @@ impl TransferManager {
         overwrite: bool,
     ) -> AppResult<TransferInfo> {
         let src = validate_local_disk_path(local_path)?;
+        ensure_allowed_local_commander_path(&src)?;
+        let lmeta = std::fs::symlink_metadata(&src)
+            .map_err(|e| AppError::not_found("notFound", format!("Local file not found: {e}")))?;
+        if is_local_link_or_reparse(&lmeta) {
+            return Err(AppError::forbidden("symlinkBlocked", "Refusing to upload symlinks or NTFS reparse points."));
+        }
         let raw_name = src.file_name().and_then(|s| s.to_str()).unwrap_or("upload.bin");
         let safe_name = validate_remote_segment(raw_name)?;
         let label = src.to_string_lossy().into_owned();
@@ -293,17 +300,19 @@ impl TransferManager {
     ) -> AppResult<TransferInfo> {
         let rpath = validate_remote_commander_path(remote_path)?;
         let ldir = validate_local_disk_path(local_dir)?;
+        ensure_allowed_local_commander_path(&ldir)?;
         if !ldir.is_dir() {
             return Err(AppError::bad_request("notADirectory", "Target local directory does not exist."));
         }
         let raw_name = Path::new(&rpath).file_name().and_then(|s| s.to_str()).unwrap_or("download.bin");
         let safe_name = validate_local_entry_name(raw_name)?;
         let final_path = ldir.join(&safe_name);
+        ensure_allowed_local_commander_path(&final_path)?;
         if let Ok(meta) = std::fs::symlink_metadata(&final_path) {
             if !overwrite {
                 return Err(AppError::conflict("fileExists", "Local destination file already exists."));
             }
-            if meta.is_dir() && !meta.file_type().is_symlink() {
+            if meta.is_dir() && !is_local_link_or_reparse(&meta) {
                 return Err(AppError::conflict("fileExists", "Cannot overwrite an existing local directory."));
             }
         }
@@ -331,6 +340,7 @@ impl TransferManager {
             &rpath,
             &tmp_path,
             &final_path,
+            overwrite,
             cancel_rx,
             |bytes, total, status| self.update_bytes(&transfer_id, bytes, total, status),
         )

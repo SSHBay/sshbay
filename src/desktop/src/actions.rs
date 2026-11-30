@@ -407,6 +407,16 @@ impl ActionManager {
                 self.reconcilers.lock().unwrap().remove(&op.id);
                 return;
             }
+            if remote == "unknown" {
+                push_op_event(
+                    &mut op,
+                    "outcomeUnknown",
+                    "Remote helper reported an uncertain outcome after worker exit. Inspect service or dpkg state before retrying.".into(),
+                );
+                let _ = self.persist_operation(&op);
+                self.reconcilers.lock().unwrap().remove(&op.id);
+                return;
+            }
         }
         push_op_event(&mut op, "outcomeUnknown", "Reconciliation poll budget expired; verify status directly on host.".into());
         let _ = self.persist_operation(&op);

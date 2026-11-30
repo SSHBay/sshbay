@@ -91,6 +91,10 @@ impl AuthLimiter {
             entry.0 = entry.0.saturating_add(1);
         }
     }
+
+    pub fn clear(&mut self) {
+        self.entries.clear();
+    }
 }
 
 fn constant_time_eq(a: &str, b: &str) -> bool {
@@ -314,12 +318,20 @@ pub async fn handle_connection(
         }
         if matches!(
             req.cmd.as_str(),
-            "detach_tool_pane" | "focus_detached_pane" | "dock_tool_pane"
+            "detach_tool_pane"
+                | "focus_detached_pane"
+                | "dock_tool_pane"
+                | "install_app_update"
+                | "commander_local_mkdir"
+                | "commander_local_rename"
+                | "commander_local_copy"
+                | "commander_local_move"
+                | "commander_local_delete"
         ) {
             return write_json(
                 &mut stream,
                 403,
-                r#"{"code":"desktopOnlyCommand","message":"Detached window controls are only available in the SSHBay desktop app."}"#,
+                r#"{"code":"desktopOnlyCommand","message":"Desktop-only operation is blocked in browser Web Access."}"#,
                 port,
             )
             .await;
@@ -348,6 +360,8 @@ async fn serve_static(
 ) -> std::io::Result<()> {
     let rel = if path == "/" || path == "/index.html" {
         "index.html"
+    } else if path == "/favicon.svg" {
+        "favicon.svg"
     } else if let Some(asset) = path.strip_prefix("/assets/") {
         if asset.len() > 160
             || asset.contains("..")

@@ -123,7 +123,7 @@ pub async fn collect_host_diagnostics(
     if !profile.access.view {
         return Err(AppError::forbidden("viewDenied", "View access is required to inspect host diagnostics."));
     }
-    let (binding, target, _) = observations.verified_binding(server_id)?;
+    let (binding, target) = crate::commander_types::verified_fresh_binding(observations, server_id).await?;
     let lease = acquire_pinned_known_hosts(data_dir, &binding, &target.host_key)?;
     let out = run_ssh(&binding, Some(&lease.path), &wrap_python(DIAG_PY), None, Duration::from_secs(24), 128 * 1024).await?;
     if out.host_key.as_deref() != Some(target.host_key.as_str()) {

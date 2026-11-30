@@ -152,3 +152,11 @@ class Journal:
                                (status, int(status == "completed"), operation_id))
             self.event(connection, operation_id, status, detail)
             return self.row(connection, operation_id)
+
+    def retire_dead_unresolved(self, operation_id, detail):
+        with self.transaction() as connection:
+            item = self.row(connection, operation_id)
+            require(item is not None and item["status"] in UNRESOLVED, "invalidTransition")
+            connection.execute("UPDATE operations SET status='failed',verified=0 WHERE id=?", (operation_id,))
+            self.event(connection, operation_id, "failed", detail)
+            return self.row(connection, operation_id)

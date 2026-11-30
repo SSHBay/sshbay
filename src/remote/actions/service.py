@@ -2,8 +2,8 @@
 
 from datetime import datetime, timezone
 
-from contract import (KINDS, PACKAGE, SERVICE, UBUNTU_PACKAGE, EffectNotStarted, Rejected, canonical, decode_revision,
-                      digest, encode_revision, expiry, failure_detail, require)
+from contract import (KINDS, PACKAGE, SERVICE, UBUNTU_PACKAGE, DefiniteFailure, EffectNotStarted, Rejected, canonical,
+                      decode_revision, digest, encode_revision, expiry, failure_detail, require)
 
 
 class ActionService:
@@ -100,6 +100,17 @@ class ActionService:
             if existing:
                 item, _ = self.journal.accept(request)
                 return self.reply(item)
+            if self.production:
+                can_retire = getattr(self.host, "can_retire_stale_unresolved", None)
+                if callable(can_retire):
+                    for row in self.journal.unresolved():
+                        if (row["id"] != request["operationId"]
+                                and self.host.job_active(row["id"]) is False
+                                and can_retire()):
+                            self.journal.retire_dead_unresolved(
+                                row["id"],
+                                failure_detail(Rejected("unexpectedFailure"), "execution", True),
+                            )
             expiry(request["expiresAt"], self.clock())
             manifest = self.check_manifest(request)
             manifest_kind = manifest["kind"]
@@ -151,6 +162,9 @@ class ActionService:
                 self.host.perform(manifest)
             except EffectNotStarted as error:
                 self.journal.finish(operation_id, "failed", failure_detail(error, "preconditions", False))
+                return False
+            except DefiniteFailure as error:
+                self.journal.finish(operation_id, "failed", failure_detail(error, error.stage, True))
                 return False
             except Exception as error:
                 self.journal.finish(operation_id, "unknown", failure_detail(error, "execution", True))

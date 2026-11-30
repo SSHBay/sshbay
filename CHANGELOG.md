@@ -4,7 +4,7 @@ All notable changes to **SSHBay Open Source** will be documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.1.0] - 2026-11-30
 
 ### Added
 - **One-line per-platform installers & Windows `.msi` package support**:
@@ -28,6 +28,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Brand & documentation polish (`WEB-03`):
   - New **Terminal Bay** Windows application icon suite (`sshbay.ico`, PNG icons, SVG favicon, sidebar brand mark).
   - Updated `README.md` with badges and reproducible Playwright screenshots (`scripts/Capture-DocsScreenshots.mjs`), `docs/QUICKSTART.md`, and this `CHANGELOG.md`.
+
+### Security
+- Hardened `ProxyJump (-J)` hop chains into nested `-o ProxyCommand` invocations enforcing `-F none`, `BatchMode=yes`, `StrictHostKeyChecking=yes`, and hashed `known_hosts` lookup via `ssh-keygen -F` on every hop.
+- Blocked all local `SSHBay Commander` operations inside `~/.ssh` and `%LOCALAPPDATA%\SSHBay` (including via NTFS junctions and symlinks), and restricted deletes on filesystem roots and protected OS directories.
+- Bound spawned OpenSSH and `mstsc.exe` child processes to a Win32 Job Object (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`), added startup cleanup for interrupted RDP operations, applied private user ACLs to `control.sqlite3*` and `web-server.json`, and blocked `install_app_update` plus local Commander mutations in browser Web Access.
+- Improved Ubuntu production action helper reliability with `DefiniteFailure` classification, stale unresolved operation retirement when `dpkg --audit` is clean, TLS SNI on loopback HTTPS probes, and preservation of configured `localProbes` across helper upgrades.
+- Upgraded bundled SQLite via `rusqlite 0.43` (`libsqlite3-sys 0.40`) to address `CVE-2026-119375` (`RUSTSEC-2026-0459`).
 
 ### Changed
 - SQLite schema version bumped to `user_version = 3` with automatic, data-preserving migrations adding optional `direct_*` columns and RDP profiles.

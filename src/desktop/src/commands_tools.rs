@@ -70,7 +70,11 @@ pub async fn dispatch_tools(state: Arc<AppState>, cmd: &str, args: Value) -> Opt
             let db_path = state.data_dir.join("control.sqlite3");
             let res = backup::import_workspace_backup(&state.store, &state.prefs, &db_path, args)
                 .map(|r| serde_json::to_value(r).unwrap_or(Value::Null));
-            if res.is_ok() { state.emit("fleet-changed", json!({})); }
+            if res.is_ok() {
+                state.emit("fleet-changed", json!({}));
+                state.emit("rdp-profiles-changed", json!({}));
+                state.emit("snippets-changed", json!({}));
+            }
             Some(res)
         }
         "get_ui_prefs" => {

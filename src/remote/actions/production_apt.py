@@ -4,7 +4,7 @@ from contextlib import contextmanager
 import hashlib
 from pathlib import Path
 
-from contract import EffectNotStarted, Rejected, require
+from contract import DefiniteFailure, EffectNotStarted, Rejected, require
 from linux_host import file_hash, root_path, run
 from production_policy import validate_production_transaction
 
@@ -134,7 +134,8 @@ class ProductionAptBackend:
                 if (self.holds(cache) == manifest["baseline"]["holds"]
                         and self.sources_hash() == manifest["baseline"]["aptSourcesSha256"]):
                     raise EffectNotStarted(error.code, "execution") from error
-            except EffectNotStarted:
+                raise DefiniteFailure(error.code, "execution") from error
+            except (EffectNotStarted, DefiniteFailure):
                 raise
             except Rejected:
                 pass
@@ -161,16 +162,26 @@ class ProductionAptBackend:
             "-o", "Dpkg::Options::=--force-confdef", "-o", "Dpkg::Options::=--force-confold",
             "install", "--", *specs,
         ]
-        run(command, timeout=240, output_limit=1024 * 1024)
-        added = [row["name"] for row in rows if row["effect"] == "add"]
-        if added:
-            run(["/usr/bin/apt-mark", "auto", "--", *added], timeout=30, output_limit=65536)
-        self.require_clean_dpkg()
-        cache = self._open_readonly_cache()
-        require(self.holds(cache) == manifest["baseline"]["holds"], "verificationFailed")
-        for row in rows:
-            require(row["name"] in cache, "verificationFailed")
-            pkg = cache[row["name"]]
-            require(pkg.installed is not None and pkg.installed.version == row["candidateVersion"],
-                    "verificationFailed")
-            require(pkg._pkg.current_state == self.pkg.CURSTATE_INSTALLED, "verificationFailed")
+        try:
+            run(command, timeout=240, output_limit=1024 * 1024)
+            added = [row["name"] for row in rows if row["effect"] == "add"]
+            if added:
+                run(["/usr/bin/apt-mark", "auto", "--", *added], timeout=30, output_limit=65536)
+            self.require_clean_dpkg()
+            cache = self._open_readonly_cache()
+            require(self.holds(cache) == manifest["baseline"]["holds"], "verificationFailed")
+            for row in rows:
+                require(row["name"] in cache, "verificationFailed")
+                pkg = cache[row["name"]]
+                require(pkg.installed is not None and pkg.installed.version == row["candidateVersion"],
+                        "verificationFailed")
+                require(pkg._pkg.current_state == self.pkg.CURSTATE_INSTALLED, "verificationFailed")
+        except Rejected as error:
+            try:
+                self.require_clean_dpkg()
+                raise DefiniteFailure(error.code, "execution") from error
+            except DefiniteFailure:
+                raise
+            except Rejected:
+                pass
+            raise

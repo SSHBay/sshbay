@@ -191,7 +191,10 @@ pub async fn dispatch_wave2(state: Arc<AppState>, cmd: &str, args: Value) -> Opt
                 state
                     .rdp_store
                     .save_profile(input.id.as_deref(), input.profile)
-                    .map(|v| serde_json::to_value(v).unwrap_or(Value::Null)),
+                    .map(|v| {
+                        state.emit("rdp-profiles-changed", json!({ "profileId": v.id }));
+                        serde_json::to_value(v).unwrap_or(Value::Null)
+                    }),
             )
         }
         "delete_rdp_profile" => {
@@ -200,7 +203,12 @@ pub async fn dispatch_wave2(state: Arc<AppState>, cmd: &str, args: Value) -> Opt
             struct Input { id: String }
             let input: Input = match parse(args) { Ok(v) => v, Err(e) => return Some(Err(e)) };
             state.rdp.stop_for_profile(&input.id);
-            Some(state.rdp_store.delete_profile(&input.id).map(|deleted| json!({ "deleted": deleted })))
+            Some(state.rdp_store.delete_profile(&input.id).map(|deleted| {
+                if deleted {
+                    state.emit("rdp-profiles-changed", json!({ "profileId": input.id }));
+                }
+                json!({ "deleted": deleted })
+            }))
         }
         "list_rdp_sessions" => {
             Some(Ok(serde_json::to_value(state.rdp.list_sessions()).unwrap_or(Value::Array(vec![]))))

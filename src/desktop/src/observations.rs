@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use tokio::sync::{broadcast, Notify};
 use tokio::task::JoinHandle;
@@ -85,12 +86,16 @@ pub struct ObservationManager {
     sessions: Arc<Mutex<HashMap<String, LiveSession>>>,
     diagnostics: Arc<Mutex<HashMap<String, ConnectionState>>>,
     sample_hook: Mutex<Option<SampleHook>>,
+    teardown_epoch: Mutex<Arc<AtomicU64>>,
 }
 
 impl ObservationManager {
     pub fn new(data_dir: PathBuf, store: Arc<Store>, events_tx: broadcast::Sender<(String, Value)>) -> Self {
-        Self { data_dir, store, events_tx, sessions: Arc::new(Mutex::new(HashMap::new())), diagnostics: Arc::new(Mutex::new(HashMap::new())), sample_hook: Mutex::new(None) }
+        Self { data_dir, store, events_tx, sessions: Arc::new(Mutex::new(HashMap::new())), diagnostics: Arc::new(Mutex::new(HashMap::new())), sample_hook: Mutex::new(None), teardown_epoch: Mutex::new(Arc::new(AtomicU64::new(0))) }
     }
+
+    pub fn set_teardown_epoch(&self, epoch: Arc<AtomicU64>) { *self.teardown_epoch.lock().unwrap() = epoch; }
+    fn current_epoch(&self) -> u64 { self.teardown_epoch.lock().unwrap().load(Ordering::SeqCst) }
 
     pub fn set_sample_hook(&self, hook: SampleHook) {
         *self.sample_hook.lock().unwrap() = Some(hook);
@@ -156,6 +161,7 @@ impl ObservationManager {
         if !profile.access.view {
             return Err(AppError::forbidden("viewDenied", "View access is disabled for this server."));
         }
+        let epoch = self.current_epoch();
         self.disconnect(server_id);
         let attempt_id = Uuid::new_v4().to_string();
         {
@@ -254,7 +260,9 @@ impl ObservationManager {
 
         {
             let mut diag = self.diagnostics.lock().unwrap();
-            if diag.get(server_id).and_then(|c| c.revision.as_deref()) != Some(attempt_id.as_str()) {
+            if self.current_epoch() != epoch
+                || diag.get(server_id).and_then(|c| c.revision.as_deref()) != Some(attempt_id.as_str())
+            {
                 task.abort();
                 return Err(AppError::conflict("connectCancelled", "Connection attempt was cancelled."));
             }
@@ -299,7 +307,10 @@ impl ObservationManager {
     }
 
     pub fn disconnect_all(&self) {
-        let ids: Vec<String> = self.sessions.lock().unwrap().keys().cloned().collect();
+        let mut ids: Vec<String> = self.sessions.lock().unwrap().keys().cloned().collect();
+        for id in self.diagnostics.lock().unwrap().keys() {
+            if !ids.contains(id) { ids.push(id.clone()); }
+        }
         for id in ids {
             self.disconnect(&id);
         }

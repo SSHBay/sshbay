@@ -197,7 +197,7 @@ impl TunnelManager {
         cmd.arg("-N");
         cmd.arg(flag).arg(&spec);
         let mut target_args = Vec::new();
-        fresh.push_target_args(&mut target_args);
+        fresh.push_target_args_with_lease(&mut target_args, Some(&lease.path))?;
         cmd.args(target_args);
         cmd.stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -216,6 +216,7 @@ impl TunnelManager {
         let mut child = cmd
             .spawn()
             .map_err(|_| AppError::unavailable("nativeClientUnavailable", "Could not start SSH tunnel process."))?;
+        crate::job_object::assign_child_to_job(child.id());
 
         // Continuously drain stderr so the OS pipe buffer can never fill and deadlock long-lived tunnels.
         if let Some(mut stderr) = child.stderr.take() {

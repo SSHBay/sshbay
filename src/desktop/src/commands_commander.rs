@@ -29,7 +29,12 @@ pub async fn dispatch_commander(state: Arc<AppState>, cmd: &str, args: Value) ->
             #[serde(rename_all = "camelCase")]
             struct Input { path: String, #[serde(default)] include_sha256: bool }
             let input: Input = match parse(args) { Ok(v) => v, Err(e) => return Some(Err(e)) };
-            Some(commander_local::stat_local_entry(&input.path, input.include_sha256).map(|v| serde_json::to_value(v).unwrap_or(Value::Null)))
+            let res = tokio::task::spawn_blocking(move || commander_local::stat_local_entry(&input.path, input.include_sha256))
+                .await
+                .map_err(|e| AppError::internal(format!("Local stat task failed: {e}")))
+                .and_then(|r| r)
+                .map(|v| serde_json::to_value(v).unwrap_or(Value::Null));
+            Some(res)
         }
         "commander_local_mkdir" => {
             #[derive(Deserialize)]
@@ -50,21 +55,36 @@ pub async fn dispatch_commander(state: Arc<AppState>, cmd: &str, args: Value) ->
             #[serde(rename_all = "camelCase")]
             struct Input { src_path: String, dest_dir: String, #[serde(default)] overwrite: bool }
             let input: Input = match parse(args) { Ok(v) => v, Err(e) => return Some(Err(e)) };
-            Some(commander_local::local_copy(&input.src_path, &input.dest_dir, input.overwrite).map(|p| json!({ "path": p })))
+            let res = tokio::task::spawn_blocking(move || commander_local::local_copy(&input.src_path, &input.dest_dir, input.overwrite))
+                .await
+                .map_err(|e| AppError::internal(format!("Local copy task failed: {e}")))
+                .and_then(|r| r)
+                .map(|p| json!({ "path": p }));
+            Some(res)
         }
         "commander_local_move" => {
             #[derive(Deserialize)]
             #[serde(rename_all = "camelCase")]
             struct Input { src_path: String, dest_dir: String, #[serde(default)] overwrite: bool }
             let input: Input = match parse(args) { Ok(v) => v, Err(e) => return Some(Err(e)) };
-            Some(commander_local::local_move(&input.src_path, &input.dest_dir, input.overwrite).map(|p| json!({ "path": p })))
+            let res = tokio::task::spawn_blocking(move || commander_local::local_move(&input.src_path, &input.dest_dir, input.overwrite))
+                .await
+                .map_err(|e| AppError::internal(format!("Local move task failed: {e}")))
+                .and_then(|r| r)
+                .map(|p| json!({ "path": p }));
+            Some(res)
         }
         "commander_local_delete" => {
             #[derive(Deserialize)]
             #[serde(rename_all = "camelCase")]
             struct Input { path: String }
             let input: Input = match parse(args) { Ok(v) => v, Err(e) => return Some(Err(e)) };
-            Some(commander_local::local_delete(&input.path).map(|()| json!({ "deleted": true })))
+            let res = tokio::task::spawn_blocking(move || commander_local::local_delete(&input.path))
+                .await
+                .map_err(|e| AppError::internal(format!("Local delete task failed: {e}")))
+                .and_then(|r| r)
+                .map(|()| json!({ "deleted": true }));
+            Some(res)
         }
         "commander_list_remote" => {
             #[derive(Deserialize)]

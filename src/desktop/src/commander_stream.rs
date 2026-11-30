@@ -155,6 +155,7 @@ pub async fn stream_download<F>(
     remote_path: &str,
     tmp_path: &Path,
     final_path: &Path,
+    overwrite: bool,
     mut cancel_rx: oneshot::Receiver<()>,
     on_progress: F,
 ) -> AppResult<(u64, String)>
@@ -263,6 +264,51 @@ where
     let remote_sha = tr.get("sha256").and_then(Value::as_str).unwrap_or("");
     let local_sha = hex::encode(hasher.finalize());
     verify_sha256_match(remote_sha, &local_sha, "Downloaded file")?;
-    std::fs::rename(tmp_path, final_path)?;
+    finalize_download_file(tmp_path, final_path, overwrite)?;
     Ok((received, local_sha))
+}
+
+fn finalize_download_file(tmp_path: &Path, final_path: &Path, overwrite: bool) -> AppResult<()> {
+    if overwrite {
+        if let Ok(meta) = std::fs::symlink_metadata(final_path) {
+            if meta.is_dir() && !crate::commander_local_guard::is_local_link_or_reparse(&meta) {
+                return Err(AppError::conflict("fileExists", "Cannot overwrite an existing local directory."));
+            }
+            if crate::commander_local_guard::is_local_link_or_reparse(&meta) {
+                std::fs::remove_file(final_path).or_else(|_| std::fs::remove_dir(final_path))?;
+            }
+        }
+        std::fs::rename(tmp_path, final_path)?;
+        return Ok(());
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS, ERROR_FILE_EXISTS};
+        use windows_sys::Win32::Storage::FileSystem::MoveFileExW;
+        let src_w: Vec<u16> = tmp_path.as_os_str().encode_wide().chain(Some(0)).collect();
+        let dst_w: Vec<u16> = final_path.as_os_str().encode_wide().chain(Some(0)).collect();
+        let ok = unsafe { MoveFileExW(src_w.as_ptr(), dst_w.as_ptr(), 0) };
+        if ok == 0 {
+            let code = unsafe { GetLastError() };
+            if code == ERROR_ALREADY_EXISTS || code == ERROR_FILE_EXISTS {
+                return Err(AppError::conflict("fileExists", "Local destination file already exists."));
+            }
+            return Err(std::io::Error::from_raw_os_error(code as i32).into());
+        }
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        match std::fs::hard_link(tmp_path, final_path) {
+            Ok(()) => {
+                let _ = std::fs::remove_file(tmp_path);
+                Ok(())
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                Err(AppError::conflict("fileExists", "Local destination file already exists."))
+            }
+            Err(e) => Err(e.into()),
+        }
+    }
 }
