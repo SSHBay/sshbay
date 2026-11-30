@@ -35,22 +35,35 @@ export function isDetachedWindowUrl(): boolean {
   return new URLSearchParams(window.location.search).get("detached") === "1";
 }
 
+const SAFE_ID_RE = /^[A-Za-z0-9._:@/-]{1,160}$/;
+const SAFE_LABEL_RE = /^pane-[a-z0-9-]{1,59}$/;
+
+function cleanQueryToken(raw: string | null, pattern = SAFE_ID_RE): string | undefined {
+  if (!raw) return undefined;
+  const trimmed = raw.trim();
+  return pattern.test(trimmed) ? trimmed : undefined;
+}
+
 export function parseDetachedParams(): DetachedWindowParams | null {
   const qs = new URLSearchParams(window.location.search);
   if (qs.get("detached") !== "1") return null;
   const rawPane = qs.get("pane");
-  const serverId = qs.get("serverId") ?? "";
-  const label = qs.get("label") ?? "";
+  const serverId = cleanQueryToken(qs.get("serverId"));
   if (!serverId || (rawPane !== "terminal" && rawPane !== "files" && rawPane !== "logs" && rawPane !== "network")) {
     return null;
   }
+  const label = cleanQueryToken(qs.get("label"), SAFE_LABEL_RE) ?? `pane-${rawPane}-${serverId.slice(0, 8).toLowerCase()}`;
+  const rawKind = qs.get("targetKind");
+  const targetKind = rawKind === "systemd" || rawKind === "container" ? rawKind : undefined;
+  const rawRuntime = qs.get("runtime");
+  const runtime = rawRuntime === "docker" || rawRuntime === "podman" ? rawRuntime : undefined;
   return {
-    label: label || `pane-${rawPane}-${serverId.slice(0, 8)}`,
+    label,
     pane: rawPane,
     serverId,
-    targetKind: qs.get("targetKind") || undefined,
-    targetId: qs.get("targetId") || undefined,
-    runtime: qs.get("runtime") || undefined,
+    targetKind,
+    targetId: cleanQueryToken(qs.get("targetId")),
+    runtime,
   };
 }
 

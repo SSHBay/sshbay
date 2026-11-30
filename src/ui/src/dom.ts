@@ -36,10 +36,10 @@ export function el<K extends keyof HTMLElementTagNameMap>(
 export function append(parent: Node, children: Child[]): void {
   for (const child of children) {
     if (child === undefined || child === null || child === false) continue;
-    if (typeof child === "string" || typeof child === "number") {
-      parent.appendChild(document.createTextNode(String(child)));
-    } else {
+    if (child instanceof Node) {
       parent.appendChild(child);
+    } else {
+      parent.appendChild(document.createTextNode(String(child)));
     }
   }
 }
