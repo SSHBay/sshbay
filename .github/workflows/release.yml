@@ -19,9 +19,15 @@ jobs:
           cache: npm
           cache-dependency-path: src/ui/package-lock.json
       - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
 
       - run: npm --prefix src/ui ci
       - run: npm --prefix src/ui run build
+
+      - name: Fetch Cargo dependencies for offline license audit
+        run: cargo fetch --locked --manifest-path src/desktop/Cargo.toml
 
       - name: Verify release gates before packaging
         shell: pwsh
