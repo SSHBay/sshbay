@@ -131,10 +131,14 @@ pub fn run_with_context(
                     .get(rel.to_string())
                     .map(|a| a.bytes.to_vec())
             });
-            let list = ext_mutex.lock().unwrap().take().unwrap_or_default();
+            let list = ext_mutex.lock().unwrap_or_else(|e| e.into_inner()).take().unwrap_or_default();
             let app_state = AppState::initialize_with_extensions(web_root, Some(asset_loader), list)
                 .map_err(|e| std::io::Error::other(e.to_string()))?;
             let _ = app_state.app_handle.set(app.handle().clone());
+            let state_bg = app_state.clone();
+            tauri::async_runtime::spawn(async move {
+                state_bg.extensions.start_background(state_bg.extension_context());
+            });
 
             let handle = app.handle().clone();
             let mut rx = app_state.events_tx.subscribe();

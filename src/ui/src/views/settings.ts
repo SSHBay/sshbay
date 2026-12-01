@@ -61,6 +61,7 @@ export function renderSettingsView(
   proLastExport: AuditExportResult | null,
   extra: SettingsExtraState,
   cb: SettingsCallbacks,
+  extraSections: HTMLElement[] = [],
 ): HTMLElement {
   const enabled = web?.enabled ?? false;
   const portInput = el("input", {
@@ -340,7 +341,7 @@ export function renderSettingsView(
     ? renderProSettingsSections(proStatus, proWebhooks, proLastExport, cb)
     : [editionGroup];
 
-  return el("div", { className: "main-inner" }, webGroup, alertsGroup, appearanceGroup, retentionGroup, updaterGroup, backupGroup, ...proOrEditionSections, renderInlineHelp("settings"));
+  return el("div", { className: "main-inner" }, webGroup, alertsGroup, appearanceGroup, retentionGroup, updaterGroup, backupGroup, ...proOrEditionSections, ...extraSections, renderInlineHelp("settings"));
 }
 
 function clampPct(raw: string, fallback: number): number {

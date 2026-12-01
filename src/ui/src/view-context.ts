@@ -5,6 +5,7 @@ import { createInitialCommanderState, type CommanderState } from "./commander-ty
 import type { DetachedPaneInfo, DetachedPaneKind } from "./detached-pane";
 import { FALLBACK_EDITION_INFO } from "./pro-catalog";
 import type { AddServerTab } from "./server-import";
+import { UiExtensionRegistry } from "./ui-extensions";
 import type {
   AlertThresholds,
   AppUpdateCheckResult,
@@ -110,6 +111,7 @@ export interface RouterContext {
   backupBusy: boolean;
   edition: EditionInfo;
   extensions: ExtensionDescriptor[];
+  uiExtensions: UiExtensionRegistry;
   proStatus: ProStatus | null;
   proWebhooks: ProWebhook[];
   proLastExport: AuditExportResult | null;
@@ -118,7 +120,7 @@ export interface RouterContext {
 
 export interface RouterActions {
   render: () => void;
-  renderBody: () => void;
+  renderBody: (fromBackground?: boolean) => void;
   navigate: (view: ViewId, serverId?: string) => void;
   flash: (tone: "ok" | "err" | "warn", text: string, err?: unknown) => void;
   setTheme: (theme: ThemePref) => void;
@@ -218,6 +220,7 @@ export function createInitialContext(theme: ThemePref, timezone: TimezonePref = 
     backupBusy: false,
     edition: FALLBACK_EDITION_INFO,
     extensions: [],
+    uiExtensions: UiExtensionRegistry.empty(),
     proStatus: null,
     proWebhooks: [],
     proLastExport: null,

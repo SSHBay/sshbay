@@ -71,9 +71,14 @@ const ICONS: Record<string, string> = {
   help: "M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3m.08 4h.01M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z",
   network: "M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20ZM2 12h20M12 2a15 15 0 0 1 4 10 15 15 0 0 1-4 10 15 15 0 0 1-4-10 15 15 0 0 1 4-10Z",
   pro: "M12 3l2.6 5.8L21 9.7l-4.6 4.4 1.1 6.3L12 17.4l-5.5 3 1.1-6.3L3 9.7l6.4-.9L12 3Z",
+  layers: "M12 3 3 7.5 12 12l9-4.5L12 3ZM3 12l9 4.5 9-4.5M3 16.5 12 21l9-4.5",
+  bell: "M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9ZM13.73 21a2 2 0 0 1-3.46 0",
+  chart: "M4 19h16M7 16V9M12 16V5M17 16v-4",
 };
 
-export function icon(name: keyof typeof ICONS, size = 16): SVGSVGElement {
+export type IconName = keyof typeof ICONS;
+
+export function icon(name: IconName, size = 16): SVGSVGElement {
   const ns = "http://www.w3.org/2000/svg";
   const svg = document.createElementNS(ns, "svg");
   svg.setAttribute("width", String(size));

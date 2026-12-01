@@ -63,22 +63,23 @@ impl AppState {
             events_tx.clone(),
         ));
         observations.set_teardown_epoch(teardown_epoch.clone());
-        let ext_ctx = ExtensionContext {
-            data_dir: data_dir.clone(),
-            store: store.clone(),
-            prefs: prefs.clone(),
-            events_tx: events_tx.clone(),
-        };
-        let ext_ref = extensions.clone();
-        observations.set_sample_hook(Arc::new(move |ev| {
-            ext_ref.notify_metric_sample(ext_ctx.clone(), ev);
-        }));
         let actions = Arc::new(ActionManager::new(
             data_dir.clone(),
             store.clone(),
             observations.clone(),
             events_tx.clone(),
         ));
+        let ext_ctx = ExtensionContext::new(
+            data_dir.clone(),
+            store.clone(),
+            prefs.clone(),
+            events_tx.clone(),
+        )
+        .with_managers(observations.clone(), actions.clone());
+        let ext_ref = extensions.clone();
+        observations.set_sample_hook(Arc::new(move |ev| {
+            ext_ref.notify_metric_sample(ext_ctx.clone(), ev);
+        }));
         let terminals = Arc::new(TerminalManager::new(
             data_dir.clone(),
             store.clone(),
@@ -163,12 +164,13 @@ impl AppState {
     }
 
     pub fn extension_context(&self) -> ExtensionContext {
-        ExtensionContext {
-            data_dir: self.data_dir.clone(),
-            store: self.store.clone(),
-            prefs: self.prefs.clone(),
-            events_tx: self.events_tx.clone(),
-        }
+        ExtensionContext::new(
+            self.data_dir.clone(),
+            self.store.clone(),
+            self.prefs.clone(),
+            self.events_tx.clone(),
+        )
+        .with_managers(self.observations.clone(), self.actions.clone())
     }
 
     pub fn emit(&self, event: &str, payload: Value) {

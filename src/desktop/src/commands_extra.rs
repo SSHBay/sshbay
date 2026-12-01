@@ -243,7 +243,10 @@ pub async fn dispatch_extra(state: Arc<AppState>, cmd: &str, args: Value) -> Opt
             };
             Some(open_url_in_browser(&url).map(|()| json!({ "opened": true })))
         }
-        "get_edition_info" => Some(Ok(serde_json::to_value(edition::edition_info()).unwrap_or(Value::Null))),
+        "get_edition_info" => Some(Ok(
+            serde_json::to_value(state.extensions.edition_info(&state.extension_context()))
+                .unwrap_or(Value::Null),
+        )),
         "open_external_link" => {
             #[derive(Deserialize)]
             #[serde(rename_all = "camelCase")]

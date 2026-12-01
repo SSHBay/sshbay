@@ -14,7 +14,13 @@ function statusBadge(status: FeatureAvailability): HTMLElement {
     : statusPill("muted", "Planned");
 }
 
-export function renderProView(edition: EditionInfo, cb: ProCallbacks): HTMLElement {
+export function renderProView(
+  edition: EditionInfo,
+  cb: ProCallbacks,
+  overrides?: Record<string, FeatureAvailability>,
+): HTMLElement {
+  const hasAvailable = Boolean(overrides && Object.values(overrides).some((v) => v === "available"));
+  const isProBuild = edition.edition === "pro" && hasAvailable;
   const heroCard = el(
     "section",
     { className: "card" },
@@ -25,9 +31,15 @@ export function renderProView(edition: EditionInfo, cb: ProCallbacks): HTMLEleme
         "div",
         null,
         el("h2", null, "SSHBay Pro"),
-        el("div", { className: "muted" }, "Planned commercial edition built on top of SSHBay Open Source"),
+        el(
+          "div",
+          { className: "muted" },
+          isProBuild
+            ? "Commercial edition built on top of SSHBay Open Source"
+            : "Planned commercial edition built on top of SSHBay Open Source",
+        ),
       ),
-      statusPill("accent", "Planned"),
+      statusPill(isProBuild ? "ok" : "accent", isProBuild ? "Active Edition" : "Planned"),
     ),
     el(
       "p",
@@ -37,7 +49,9 @@ export function renderProView(edition: EditionInfo, cb: ProCallbacks): HTMLEleme
     el(
       "p",
       { className: "muted" },
-      "No Pro-exclusive feature is shipped yet; every Pro capability listed below is clearly marked Planned until built and verified.",
+      isProBuild
+        ? "Implemented Pro modules are marked Available below; upcoming roadmap capabilities remain marked Planned."
+        : "No Pro-exclusive feature is shipped yet; every Pro capability listed below is clearly marked Planned until built and verified.",
     ),
     el(
       "div",
@@ -77,7 +91,7 @@ export function renderProView(edition: EditionInfo, cb: ProCallbacks): HTMLEleme
     el(
       "div",
       { className: "card-head" },
-      el("h2", null, "Planned Pro capabilities"),
+      el("h2", null, isProBuild ? "SSHBay Pro capabilities" : "Planned Pro capabilities"),
       el("span", { className: "muted" }, "Prioritized for recurring operational time savings"),
     ),
     el(
@@ -91,7 +105,7 @@ export function renderProView(edition: EditionInfo, cb: ProCallbacks): HTMLEleme
             "div",
             { className: "card-head" },
             el("h3", null, item.title),
-            statusBadge(item.status),
+            statusBadge(overrides?.[item.id] ?? item.status),
           ),
           el("p", null, item.summary),
           el("p", { className: "muted" }, el("strong", null, "Practical value: "), item.practicalValue),
@@ -137,7 +151,7 @@ export function renderProView(edition: EditionInfo, cb: ProCallbacks): HTMLEleme
               el("td", null, el("strong", null, row.area)),
               el("td", null, row.openSource),
               el("td", null, row.pro),
-              el("td", null, statusBadge(row.proStatus)),
+              el("td", null, statusBadge(overrides?.[row.area] ?? row.proStatus)),
             ),
           ),
         ),

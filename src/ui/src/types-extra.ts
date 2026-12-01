@@ -13,6 +13,7 @@ export interface ProStatus {
   expiresAt: string | null;
   retentionDays: number;
   features: string[];
+  statusNote?: string | null;
 }
 
 export interface ProWebhook {

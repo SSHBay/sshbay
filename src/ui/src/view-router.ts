@@ -7,6 +7,7 @@ import { findDetachedPane, renderDetachButton, renderDetachedPlaceholder } from 
 import { el, isProductionTag } from "./dom";
 import { buildRdpPanelCallbacks, loadRdpStateOp } from "./rdp-ops";
 import type { LiveServerSnapshot, MetricHistoryResponse, MetricRange } from "./types";
+import { makeExtensionHost } from "./ui-extensions";
 import {
   toExtraHost,
   type RouterActions,
@@ -72,6 +73,14 @@ export async function loadProExtras(ctx: RouterContext, onDone: () => void): Pro
 }
 
 export function renderActiveView(ctx: RouterContext, act: RouterActions): HTMLElement {
+  const extHost = makeExtensionHost(ctx, act);
+  const extView = ctx.uiExtensions.findView(ctx.view);
+  if (extView) {
+    if (!extView.isGlobal && (!ctx.detail || ctx.detail.snapshot.profile.id !== ctx.serverId)) {
+      return el("div", { className: "card" }, el("div", { className: "empty-state" }, el("strong", null, "Loading server details...")));
+    }
+    return ctx.uiExtensions.renderView(extView, extHost);
+  }
   const buildRdpCard = (scopedServerId?: string | null) =>
     renderRdpWorkspaceCard({
       profiles: ctx.rdpProfiles,
@@ -114,10 +123,14 @@ export function renderActiveView(ctx: RouterContext, act: RouterActions): HTMLEl
   }
 
   if (ctx.view === "pro") {
-    return renderProView(ctx.edition, {
-      onOpenProUrl: act.openProUrl,
-      onNavigate: (v) => act.navigate(v),
-    });
+    return renderProView(
+      ctx.edition,
+      {
+        onOpenProUrl: act.openProUrl,
+        onNavigate: (v) => act.navigate(v),
+      },
+      ctx.uiExtensions.availabilityOverrides(),
+    );
   }
 
   if (ctx.view === "settings") {
@@ -192,7 +205,7 @@ export function renderActiveView(ctx: RouterContext, act: RouterActions): HTMLEl
         onTestWebhook: async (id) => {
           const updated = await api.proTestWebhook(id);
           ctx.proWebhooks = ctx.proWebhooks.map((w) => (w.id === id ? updated : w));
-          act.flash("ok", `Test sent to "${updated.name}" (${updated.lastDetail ?? "OK"}).`);
+          act.flash(updated.lastStatus === "ok" ? "ok" : "err", `Test sent to "${updated.name}" (${updated.lastDetail ?? "OK"}).`);
           act.renderBody();
         },
         onDeleteWebhook: async (id) => {
@@ -211,6 +224,7 @@ export function renderActiveView(ctx: RouterContext, act: RouterActions): HTMLEl
           } catch (err) { act.flash("err", errMsg(err), err); }
         },
       },
+      ctx.uiExtensions.settingsSections(extHost),
     );
   }
 
@@ -227,7 +241,7 @@ export function renderActiveView(ctx: RouterContext, act: RouterActions): HTMLEl
       history: ctx.metricHistory,
       range: ctx.metricRange,
       loading: ctx.metricHistoryLoading,
-      retentionDays: ctx.retention?.minuteAggregateDays ?? (ctx.proStatus?.licensed ? 90 : 7),
+      retentionDays: ctx.retention?.minuteAggregateDays ?? (ctx.proStatus?.licensed ? ctx.proStatus.retentionDays : 7),
       onSelectRange: (r) => {
         ctx.metricHistory = null;
         ctx.metricRange = r;

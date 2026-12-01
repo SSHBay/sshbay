@@ -5,6 +5,7 @@ import { rehydrateLiveLogOp, stopOrphanedLogStreams, type DetachedPaneInfo } fro
 import { openCommandPalette } from "./palette";
 import { launchRdpProfileOp, loadRdpStateOp } from "./rdp-ops";
 import type { ProStatus, WebAccessStatus } from "./types";
+import type { UiExtensionHost } from "./ui-extensions";
 import { loadProExtras, type RouterContext } from "./view-router";
 import type { ThemePref, ViewId } from "./chrome";
 import { appendLogLines, markLogStreamClosed, syncMountedLiveLogsDom } from "./views/live-logs-panel";
@@ -24,6 +25,7 @@ export interface EventBridge {
   loadTunnels: () => Promise<void>;
   loadSettings: () => Promise<void>;
   hydrateTerminals?: () => Promise<void>;
+  extHost?: () => UiExtensionHost;
 }
 
 export function handleBackendEvent(bridge: EventBridge, event: string, payload: unknown): void {
@@ -117,6 +119,9 @@ export function handleBackendEvent(bridge: EventBridge, event: string, payload: 
     void loadRdpStateOp(bridge.ctx);
     return;
   }
+  if (bridge.extHost) {
+    bridge.ctx.uiExtensions.notifyEvent(bridge.extHost(), event, payload);
+  }
   if (bridge.isPaused()) return;
   if (event === "fleet-changed" || event === "snapshot-changed" || event === "operation-changed") {
     void bridge.loadFleet(true).then(() => {
@@ -130,8 +135,8 @@ export function openPaletteFromBridge(bridge: EventBridge, resolvedTheme: "dark"
     (bridge.ctx.serverId
       ? bridge.ctx.detail?.snapshot ?? bridge.ctx.fleet.find((s) => s.profile.id === bridge.ctx.serverId) ?? null
       : null);
-  openCommandPalette(
-    buildPaletteItems(
+  openCommandPalette([
+    ...buildPaletteItems(
       bridge.ctx.fleet,
       snap,
       bridge.ctx.serverTags,
@@ -155,7 +160,8 @@ export function openPaletteFromBridge(bridge: EventBridge, resolvedTheme: "dark"
       },
       bridge.ctx.rdpProfiles,
     ),
-  );
+    ...(bridge.extHost ? bridge.ctx.uiExtensions.paletteItems(bridge.extHost()) : []),
+  ]);
 }
 
 export async function runLocalProbeOp(

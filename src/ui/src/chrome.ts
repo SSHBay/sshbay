@@ -1,20 +1,16 @@
 import { brandMark, el, icon, isProductionTag, statusPill } from "./dom";
 import { t } from "./i18n";
 import type { LiveServerSnapshot, ServerProfile, WebAccessStatus } from "./types";
+import type {
+  CoreViewId,
+  PluginViewId,
+  UiExtensionHost,
+  UiExtensionRegistry,
+  UiNavContribution,
+  ViewId,
+} from "./ui-extensions";
 
-export type ViewId =
-  | "fleet"
-  | "overview"
-  | "workloads"
-  | "updates"
-  | "network"
-  | "files"
-  | "review"
-  | "activity"
-  | "terminal"
-  | "access"
-  | "pro"
-  | "settings";
+export type { CoreViewId, PluginViewId, ViewId };
 
 export type ThemePref = "dark" | "light" | "system";
 
@@ -50,6 +46,25 @@ export interface ChromeState {
   serverNavOpen: boolean;
   paused: boolean;
   busy: boolean;
+  uiExtensions?: UiExtensionRegistry;
+  extHost?: UiExtensionHost;
+}
+
+function renderPluginNavButton(item: UiNavContribution, s: ChromeState, cb: ChromeCallbacks): HTMLElement {
+  const badgeText = s.uiExtensions?.evalBadge(item, s.extHost) ?? null;
+  return el(
+    "button",
+    {
+      type: "button",
+      className: "nav-btn",
+      "aria-current": s.view === item.id ? "page" : undefined,
+      onClick: () => cb.onNavigate(item.id),
+    },
+    icon(item.icon, 15),
+    item.label,
+    el("span", { className: "spacer" }),
+    badgeText ? el("span", { className: "nav-badge" }, badgeText) : null,
+  );
 }
 
 export interface ChromeCallbacks {
@@ -120,6 +135,7 @@ export function renderSidebar(target: HTMLElement, s: ChromeState, cb: ChromeCal
         el("span", { className: "spacer" }),
         el("span", { className: "nav-badge" }, String(s.fleet.length)),
       ),
+      ...(s.uiExtensions?.navItems("global").map((item) => renderPluginNavButton(item, s, cb)) ?? []),
       serverSwitcher,
     ),
   ];
@@ -135,23 +151,26 @@ export function renderSidebar(target: HTMLElement, s: ChromeState, cb: ChromeCal
             ? "var(--warn)"
             : "var(--muted)";
     const navItems = s.serverNavOpen
-      ? SERVER_NAV.map((item) =>
-          el(
-            "button",
-            {
-              type: "button",
-              className: "nav-btn",
-              "aria-current": s.view === item.id ? "page" : undefined,
-              onClick: () => cb.onNavigate(item.id),
-            },
-            icon(item.icon, 15),
-            t(item.key),
-            el("span", { className: "spacer" }),
-            item.id === "updates" && eligibleUpdates > 0 ? el("span", { className: "nav-badge" }, String(eligibleUpdates)) : null,
-            item.id === "network" && s.activeTunnelCount > 0 ? el("span", { className: "nav-badge" }, String(s.activeTunnelCount)) : null,
-            item.id === "review" && s.hasPlan ? el("span", { className: "nav-badge" }, "1") : null,
+      ? [
+          ...SERVER_NAV.map((item) =>
+            el(
+              "button",
+              {
+                type: "button",
+                className: "nav-btn",
+                "aria-current": s.view === item.id ? "page" : undefined,
+                onClick: () => cb.onNavigate(item.id),
+              },
+              icon(item.icon, 15),
+              t(item.key),
+              el("span", { className: "spacer" }),
+              item.id === "updates" && eligibleUpdates > 0 ? el("span", { className: "nav-badge" }, String(eligibleUpdates)) : null,
+              item.id === "network" && s.activeTunnelCount > 0 ? el("span", { className: "nav-badge" }, String(s.activeTunnelCount)) : null,
+              item.id === "review" && s.hasPlan ? el("span", { className: "nav-badge" }, "1") : null,
+            ),
           ),
-        )
+          ...(s.uiExtensions?.navItems("server").map((item) => renderPluginNavButton(item, s, cb)) ?? []),
+        ]
       : [];
     sections.push(
       el(
@@ -184,6 +203,7 @@ export function renderSidebar(target: HTMLElement, s: ChromeState, cb: ChromeCal
   const footer = el(
     "div",
     { className: "sidebar-footer" },
+    ...(s.uiExtensions?.navItems("footer").map((item) => renderPluginNavButton(item, s, cb)) ?? []),
     el(
       "button",
       { type: "button", className: "nav-btn", "aria-current": s.view === "pro" ? "page" : undefined, onClick: () => cb.onNavigate("pro") },
@@ -216,10 +236,12 @@ export function renderSidebar(target: HTMLElement, s: ChromeState, cb: ChromeCal
 }
 
 export function renderTopbar(target: HTMLElement, s: ChromeState, cb: ChromeCallbacks): void {
-  const isGlobalView = s.view === "fleet" || s.view === "settings" || s.view === "pro";
+  const isPluginGlobal = Boolean(s.uiExtensions?.isGlobalView(s.view));
+  const isGlobalView = s.view === "fleet" || s.view === "settings" || s.view === "pro" || isPluginGlobal;
   const isProd = Boolean(s.snap && !isGlobalView && isProductionTag(s.serverTags[s.snap.profile.id]));
   target.classList.toggle("env-prod", isProd);
   const navEntry = SERVER_NAV.find((n) => n.id === s.view);
+  const extTitle = s.uiExtensions?.resolveTitle(s.view, s.extHost);
   const pageTitle =
     s.view === "fleet"
       ? t("topbar.overview")
@@ -227,7 +249,11 @@ export function renderTopbar(target: HTMLElement, s: ChromeState, cb: ChromeCall
         ? t("nav.pro")
         : s.view === "settings"
           ? t("nav.settings")
-          : `${s.snap?.profile.displayName ?? "Server"} · ${navEntry ? t(navEntry.key) : ""}`;
+          : extTitle
+            ? isGlobalView
+              ? extTitle
+              : `${s.snap?.profile.displayName ?? "Server"} · ${extTitle}`
+            : `${s.snap?.profile.displayName ?? "Server"} · ${navEntry ? t(navEntry.key) : ""}`;
 
   const connActions: HTMLElement[] = [];
   if (s.snap && !isGlobalView) {

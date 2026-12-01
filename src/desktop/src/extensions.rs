@@ -1,7 +1,10 @@
 //! Public Apache-2.0 extension boundary so commercial plugins (e.g. SSHBay Pro) can compose
 //! cleanly on top of `sshbay_lib` without the Open Source core depending on proprietary code.
 
+use crate::actions::ActionManager;
+use crate::edition::{edition_info, EditionInfo};
 use crate::error::AppResult;
+use crate::observations::ObservationManager;
 use crate::snippets::WorkspacePrefs;
 use crate::storage::Store;
 use serde::{Deserialize, Serialize};
@@ -18,9 +21,37 @@ pub struct ExtensionContext {
     pub store: Arc<Store>,
     pub prefs: Arc<WorkspacePrefs>,
     pub events_tx: broadcast::Sender<(String, Value)>,
+    pub observations: Option<Arc<ObservationManager>>,
+    pub actions: Option<Arc<ActionManager>>,
 }
 
 impl ExtensionContext {
+    pub fn new(
+        data_dir: PathBuf,
+        store: Arc<Store>,
+        prefs: Arc<WorkspacePrefs>,
+        events_tx: broadcast::Sender<(String, Value)>,
+    ) -> Self {
+        Self {
+            data_dir,
+            store,
+            prefs,
+            events_tx,
+            observations: None,
+            actions: None,
+        }
+    }
+
+    pub fn with_managers(
+        mut self,
+        observations: Arc<ObservationManager>,
+        actions: Arc<ActionManager>,
+    ) -> Self {
+        self.observations = Some(observations);
+        self.actions = Some(actions);
+        self
+    }
+
     pub fn emit(&self, event: &str, payload: Value) {
         let _ = self.events_tx.send((event.to_string(), payload));
     }
@@ -51,6 +82,10 @@ pub type ExtFuture = Pin<Box<dyn Future<Output = AppResult<Value>> + Send>>;
 pub trait SshbayExtension: Send + Sync {
     fn descriptor(&self, ctx: &ExtensionContext) -> ExtensionDescriptor;
 
+    fn edition_info(&self, _ctx: &ExtensionContext) -> Option<EditionInfo> {
+        None
+    }
+
     fn metric_retention_days(&self, _ctx: &ExtensionContext) -> Option<i64> {
         None
     }
@@ -60,6 +95,8 @@ pub trait SshbayExtension: Send + Sync {
     }
 
     fn on_metric_sample(&self, _ctx: ExtensionContext, _event: MetricAlertEvent) {}
+
+    fn start_background(&self, _ctx: ExtensionContext) {}
 }
 
 pub struct ExtensionRegistry {
@@ -77,6 +114,13 @@ impl ExtensionRegistry {
 
     pub fn descriptors(&self, ctx: &ExtensionContext) -> Vec<ExtensionDescriptor> {
         self.items.iter().map(|ext| ext.descriptor(ctx)).collect()
+    }
+
+    pub fn edition_info(&self, ctx: &ExtensionContext) -> EditionInfo {
+        self.items
+            .iter()
+            .find_map(|ext| ext.edition_info(ctx))
+            .unwrap_or_else(edition_info)
     }
 
     pub fn metric_retention_days(&self, ctx: &ExtensionContext) -> i64 {
@@ -103,14 +147,23 @@ impl ExtensionRegistry {
             ext.on_metric_sample(ctx.clone(), event.clone());
         }
     }
+
+    pub fn start_background(&self, ctx: ExtensionContext) {
+        for ext in &self.items {
+            ext.start_background(ctx.clone());
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+    use std::sync::atomic::{AtomicBool, Ordering};
 
-    struct DummyExt;
+    struct DummyExt {
+        started: Arc<AtomicBool>,
+    }
 
     impl SshbayExtension for DummyExt {
         fn descriptor(&self, _ctx: &ExtensionContext) -> ExtensionDescriptor {
@@ -122,12 +175,27 @@ mod tests {
             }
         }
 
+        fn edition_info(&self, _ctx: &ExtensionContext) -> Option<EditionInfo> {
+            Some(EditionInfo {
+                edition: "pro",
+                edition_name: "Dummy Pro",
+                license: "Commercial",
+                version: "0.1.0",
+                pro_url: crate::edition::PRO_WEBSITE_URL,
+                is_placeholder_url: false,
+            })
+        }
+
         fn metric_retention_days(&self, _ctx: &ExtensionContext) -> Option<i64> {
             Some(90)
         }
 
         fn dispatch(&self, _ctx: ExtensionContext, cmd: &str, _args: Value) -> Option<ExtFuture> {
             (cmd == "dummy_ping").then(|| Box::pin(async { Ok(json!({ "pong": true })) }) as ExtFuture)
+        }
+
+        fn start_background(&self, _ctx: ExtensionContext) {
+            self.started.store(true, Ordering::SeqCst);
         }
     }
 
@@ -136,12 +204,7 @@ mod tests {
         let store = Arc::new(Store::open(&db).unwrap());
         let prefs = Arc::new(WorkspacePrefs::open(&db).unwrap());
         let (events_tx, _) = broadcast::channel(16);
-        ExtensionContext {
-            data_dir: dir.to_path_buf(),
-            store,
-            prefs,
-            events_tx,
-        }
+        ExtensionContext::new(dir.to_path_buf(), store, prefs, events_tx)
     }
 
     #[tokio::test]
@@ -150,12 +213,17 @@ mod tests {
         let ctx = test_ctx(dir.path());
         let empty = ExtensionRegistry::empty();
         assert!(empty.descriptors(&ctx).is_empty());
+        assert_eq!(empty.edition_info(&ctx).edition, "open-source");
         assert_eq!(empty.metric_retention_days(&ctx), 7);
         assert!(empty.dispatch(ctx.clone(), "dummy_ping", Value::Null).await.is_none());
 
-        let reg = ExtensionRegistry::new(vec![Arc::new(DummyExt)]);
+        let started = Arc::new(AtomicBool::new(false));
+        let reg = ExtensionRegistry::new(vec![Arc::new(DummyExt { started: started.clone() })]);
         assert_eq!(reg.descriptors(&ctx).len(), 1);
+        assert_eq!(reg.edition_info(&ctx).edition, "pro");
         assert_eq!(reg.metric_retention_days(&ctx), 90);
+        reg.start_background(ctx.clone());
+        assert!(started.load(Ordering::SeqCst));
         let res = reg.dispatch(ctx, "dummy_ping", Value::Null).await.unwrap().unwrap();
         assert_eq!(res["pong"], json!(true));
     }

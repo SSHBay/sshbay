@@ -7,6 +7,7 @@ import { setTimezonePref } from "./dom";
 import { setLocale } from "./i18n";
 import { loadRdpStateOp } from "./rdp-ops";
 import type { CommandSnippet, LiveServerSnapshot, ServerProfile } from "./types";
+import type { UiExtensionHost } from "./ui-extensions";
 import type { RouterContext } from "./view-context";
 import { openHelpModal } from "./views/help-panel";
 
@@ -20,6 +21,7 @@ export interface ChromeRenderHost {
   serverNavOpen: boolean;
   paused: boolean;
   ops: appOps.OpsHost;
+  extHost?: UiExtensionHost;
   onNavigate: (view: ViewId, serverId?: string) => void;
   onSelectServer: (id: string) => void;
   onToggleServerNav: () => void;
@@ -49,6 +51,8 @@ export function renderAppChrome(host: ChromeRenderHost): void {
     serverNavOpen: host.serverNavOpen,
     paused: host.paused,
     busy: ctx.busy,
+    uiExtensions: ctx.uiExtensions,
+    extHost: host.extHost,
   };
   const chromeCb = {
     onNavigate: host.onNavigate,
@@ -116,4 +120,18 @@ export async function loadAppWorkspacePrefs(
   if (thresh.status === "fulfilled") ctx.thresholds = thresh.value;
   if (tags.status === "fulfilled") ctx.serverTags = tags.value;
   if (tuns.status === "fulfilled") ctx.tunnels = tuns.value;
+}
+
+export function shouldSkipBackgroundRender(ctx: RouterContext, contentSlot: HTMLElement): boolean {
+  if (ctx.view === "settings" || ctx.view === "pro" || ctx.view === "files" || ctx.view === "network") return true;
+  if (ctx.view === "workloads" && ctx.workloadsState.subtab === "containers") return true;
+  if (ctx.view === "access" && ctx.accessDraft) return true;
+  const active = document.activeElement;
+  const editingForm =
+    active instanceof HTMLElement &&
+    contentSlot.contains(active) &&
+    (active.tagName === "INPUT" || active.tagName === "SELECT" || active.tagName === "TEXTAREA");
+  const hasDirtyField = contentSlot.querySelector('[data-dirty="true"]') !== null;
+  const hasOpenDialog = document.querySelector("dialog[open]") !== null;
+  return editingForm || hasDirtyField || hasOpenDialog;
 }
