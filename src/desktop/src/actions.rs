@@ -9,12 +9,9 @@ use crate::action_types::{
     build_operation, compute_manifest_hash, map_remote_status, parse_capabilities, push_op_event,
     str_vec, validate_targets,
 };
-use crate::collectors::probe_host;
 use crate::error::{AppError, AppResult};
 use crate::observations::ObservationManager;
-use crate::ssh::{acquire_pinned_known_hosts, resolve_binding, run_ssh, SshAliasBinding};
-use crate::storage::{Store, VerifiedTarget};
-use base64::Engine;
+use crate::storage::Store;
 use chrono::{DateTime, Utc};
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -32,13 +29,13 @@ struct CachedCaps {
 }
 
 pub struct ActionManager {
-    data_dir: PathBuf,
-    store: Arc<Store>,
-    observations: Arc<ObservationManager>,
-    events_tx: broadcast::Sender<(String, Value)>,
+    pub(crate) data_dir: PathBuf,
+    pub(crate) store: Arc<Store>,
+    pub(crate) observations: Arc<ObservationManager>,
+    pub(crate) events_tx: broadcast::Sender<(String, Value)>,
     caps_cache: Mutex<HashMap<String, CachedCaps>>,
     plans: Mutex<HashMap<String, ChangePlan>>,
-    reconcilers: Mutex<HashMap<String, (String, tokio::task::JoinHandle<()>)>>,
+    pub(crate) reconcilers: Mutex<HashMap<String, (String, tokio::task::JoinHandle<()>)>>,
 }
 
 impl ActionManager {
@@ -369,123 +366,5 @@ impl ActionManager {
     pub fn list_operations(&self, server_id: &str) -> AppResult<Vec<ChangeOperation>> {
         let rows = self.store.list_operations(server_id)?;
         Ok(rows.into_iter().filter_map(|raw| serde_json::from_str(&raw).ok()).collect())
-    }
-
-    async fn reconcile_loop(
-        self: Arc<Self>,
-        mut op: ChangeOperation,
-        binding: SshAliasBinding,
-        target: VerifiedTarget,
-        manifest_hash: String,
-    ) {
-        for _ in 0..120 {
-            tokio::time::sleep(Duration::from_secs(3)).await;
-            let req = json!({
-                "protocol": 1,
-                "verb": "status",
-                "machineId": target.machine_id,
-                "operationId": op.id,
-                "manifestHash": manifest_hash,
-            });
-            let Ok(reply) = self.invoke_helper(&binding, &target, &req).await else { continue };
-            if reply.get("operationId").and_then(Value::as_str) != Some(op.id.as_str())
-                || reply.get("manifestHash").and_then(Value::as_str) != Some(manifest_hash.as_str())
-            {
-                continue;
-            }
-            let remote = reply.get("status").and_then(Value::as_str).unwrap_or("unknown");
-            let verified = reply.get("verified").and_then(Value::as_bool).unwrap_or(false);
-            let mapped = map_remote_status(remote, verified);
-            if mapped != op.status {
-                let detail = if mapped == "succeeded" { "Verification passed.".into() } else { format!("Remote journal reports status: {remote}.") };
-                push_op_event(&mut op, mapped, detail);
-                let _ = self.persist_operation(&op);
-            }
-            if matches!(op.status.as_str(), "succeeded" | "failed") {
-                let _ = self.store.retire_change(&op.plan_id, &op.id, &manifest_hash, &target.host_key);
-                self.trigger_post_action_refresh(&op);
-                self.reconcilers.lock().unwrap().remove(&op.id);
-                return;
-            }
-            if remote == "unknown" {
-                push_op_event(
-                    &mut op,
-                    "outcomeUnknown",
-                    "Remote helper reported an uncertain outcome after worker exit. Inspect service or dpkg state before retrying.".into(),
-                );
-                let _ = self.persist_operation(&op);
-                self.reconcilers.lock().unwrap().remove(&op.id);
-                return;
-            }
-        }
-        push_op_event(&mut op, "outcomeUnknown", "Reconciliation poll budget expired; verify status directly on host.".into());
-        let _ = self.persist_operation(&op);
-        self.reconcilers.lock().unwrap().remove(&op.id);
-    }
-
-    fn trigger_post_action_refresh(&self, op: &ChangeOperation) {
-        let is_apt = op.kind == "aptRefresh" || op.kind == "packageUpdate";
-        let is_svc = op.kind != "aptRefresh";
-        self.observations.trigger_refresh(&op.server_id, is_svc, is_svc, is_apt);
-    }
-
-    fn persist_operation(&self, op: &ChangeOperation) -> AppResult<()> {
-        let payload = serde_json::to_string(op)
-            .map_err(|e| AppError::internal(format!("Operation serialization failed: {e}")))?;
-        self.store.save_operation(&op.id, &op.plan_id, &op.server_id, &op.status, &payload)?;
-        let _ = self.events_tx.send((
-            "operation-changed".into(),
-            json!({ "serverId": op.server_id, "operation": op }),
-        ));
-        Ok(())
-    }
-
-    async fn invoke_helper(
-        &self,
-        binding: &SshAliasBinding,
-        target: &VerifiedTarget,
-        request: &Value,
-    ) -> AppResult<Value> {
-        let fresh_binding = resolve_binding(binding).await?;
-        if fresh_binding.account != target.account || fresh_binding.endpoint() != target.endpoint {
-            return Err(AppError::conflict("configurationDrift", "OpenSSH alias configuration changed."));
-        }
-        let lease = acquire_pinned_known_hosts(&self.data_dir, &fresh_binding, &target.host_key)?;
-        let identity = probe_host(&fresh_binding, Some(&lease.path)).await?;
-        if identity.machine_id != target.machine_id
-            || identity.account != target.account
-            || identity.host_key != target.host_key
-        {
-            return Err(AppError::conflict("remoteIdentityMismatch", "Remote machine identity mismatch."));
-        }
-        let json_bytes = serde_json::to_vec(request)
-            .map_err(|e| AppError::internal(format!("Request encoding failed: {e}")))?;
-        if json_bytes.len() > 16_384 {
-            return Err(AppError::bad_request("invalidActionRequest", "Action request exceeds size limit."));
-        }
-        let payload = base64::engine::general_purpose::STANDARD.encode(&json_bytes);
-        let cmd = format!(
-            "/usr/bin/printf '%s' '{payload}' | /usr/bin/base64 --decode | /usr/bin/sudo -n -- /usr/local/libexec/sshbay-action"
-        );
-        let out = run_ssh(&fresh_binding, Some(&lease.path), &cmd, None, Duration::from_secs(30), 256 * 1024).await?;
-        if out.host_key.as_deref() != Some(target.host_key.as_str()) {
-            return Err(AppError::conflict("remoteIdentityChanged", "SSH host key verification mismatch."));
-        }
-        if out.exit_code != 0 {
-            return Err(AppError::unavailable(
-                "actionHelperUnavailable",
-                "Production action helper is not installed or rejected the request.",
-            ));
-        }
-        let reply: Value = serde_json::from_str(out.stdout.trim())
-            .map_err(|_| AppError::unavailable("invalidActionResponse", "Action helper returned invalid JSON."))?;
-        if reply.get("protocol").and_then(Value::as_i64) != Some(1)
-            || reply.get("ok").and_then(Value::as_bool) != Some(true)
-            || reply.get("machineId").and_then(Value::as_str) != Some(target.machine_id.as_str())
-        {
-            let msg = reply.get("error").and_then(Value::as_str).unwrap_or("Remote helper rejected the request.");
-            return Err(AppError::conflict("actionRejected", msg));
-        }
-        Ok(reply)
     }
 }

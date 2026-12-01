@@ -1,33 +1,18 @@
 import "@xterm/xterm/css/xterm.css";
-import { Terminal } from "@xterm/xterm";
-import { FitAddon } from "@xterm/addon-fit";
-import { el, icon, isProductionTag, statusPill } from "../dom";
+import { el, icon, isProductionTag } from "../dom";
 import { t } from "../i18n";
 import type { CommandSnippet, LiveServerSnapshot, TerminalSessionInfo } from "../types";
 import { renderInlineHelp } from "./help-panel";
-import { attachTerminalFileDrop, installGlobalDropGuard } from "./terminal-drop";
+import { installGlobalDropGuard } from "./terminal-drop";
+import { createMountedTerminal, writeRawBase64, type MountedTerminal } from "./terminal-pane";
 import { renderTerminalSnippets, type SnippetDraftState } from "./terminal-snippets";
 import {
   createSearchStrip,
   exportTerminalTranscript,
-  isPaletteShortcut,
-  isTerminalSearchShortcut,
   renderTerminalHeaderCard,
   TerminalReplayGate,
   type SequencedChunk,
 } from "./terminal-toolbar";
-
-interface MountedTerminal {
-  info: TerminalSessionInfo;
-  term: Terminal;
-  fit: FitAddon;
-  shell: HTMLElement;
-  viewport: HTMLElement;
-  observer: ResizeObserver;
-  fontSize: number;
-  fullscreen: boolean;
-  fsBtn: HTMLButtonElement;
-}
 
 export interface TerminalControllerCallbacks {
   onOpen: (cols: number, rows: number) => Promise<TerminalSessionInfo | null>;
@@ -110,104 +95,24 @@ export class TerminalController {
       this.select(info.sessionId);
       return;
     }
-    const isProd = isProductionTag(this.serverTags[info.serverId]);
-    const fontSize = 14;
-    const term = new Terminal({
-      cursorBlink: !window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches,
-      fontSize,
-      fontFamily: '"Cascadia Mono", Consolas, monospace',
-      theme: {
-        background: "#0b1017",
-        foreground: "#e5eef9",
-        cursor: "#5b8cff",
-        selectionBackground: "rgba(91,140,255,0.35)",
-      },
-      scrollback: 4000,
-    });
-    const fit = new FitAddon();
-    term.loadAddon(fit);
-
-    const viewport = el("div", { className: "terminal-viewport" });
-    const fontLabel = el("span", { className: "muted" }, `${fontSize} px`);
-    const fsBtn = el("button", { type: "button", className: "btn sm", "aria-pressed": "false" }, t("terminal.fullscreen"));
-
-    const termBar = el(
-      "div",
-      { className: "terminal-bar" },
-      el(
-        "div",
-        { className: "row-actions" },
-        statusPill("ok", `${info.displayName} (${info.alias})`),
-        isProd ? statusPill("warn", t("topbar.prodBadge")) : null,
-        el("code", { className: "muted" }, `${info.account}@${info.endpoint}`),
-      ),
-      el(
-        "div",
-        { className: "row-actions" },
-        el("button", { type: "button", className: "btn sm", onClick: () => { this.dispatchWrite(info.sessionId, "\x03"); term.focus(); } }, "Ctrl+C"),
-        el("button", { type: "button", className: "btn sm", "aria-label": "Decrease terminal font size", title: "Decrease font size", onClick: () => this.adjustFont(info.sessionId, -1, fontLabel) }, "A-"),
-        fontLabel,
-        el("button", { type: "button", className: "btn sm", "aria-label": "Increase terminal font size", title: "Increase font size", onClick: () => this.adjustFont(info.sessionId, 1, fontLabel) }, "A+"),
-        fsBtn,
-        el("button", { type: "button", className: "btn danger sm", onClick: () => this.cb.onClose(info.sessionId) }, t("terminal.closeSession")),
-      ),
-    );
-    const shell = el("div", { className: isProd ? "terminal-shell env-prod" : "terminal-shell" }, termBar, viewport);
-    attachTerminalFileDrop(shell, info, {
+    const { entry, doFit } = createMountedTerminal(info, {
       isProd: (sid) => isProductionTag(this.serverTags[sid]),
       canUpload: (sid) => (this.cb.canUpload ? this.cb.canUpload(sid) : true),
       onFlash: (tone, msg, err) => { this.cb.onFlash?.(tone, msg, err); },
-    });
-
-    this.stageSlot.appendChild(shell);
-    term.open(viewport);
-    term.attachCustomKeyEventHandler((ev) => !(isTerminalSearchShortcut(ev) || isPaletteShortcut(ev)));
-    term.onData((data) => this.dispatchWrite(info.sessionId, data));
-
-    const doFit = () => {
-      try {
-        fit.fit();
-        this.cb.onResize(info.sessionId, term.cols, term.rows);
-      } catch { /* ignore hidden viewport fit */ }
-    };
-    const observer = new ResizeObserver(() => requestAnimationFrame(doFit));
-    observer.observe(viewport);
-    shell.addEventListener("pointerdown", () => {
-      if (this.splitMode && this.activeId !== info.sessionId) {
-        this.secondId = this.activeId;
-        this.activeId = info.sessionId;
-        this.syncVisibility();
-      }
-    });
-
-    const entry: MountedTerminal = { info, term, fit, shell, viewport, observer, fontSize, fullscreen: false, fsBtn };
-    const setFullscreen = (next: boolean) => {
-      if (next) this.exitAllFullscreen(info.sessionId);
-      entry.fullscreen = next;
-      shell.classList.toggle("fullscreen", entry.fullscreen);
-      if (entry.fullscreen) shell.insertBefore(this.searchStrip.element, viewport);
-      else this.container.insertBefore(this.searchStrip.element, this.stageSlot);
-      fsBtn.setAttribute("aria-pressed", entry.fullscreen ? "true" : "false");
-      fsBtn.textContent = entry.fullscreen ? t("terminal.exitFullscreen") : t("terminal.fullscreen");
-      requestAnimationFrame(() => {
-        doFit();
-        term.focus();
-      });
-    };
-    fsBtn.addEventListener("click", () => setFullscreen(!entry.fullscreen));
-    shell.addEventListener("keydown", (ev: KeyboardEvent) => {
-      if (ev.key === "F11" && entry.fullscreen) {
-        ev.preventDefault();
-        setFullscreen(false);
-      } else if (
-        ev.key === "Escape" &&
-        entry.fullscreen &&
-        this.searchStrip.element.hidden &&
-        !(ev.target instanceof HTMLElement && ev.target.classList.contains("xterm-helper-textarea"))
-      ) {
-        ev.preventDefault();
-        setFullscreen(false);
-      }
+      onWrite: (sid, data) => this.dispatchWrite(sid, data),
+      onResize: (sid, cols, rows) => this.cb.onResize(sid, cols, rows),
+      onClose: (sid) => this.cb.onClose(sid),
+      onPointerFocusPane: (sid) => {
+        if (this.splitMode && this.activeId !== sid) {
+          this.secondId = this.activeId;
+          this.activeId = sid;
+          this.syncVisibility();
+        }
+      },
+      onExitOtherFullscreen: (exceptId) => this.exitAllFullscreen(exceptId),
+      searchStripEl: this.searchStrip.element,
+      containerEl: this.container,
+      stageSlotEl: this.stageSlot,
     });
 
     this.mounted.set(info.sessionId, entry);
@@ -223,7 +128,7 @@ export class TerminalController {
     this.select(info.sessionId);
     requestAnimationFrame(() => {
       doFit();
-      term.focus();
+      entry.term.focus();
     });
   }
 
@@ -237,7 +142,7 @@ export class TerminalController {
     const chunks = this.replayGate.finish(sessionId, base64, seq);
     const entry = this.mounted.get(sessionId);
     if (!entry) return;
-    for (const chunk of chunks) this.writeRawBase64(entry, chunk);
+    for (const chunk of chunks) writeRawBase64(entry, chunk);
   }
 
   writeBase64(sessionId: string, base64: string, seq?: number): void {
@@ -255,14 +160,7 @@ export class TerminalController {
       return;
     }
     if (!this.replayGate.acceptLive(sessionId, base64, seq)) return;
-    this.writeRawBase64(entry, base64);
-  }
-
-  private writeRawBase64(entry: MountedTerminal, base64: string): void {
-    const bin = atob(base64);
-    const bytes = new Uint8Array(bin.length);
-    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-    entry.term.write(bytes);
+    writeRawBase64(entry, base64);
   }
 
   remove(sessionId: string): void {
@@ -347,19 +245,6 @@ export class TerminalController {
         entry.term.focus();
       });
     }
-  }
-
-  private adjustFont(sessionId: string, delta: number, label: HTMLElement): void {
-    const entry = this.mounted.get(sessionId);
-    if (!entry) return;
-    entry.fontSize = Math.max(11, Math.min(22, entry.fontSize + delta));
-    entry.term.options.fontSize = entry.fontSize;
-    label.textContent = `${entry.fontSize} px`;
-    try {
-      entry.fit.fit();
-      this.cb.onResize(sessionId, entry.term.cols, entry.term.rows);
-    } catch { /* ignore */ }
-    entry.term.focus();
   }
 
   updateSnippets(snippets: CommandSnippet[]): void {

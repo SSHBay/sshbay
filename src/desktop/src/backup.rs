@@ -2,7 +2,7 @@
 
 use crate::error::{AppError, AppResult};
 use crate::rdp_store::{RdpProfileInput, RdpStore};
-use crate::snippets::{AlertThresholds, WorkspacePrefs};
+use crate::snippets::{AlertThresholds, WorkspacePrefs, MAX_CUSTOM_SNIPPETS};
 use crate::ssh_discovery::DirectSshConfig;
 use crate::storage::Store;
 use crate::storage_v3::{get_meta_string, set_meta_string, set_server_notes};
@@ -258,7 +258,7 @@ pub fn import_workspace_backup(
         .collect();
     let mut snippets_imported = 0usize;
     if let Some(sarr) = obj.get("snippets").and_then(Value::as_array) {
-        for s in sarr.iter().take(64) {
+        for s in sarr.iter().take(MAX_CUSTOM_SNIPPETS) {
             let (Some(title), Some(cmd)) = (
                 s.get("title").and_then(Value::as_str),
                 s.get("command").and_then(Value::as_str),
@@ -401,5 +401,26 @@ mod tests {
         assert_eq!(again.servers_imported, 0);
         assert_eq!(again.servers_skipped, 1);
         assert_eq!(again.rdp_profiles_imported, 0);
+    }
+
+    #[test]
+    fn backup_exports_and_imports_beyond_64_custom_snippets() {
+        let dir1 = tempfile::tempdir().unwrap();
+        let db1 = dir1.path().join("control.sqlite3");
+        let store1 = Store::open(&db1).unwrap();
+        let prefs1 = WorkspacePrefs::open(&db1).unwrap();
+        for i in 0..75 {
+            prefs1
+                .save_snippet(&format!("Snip {i}"), "Ops", &format!("echo {i}"))
+                .unwrap();
+        }
+        let exported = export_workspace_backup(&store1, &prefs1, &db1).unwrap();
+
+        let dir2 = tempfile::tempdir().unwrap();
+        let db2 = dir2.path().join("control.sqlite3");
+        let store2 = Store::open(&db2).unwrap();
+        let prefs2 = WorkspacePrefs::open(&db2).unwrap();
+        let res = import_workspace_backup(&store2, &prefs2, &db2, exported).unwrap();
+        assert_eq!(res.snippets_imported, 75);
     }
 }

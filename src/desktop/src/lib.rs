@@ -1,4 +1,5 @@
 pub mod acl;
+pub mod action_reconcile;
 pub mod action_types;
 pub mod actions;
 pub mod backup;
@@ -31,6 +32,7 @@ pub mod job_object;
 pub mod log_stream;
 pub mod metrics_history;
 pub mod observations;
+pub mod observations_poll;
 pub mod power;
 pub mod processes;
 pub mod rdp;

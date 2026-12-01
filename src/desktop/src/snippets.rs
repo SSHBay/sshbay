@@ -49,7 +49,7 @@ pub struct TunnelPreset {
 }
 
 const MAX_PRESETS_PER_SERVER: i64 = 32;
-const MAX_CUSTOM_SNIPPETS: i64 = 200;
+pub const MAX_CUSTOM_SNIPPETS: usize = 200;
 
 pub struct WorkspacePrefs {
     db_path: PathBuf,
@@ -163,7 +163,7 @@ impl WorkspacePrefs {
             [],
             |r| r.get(0),
         )?;
-        if custom_count >= MAX_CUSTOM_SNIPPETS {
+        if custom_count >= MAX_CUSTOM_SNIPPETS as i64 {
             return Err(AppError::conflict(
                 "snippetLimit",
                 "Up to 200 custom snippets are allowed.",

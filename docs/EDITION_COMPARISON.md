@@ -13,7 +13,7 @@ Authoritative source for what each edition contains. Priorities and effort live 
 
 ## Comparison
 
-Status values: `Implemented (OS)`, `Planned (OS)`, `Planned (Pro)`.
+Status values: `Implemented (OS)`, `Planned (OS)`, `Planned (Pro)`, `Planned (OS & Pro)`.
 
 ### Server management and fleet
 
@@ -100,7 +100,7 @@ Status values: `Implemented (OS)`, `Planned (OS)`, `Planned (Pro)`.
 | Signed, opt-in GitHub Releases updater (off by default, zero background phone-home) | Yes | Same (Pro channel) | Implemented (OS) |
 | Encrypted multi-device settings sync (E2EE), shared zero-secret baseline/policy packs | No | Yes | Planned (Pro) |
 | Self-hosted 24/7 headless monitor & team RBAC server + external HTTPS probes | No | Yes | Planned (Pro) |
-| Headless CLI and local automation API | Undecided | Undecided | Planned (needs owner decision) |
+| Local CLI (`sshbay-cli`) and opt-in loopback automation API | Single-server connection, status, SSH tunnel control, and machine-readable JSON output (disabled by default, `127.0.0.1`-only, authenticated; `OS-14`) | Extends the shared CLI/API core with fleet batch operations, scheduled workflows, advanced policy templates, compliance checks, and extended audit exports (`PRO-11`) | Planned (OS & Pro) |
 
 ### AI assistance
 

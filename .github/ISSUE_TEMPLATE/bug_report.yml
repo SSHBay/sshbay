@@ -1,0 +1,81 @@
+name: Bug report
+description: Report a reproducible defect in SSHBay Open Source.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: >
+        Never paste SSH private keys, passphrases, passwords, tokens, personal server IPs,
+        or unredacted `~/.ssh/config` contents. For security vulnerabilities, use Private
+        Vulnerability Reporting under the repository Security tab instead.
+
+  - type: input
+    id: version
+    attributes:
+      label: SSHBay version
+      placeholder: "e.g. v0.1.2 (NSIS .exe or WiX .msi)"
+    validations:
+      required: true
+
+  - type: input
+    id: environment
+    attributes:
+      label: Windows and OpenSSH version
+      description: Output of `winver` and `ssh -V`.
+      placeholder: "e.g. Windows 11 24H2, OpenSSH_for_Windows_9.5p2"
+    validations:
+      required: true
+
+  - type: input
+    id: target_os
+    attributes:
+      label: Target server OS
+      placeholder: "e.g. Ubuntu 24.04 LTS (systemd + Docker)"
+    validations:
+      required: false
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Onboarding / SSH discovery
+        - Fleet overview & metrics
+        - Workloads / Containers / Live logs
+        - Updates / Remote action helper
+        - Network, tunnels & inspectors
+        - SSHBay Commander (Files / SFTP)
+        - Terminal & snippets
+        - Remote Desktop (RDP)
+        - Settings, backup & i18n
+        - Installer / Updater
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Open ...
+        2. Click ...
+        3. Observe ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected_actual
+    attributes:
+      label: Expected vs. actual behavior
+      placeholder: Describe what you expected to happen and what happened instead.
+    validations:
+      required: true
+
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Sanitized error codes or logs (optional)
+      description: Remove hostnames, IPs, usernames, and keys before pasting.
+      render: text
+    validations:
+      required: false

@@ -782,3 +782,47 @@ test("REM-03: terminal hydration orders replay before newer live chunks and drop
   expect(rowsText.indexOf("ALPHA_HISTORY")).toBeGreaterThanOrEqual(0);
   expect(rowsText.indexOf("BETA_LIVE")).toBeGreaterThan(rowsText.indexOf("ALPHA_HISTORY"));
 });
+
+test("German (de) Wave 2 localization renders translated Commander and RDP labels with 0 axe violations", async ({ page }) => {
+  const snap = baseSnapshot();
+  let locale = "en";
+  await mountStaticAndApi(page, (cmd, args) => {
+    if (cmd === "list_fleet") return [snap];
+    if (cmd === "discover_ssh_hosts" || cmd === "list_snippets" || cmd === "list_terminals" || cmd === "list_tunnels" || cmd === "list_tunnel_presets" || cmd === "list_detached_panes" || cmd === "get_extensions" || cmd === "list_rdp_profiles" || cmd === "list_rdp_sessions") return [];
+    if (cmd === "list_server_tags") return { [serverId]: "Production" };
+    if (cmd === "get_alert_thresholds") return { cpuPercent: 90, memoryPercent: 90, diskPercent: 85 };
+    if (cmd === "get_web_access") return { enabled: false, running: false, configuredPort: 47325, activePort: null, bindAddress: "127.0.0.1", url: null, token: null, connectedClients: 0, lastError: null };
+    if (cmd === "get_retention") return mockRetentionStatus();
+    if (cmd === "get_edition_info") return mockEditionInfo();
+    if (cmd === "get_ui_prefs") return { timezone: "local", locale };
+    if (cmd === "set_ui_locale") { locale = String(args.locale || "en"); return { timezone: "local", locale }; }
+    if (cmd === "get_update_settings") return { autoCheckUpdates: false, currentVersion: "0.1.2", lastCheckedAt: null, endpoint: "https://github.com/SSHBay/sshbay/releases/latest/download/latest.json" };
+    if (cmd === "get_server_detail") return { snapshot: snap, capabilities: null, operations: [] };
+    if (cmd === "commander_list_local") return { path: "C:\\Users\\ops", parent: "C:\\Users", roots: [{ label: "C:\\", path: "C:\\" }], truncated: false, entries: [] };
+    if (cmd === "commander_list_remote") return { path: "/etc", parent: "/", homeDir: "/home/ops", truncated: false, entries: [] };
+    return {};
+  });
+
+  await page.goto(`http://127.0.0.1:47325/#token=${token}`);
+  await page.getByRole("button", { name: "Settings" }).click();
+  await page.getByLabel("Interface language").selectOption("de");
+  await expect(page.getByRole("heading", { name: "Einstellungen" })).toBeVisible();
+
+  // Check Wave 2 German RDP strings on fleet overview
+  await page.getByRole("navigation").getByRole("button", { name: "Alle Server" }).click();
+  await expect(page.getByRole("button", { name: "Neues RDP-Profil" })).toBeVisible();
+  await expect(page.getByText("Striktes NLA · Keine Passwörter")).toBeVisible();
+
+  // Check Wave 2 German Commander strings
+  await page.getByRole("button", { name: "Open", exact: true }).click();
+  await page.getByRole("navigation").getByRole("button", { name: "Dateien", exact: true }).click();
+  await expect(page.getByRole("button", { name: "F3 Ansehen" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "F9 Seite wechseln" })).toBeVisible();
+  const axeDe = await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa"]).analyze();
+  expect(axeDe.violations).toEqual([]);
+
+  // Restore English locale so shared localStorage stays clean
+  await page.getByRole("button", { name: "Einstellungen" }).click();
+  await page.getByLabel("Interface language").selectOption("en");
+  await expect(page.getByRole("heading", { name: "Settings" })).toBeVisible();
+});

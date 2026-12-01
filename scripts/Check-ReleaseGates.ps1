@@ -59,6 +59,14 @@ $docTargets = @(
     Get-Item (Join-Path $repoRoot "README.md"), (Join-Path $repoRoot "SECURITY.md"), (Join-Path $repoRoot "CONTRIBUTING.md"), (Join-Path $repoRoot "CHANGELOG.md")
     Get-ChildItem (Join-Path $repoRoot "docs") -Filter "*.md" -File
 )
+$prTemplate = Join-Path $repoRoot ".github/PULL_REQUEST_TEMPLATE.md"
+if (Test-Path -LiteralPath $prTemplate -PathType Leaf) {
+    $docTargets += Get-Item $prTemplate
+}
+$issueTemplateDir = Join-Path $repoRoot ".github/ISSUE_TEMPLATE"
+if (Test-Path -LiteralPath $issueTemplateDir -PathType Container) {
+    $docTargets += Get-ChildItem $issueTemplateDir -File
+}
 $docHits = $docTargets | Select-String -Pattern "C:\\Projects\\|vps-ops-private"
 if ($hygieneHits -or $docHits) {
     $allHits = @($hygieneHits) + @($docHits)
@@ -111,6 +119,24 @@ if (-not (Test-Path -LiteralPath $installPs1) -or -not (Test-Path -LiteralPath $
         Fail "scripts/install.sh must be UTF-8 without BOM and LF-only line endings."
     } else {
         Pass "Installer scripts present and scripts/install.sh is UTF-8 LF-only."
+    }
+}
+
+# 4b2. Windows signing hook & Tauri overlay syntax gate
+$signScript = Join-Path $repoRoot "scripts/Sign-WindowsArtifact.ps1"
+$signConf = Join-Path $repoRoot "src/desktop/tauri.signing.conf.json"
+if (-not (Test-Path -LiteralPath $signScript -PathType Leaf) -or -not (Test-Path -LiteralPath $signConf -PathType Leaf)) {
+    Fail "Missing Windows signing hook (scripts/Sign-WindowsArtifact.ps1 or src/desktop/tauri.signing.conf.json)."
+} else {
+    $signTokens = $null
+    $signErrors = $null
+    [void][Management.Automation.Language.Parser]::ParseFile($signScript, [ref]$signTokens, [ref]$signErrors)
+    $signConfOk = $true
+    try { [void](Get-Content -LiteralPath $signConf -Raw | ConvertFrom-Json) } catch { $signConfOk = $false }
+    if ($signErrors.Count -gt 0 -or -not $signConfOk) {
+        Fail "Invalid syntax in scripts/Sign-WindowsArtifact.ps1 or src/desktop/tauri.signing.conf.json."
+    } else {
+        Pass "Windows signing hook script and Tauri signing overlay parse cleanly."
     }
 }
 

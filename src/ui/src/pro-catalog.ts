@@ -133,4 +133,10 @@ export const EDITION_COMPARISON: ComparisonRow[] = [
     pro: "Self-hosted 24/7 headless monitor & team RBAC server plus external HTTPS probes",
     proStatus: "planned",
   },
+  {
+    area: "CLI & local automation API",
+    openSource: "Planned: single-server CLI & opt-in 127.0.0.1 authenticated JSON API for status, connections & SSH tunnels (OS-14)",
+    pro: "Fleet batch CLI, scheduled workflows, policy templates, compliance checks & audit exports on the shared CLI/API core (PRO-11)",
+    proStatus: "planned",
+  },
 ];

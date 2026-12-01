@@ -1,0 +1,17 @@
+{
+  "bundle": {
+    "windows": {
+      "signCommand": {
+        "cmd": "pwsh.exe",
+        "args": [
+          "-NoProfile",
+          "-ExecutionPolicy",
+          "Bypass",
+          "-File",
+          "../../scripts/Sign-WindowsArtifact.ps1",
+          "%1"
+        ]
+      }
+    }
+  }
+}

@@ -7,6 +7,8 @@ on:
 
 permissions:
   contents: write
+  id-token: write
+  attestations: write
 
 jobs:
   publish-windows-release:
@@ -40,10 +42,66 @@ jobs:
           python -m unittest discover -s tests/remote/actions -p "test_*.py"
           python -m unittest discover -s tests/remote/checks -p "test_*.py"
           pwsh -NoProfile -File ./tests/scripts/Install-SSHBay.Tests.ps1
+          pwsh -NoProfile -File ./tests/scripts/Sign-WindowsArtifact.Tests.ps1
 
       - name: Verify release gates before packaging
         shell: pwsh
         run: pwsh -NoProfile -File ./scripts/Check-ReleaseGates.ps1 -Release
+
+      - name: Prepare Windows code-signing toolchain
+        shell: pwsh
+        env:
+          SSHBAY_SIGN_MODE: ${{ vars.SSHBAY_SIGN_MODE || 'disabled' }}
+          SSHBAY_SIGN_REQUIRED: ${{ vars.SSHBAY_SIGN_REQUIRED || 'false' }}
+          CODESIGNTOOL_DOWNLOAD_URL: ${{ vars.CODESIGNTOOL_DOWNLOAD_URL || 'https://www.ssl.com/download/codesigntool-for-windows/' }}
+          ESIGNER_USERNAME: ${{ secrets.ESIGNER_USERNAME }}
+          ESIGNER_PASSWORD: ${{ secrets.ESIGNER_PASSWORD }}
+          ESIGNER_CREDENTIAL_ID: ${{ secrets.ESIGNER_CREDENTIAL_ID }}
+          ESIGNER_TOTP_SECRET: ${{ secrets.ESIGNER_TOTP_SECRET }}
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+          AZURE_SIGNING_ENDPOINT: ${{ vars.AZURE_SIGNING_ENDPOINT }}
+          AZURE_SIGNING_ACCOUNT: ${{ vars.AZURE_SIGNING_ACCOUNT }}
+          AZURE_CERT_PROFILE: ${{ vars.AZURE_CERT_PROFILE }}
+          SIGNTOOL_CERT_SHA1: ${{ secrets.SIGNTOOL_CERT_SHA1 }}
+        run: |
+          $mode = ([string]$env:SSHBAY_SIGN_MODE).Trim().ToLowerInvariant()
+          $required = ([string]$env:SSHBAY_SIGN_REQUIRED).Trim().ToLowerInvariant() -in @('1', 'true', 'yes')
+          if ($required -and $mode -in @('', 'disabled', 'none')) {
+            throw "SSHBAY_SIGN_REQUIRED is enabled, but SSHBAY_SIGN_MODE is disabled. Configure signing secrets before releasing."
+          }
+          if ($mode -eq 'esigner') {
+            foreach ($name in @('ESIGNER_USERNAME', 'ESIGNER_PASSWORD', 'ESIGNER_CREDENTIAL_ID', 'ESIGNER_TOTP_SECRET')) {
+              if ([string]::IsNullOrWhiteSpace([Environment]::GetEnvironmentVariable($name))) {
+                throw "Missing required secret '$name' for SSHBAY_SIGN_MODE=esigner."
+              }
+            }
+            $zipPath = Join-Path $env:RUNNER_TEMP 'codesigntool.zip'
+            $extractDir = Join-Path $env:RUNNER_TEMP 'codesigntool'
+            Invoke-WebRequest -Uri $env:CODESIGNTOOL_DOWNLOAD_URL -OutFile $zipPath -UseBasicParsing
+            Expand-Archive -Path $zipPath -DestinationPath $extractDir -Force
+            $bat = Get-ChildItem -Path $extractDir -Recurse -Filter 'CodeSignTool.bat' -File | Select-Object -First 1
+            if (-not $bat) {
+              throw 'Downloaded CodeSignTool archive did not contain CodeSignTool.bat.'
+            }
+            "CODESIGNTOOL_PATH=$($bat.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+            Write-Host "Prepared SSL.com CodeSignTool at $($bat.FullName)"
+          } elseif ($mode -eq 'azure') {
+            foreach ($name in @('AZURE_TENANT_ID', 'AZURE_CLIENT_ID', 'AZURE_CLIENT_SECRET', 'AZURE_SIGNING_ENDPOINT', 'AZURE_SIGNING_ACCOUNT', 'AZURE_CERT_PROFILE')) {
+              if ([string]::IsNullOrWhiteSpace([Environment]::GetEnvironmentVariable($name))) {
+                throw "Missing required variable/secret '$name' for SSHBAY_SIGN_MODE=azure."
+              }
+            }
+            Write-Host "Azure Artifact Signing mode configured."
+          } elseif ($mode -eq 'signtool') {
+            if ([string]::IsNullOrWhiteSpace($env:SIGNTOOL_CERT_SHA1)) {
+              throw "Missing required secret 'SIGNTOOL_CERT_SHA1' for SSHBAY_SIGN_MODE=signtool."
+            }
+            Write-Host "Standard signtool mode configured."
+          } else {
+            Write-Host "Code signing mode is disabled; building unsigned preview installers with SHA256SUMS.txt and SLSA provenance."
+          }
 
       - name: Build NSIS (.exe) & WiX (.msi) installers & signed updater metadata
         uses: tauri-apps/tauri-action@v1
@@ -51,15 +109,67 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          SSHBAY_SIGN_MODE: ${{ vars.SSHBAY_SIGN_MODE || 'disabled' }}
+          SSHBAY_SIGN_REQUIRED: ${{ vars.SSHBAY_SIGN_REQUIRED || 'false' }}
+          SSHBAY_TIMESTAMP_URL: ${{ vars.SSHBAY_TIMESTAMP_URL || '' }}
+          ESIGNER_USERNAME: ${{ secrets.ESIGNER_USERNAME }}
+          ESIGNER_PASSWORD: ${{ secrets.ESIGNER_PASSWORD }}
+          ESIGNER_CREDENTIAL_ID: ${{ secrets.ESIGNER_CREDENTIAL_ID }}
+          ESIGNER_TOTP_SECRET: ${{ secrets.ESIGNER_TOTP_SECRET }}
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+          AZURE_SIGNING_ENDPOINT: ${{ vars.AZURE_SIGNING_ENDPOINT }}
+          AZURE_SIGNING_ACCOUNT: ${{ vars.AZURE_SIGNING_ACCOUNT }}
+          AZURE_CERT_PROFILE: ${{ vars.AZURE_CERT_PROFILE }}
+          AZURE_DLIB_PATH: ${{ vars.AZURE_DLIB_PATH }}
+          SIGNTOOL_CERT_SHA1: ${{ secrets.SIGNTOOL_CERT_SHA1 }}
         with:
           projectPath: src/desktop
-          args: --bundles nsis,msi
+          args: --bundles nsis,msi --config tauri.signing.conf.json
           tagName: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || '' }}
           releaseName: ${{ startsWith(github.ref, 'refs/tags/') && format('SSHBay {0}', github.ref_name) || '' }}
           releaseDraft: true
           prerelease: false
           uploadUpdaterJson: true
           updaterJsonPreferNsis: true
+
+      - name: Verify Authenticode signatures & RFC-3161 timestamps
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || '' }}
+          SSHBAY_SIGN_MODE: ${{ vars.SSHBAY_SIGN_MODE || 'disabled' }}
+          SSHBAY_SIGN_REQUIRED: ${{ vars.SSHBAY_SIGN_REQUIRED || 'false' }}
+        run: |
+          $mode = ([string]$env:SSHBAY_SIGN_MODE).Trim().ToLowerInvariant()
+          $required = ([string]$env:SSHBAY_SIGN_REQUIRED).Trim().ToLowerInvariant() -in @('1', 'true', 'yes')
+          if (-not $required -and $mode -in @('', 'disabled', 'none')) {
+            Write-Host "[SIGN-SKIP] Productive Authenticode verification skipped (SSHBAY_SIGN_MODE=disabled)."
+            exit 0
+          }
+          $bundleRoot = "src/desktop/target/release/bundle"
+          $targets = @(
+            Get-ChildItem (Join-Path $bundleRoot "nsis") -Filter "*.exe" -File -ErrorAction SilentlyContinue
+            Get-ChildItem (Join-Path $bundleRoot "msi") -Filter "*.msi" -File -ErrorAction SilentlyContinue
+          )
+          if ($targets.Count -eq 0) {
+            throw "No .exe or .msi installers found under $bundleRoot for Authenticode verification."
+          }
+          try {
+            foreach ($f in $targets) {
+              pwsh -NoProfile -File ./scripts/Sign-WindowsArtifact.ps1 -VerifyOnly $f.FullName
+              if ($LASTEXITCODE -ne 0) {
+                throw "Authenticode verification failed for $($f.Name)."
+              }
+            }
+          } catch {
+            if (-not [string]::IsNullOrWhiteSpace($env:RELEASE_TAG)) {
+              Write-Warning "Removing draft release $env:RELEASE_TAG after failed Authenticode verification."
+              gh release delete "$env:RELEASE_TAG" --yes 2>$null
+            }
+            throw
+          }
 
       - name: Generate SHA256SUMS.txt
         shell: pwsh
@@ -104,3 +214,12 @@ jobs:
           if (-not $uploaded) {
             throw "Failed to upload SHA256SUMS.txt to release $env:RELEASE_TAG after 3 attempts."
           }
+
+      - name: Attest build provenance
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: actions/attest@v4
+        with:
+          subject-path: |
+            src/desktop/target/release/bundle/nsis/*.exe
+            src/desktop/target/release/bundle/msi/*.msi
+            src/desktop/target/release/bundle/SHA256SUMS.txt

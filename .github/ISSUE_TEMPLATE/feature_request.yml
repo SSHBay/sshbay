@@ -1,0 +1,39 @@
+name: Feature request
+description: Propose an improvement or new workflow for SSHBay.
+labels: ["enhancement"]
+body:
+  - type: dropdown
+    id: scope
+    attributes:
+      label: Edition context
+      description: Open Source covers complete single-operator server administration; SSHBay Pro covers fleet scale, automation, and reporting.
+      options:
+        - Open Source (single-operator workflow)
+        - SSHBay Pro (fleet, team, automation, reporting)
+        - Not sure
+    validations:
+      required: true
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or workflow friction
+      description: Describe the operational task that is currently slow, error-prone, or missing.
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed behavior
+      description: Explain how SSHBay should behave and what concrete controls or views would help.
+    validations:
+      required: true
+
+  - type: textarea
+    id: security
+    attributes:
+      label: Security and zero-credential impact (optional)
+      description: Note any OpenSSH, host-key pinning, helper allowlist, or local-only boundary considerations.
+    validations:
+      required: false

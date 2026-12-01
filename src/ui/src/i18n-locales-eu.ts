@@ -1,43 +1,8 @@
 import type { LocalePack } from "./i18n-en";
+import { DE_LOCALE } from "./i18n-locale-de";
 
 export const EU_LOCALES: LocalePack[] = [
-  {
-    code: "de", name: "German", nativeName: "Deutsch", dir: "ltr",
-    strings: {
-      "nav.servers": "Server", "nav.allServers": "Alle Server", "nav.overview": "Übersicht",
-      "nav.workloads": "Dienste & Container", "nav.updates": "Updates", "nav.network": "Netzwerk & Tunnel",
-      "nav.files": "Dateien", "nav.review": "Änderungsprüfung", "nav.activity": "Aktivität",
-      "nav.terminal": "Terminal", "nav.access": "Zugriff & Checks", "nav.pro": "SSHBay Pro", "nav.settings": "Einstellungen",
-      "topbar.overview": "Server-Übersicht", "topbar.help": "Hilfe", "topbar.helpTitle": "Hilfe & SSH-Anleitungen",
-      "topbar.pause": "Pause", "topbar.resume": "Fortsetzen", "topbar.refresh": "Aktualisieren",
-      "topbar.connect": "Verbinden", "topbar.connecting": "Verbinde...", "topbar.disconnect": "Trennen", "topbar.prodBadge": "Produktion",
-      "fleet.addServer": "Server hinzufügen", "fleet.searchPlaceholder": "Server nach Name, Alias oder Host suchen...", "fleet.allTags": "Alle Umgebungen", "fleet.empty": "Noch keine Server registriert",
-      "overview.notes": "Betreibernotizen", "overview.saveNotes": "Notizen speichern", "overview.history": "Ressourcenverlauf", "overview.disks": "Laufwerke & Inodes",
-      "workloads.tabAll": "Alle Workloads", "workloads.tabContainers": "Container & Stacks",
-      "workloads.allowlisted": "Freigegeben", "workloads.readOnly": "Nur lesen", "workloads.healthy": "Gesund", "workloads.unhealthy": "Fehlerhaft",
-      "workloads.starting": "Startet", "workloads.noHealthcheck": "Kein Healthcheck", "workloads.searchPlaceholder": "Units oder Container suchen...", "workloads.allRuntimes": "Alle Runtimes",
-      "updates.tabSecurity": "Sicherheit", "updates.tabAll": "Alle Pakete", "updates.refreshCache": "Liste aktualisieren", "updates.installSelected": "Update prüfen",
-      "network.tunnels": "SSH-Tunnel", "network.processes": "Prozesse & Ressourcenmonitor", "network.ports": "Offene Ports", "network.diag": "Live-Host-Diagnose", "network.filterProcesses": "Prozesse filtern (Cmd, User, PID)...",
-      "files.title": "SSHBay Commander", "files.go": "Öffnen", "files.up": "Hoch", "files.truncated": "Nur erste Einträge angezeigt (Liste aus Sicherheitsgründen gekürzt).", "files.download": "Herunterladen", "files.preview": "Vorschau",
-      "review.prodBanner": "Produktionsserver - Ziele, Auswirkungen und Recovery-Plan vor Freigabe genau prüfen.", "review.approveProd": "Freigeben & auf Produktion ausführen", "review.approve": "Freigeben & ausführen", "review.cancel": "Vorschau verwerfen",
-      "activity.title": "Operationsverlauf", "activity.empty": "Für diesen Server wurden noch keine geführten Aktionen protokolliert.",
-      "terminal.title": "SSH-Terminal-Arbeitsbereich", "terminal.snippets": "Gespeicherte Befehls-Snippets", "terminal.openBtn": "SSH-Terminal öffnen",
-      "terminal.enableShell": "Interaktive Shell aktivieren", "terminal.closeSession": "Sitzung schließen", "terminal.splitView": "Geteilte Ansicht",
-      "terminal.singlePane": "Einzelansicht", "terminal.search": "Suchen (Strg+Umschalt+F)", "terminal.exportLog": "Log exportieren", "terminal.fullscreen": "Vollbild", "terminal.exitFullscreen": "Vollbild beenden",
-      "access.permissions": "Zugriffsrechte", "access.savePermissions": "Rechte speichern", "access.environmentTag": "Umgebungs-Tag",
-      "access.localProbes": "Lokale Helper-Probes (Loopback)", "access.runProbe": "Probe ausführen", "access.deleteServer": "Server entfernen", "access.confirmDelete": "Entfernen bestätigen",
-      "settings.appearance": "Darstellung", "settings.theme": "Design", "settings.themeDark": "Dunkel", "settings.themeLight": "Hell", "settings.themeSystem": "System",
-      "settings.language": "Sprache", "settings.languageDesc": "Wähle eine Sprache oder importiere ein JSON-Sprachpaket für jede beliebige Sprache.",
-      "settings.exportLang": "EN-Vorlage exportieren", "settings.importLang": "Sprach-JSON importieren",
-      "settings.timezone": "Zeitstempel", "settings.tzDesc": "Lokale Systemzeit oder UTC für Diagramme, Logs und Verlauf wählen.", "settings.tzLocal": "Lokal", "settings.tzUtc": "UTC",
-      "settings.webAccess": "Webzugriff", "settings.alerts": "Warnschwellen", "settings.retention": "Lokaler Speicher & Aufbewahrung", "settings.updates": "App-Updates", "settings.backup": "Workspace-Backup",
-      "help.title": "SSHBay Hilfe & Anleitungen", "help.search": "Anleitungen filtern...", "help.close": "Schließen", "help.openGuides": "Alle SSHBay-Anleitungen öffnen",
-      "common.inspect": "Inspizieren", "common.logs": "Logs", "common.close": "Schließen", "common.cancel": "Abbrechen",
-      "common.save": "Speichern", "common.apply": "Übernehmen", "common.copy": "Kopieren", "common.copied": "Kopiert",
-      "common.reload": "Neu laden", "common.refresh": "Aktualisieren", "common.loading": "Lade...", "common.none": "Keine",
-      "common.unknown": "Unbekannt", "common.actions": "Aktionen", "common.production": "Produktion",
-    },
-  },
+  DE_LOCALE,
   {
     code: "es", name: "Spanish", nativeName: "Español", dir: "ltr",
     strings: {
