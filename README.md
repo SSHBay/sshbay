@@ -55,7 +55,7 @@ irm https://sshbay.com/install.ps1 | iex
 curl -fsSL https://sshbay.com/install.sh | bash
 ```
 
-**Direct Windows downloads (`.exe` / `.msi`):** Prefer downloading an installer file directly? Grab either **`SSHBay_0.1.0_x64-setup.exe`** (per-user NSIS setup, no admin prompt required) or **`SSHBay_0.1.0_x64_en-US.msi`** (standard Windows Installer for `msiexec` and managed rollouts) alongside `SHA256SUMS.txt` from **[GitHub Releases](https://github.com/SSHBay/sshbay/releases)**. The initial `v0.1.0` installers ship unsigned with verified `SHA-256` checksums; Authenticode signing is scheduled for Milestone 4.
+**Direct Windows downloads (`.exe` / `.msi`):** Prefer downloading an installer file directly? Grab either **`SSHBay_0.1.0_x64-setup.exe`** (per-user NSIS setup, no admin prompt required) or **`SSHBay_0.1.0_x64_en-US.msi`** (standard Windows Installer for `msiexec` and managed rollouts) alongside `SHA256SUMS.txt` from **[GitHub Releases](https://github.com/SSHBay/sshbay/releases)**. The initial `v0.1.0` installers ship unsigned with verified `SHA-256` checksums; Authenticode signing is scheduled for Milestone 5.
 
 **Platform status:** Running `install.sh` inside WSL (or Git Bash) installs the Windows desktop app on your host today. Native macOS (`arm64` & `x64` `.dmg`) and Linux (`x86_64` & `aarch64` `.deb` / `.AppImage`) desktop builds are **Planned** ([Milestone 6 (`FUT-02`)](docs/FEATURE_ROADMAP.md#11-future-development-opportunities)).
 
@@ -154,18 +154,6 @@ npm --prefix src/ui test                     # Playwright + axe-core (WCAG 2.2 A
 ./scripts/Check-ReleaseGates.ps1 -Release   # <500 lines/file, URL, hygiene & license audit
 node scripts/Capture-DocsScreenshots.mjs    # Refresh docs/assets/*.png
 ```
-
----
-
-## Code signing policy
-
-Free code signing provided by [SignPath.io](https://signpath.io/), certificate by [SignPath Foundation](https://signpath.org/).
-
-*Status note:* The initial `v0.1.0` Windows installers were published unsigned alongside verified `SHA256SUMS.txt` digests prior to SignPath onboarding; Authenticode-signed Windows releases begin once SignPath setup is active.
-
-- **Committers and reviewers:** [Rico Hehl (`@posido`)](https://github.com/posido) ([SSHBay Organization Owners](https://github.com/orgs/SSHBay/people))
-- **Approvers:** [Rico Hehl (`@posido`)](https://github.com/posido)
-- **Privacy policy:** This program will not transfer any information to other networked systems unless specifically requested by the user or the person installing or operating it. SSHBay connects only to SSH, HTTP health-check, and RDP targets configured by the user, and queries GitHub Releases for application updates only when triggered by the user. See [SECURITY.md](SECURITY.md) and the [Website Privacy Policy](https://sshbay.com/privacy/).
 
 ---
 

@@ -47,8 +47,8 @@ Re-run cleanly on the release commit before packaging:
 ## 6. Packaging, Signing & Release Distribution (Milestone 3)
 
 - [x] **Build NSIS (`.exe`) & WiX (`.msi`) installers:** `cd src/desktop; cargo tauri build --bundles nsis,msi` succeeds cleanly.
-- [x] **Code signing (`COM-03`):** `v0.1.0` ships unsigned NSIS `.exe` and WiX `.msi` installers with published `SHA256SUMS.txt` checksums; Authenticode code signing and timestamping deferred to Milestone 4.
+- [x] **Code signing (`COM-03`):** `v0.1.0` ships unsigned NSIS `.exe` and WiX `.msi` installers with published `SHA256SUMS.txt` checksums; Authenticode code signing and timestamping deferred to Milestone 5.
 - [x] **Sync website checksums:** Update `sshbay.com` (`index.html`) file sizes and SHA-256 digests from the CI-published `v0.1.0` `SHA256SUMS.txt` before flipping the release public.
-- [ ] **Clean-VM install smoke test:** Install on clean Windows, verify onboarding, and verify upgrade/reinstall preserves `%LOCALAPPDATA%\SSHBay\` (`install.ps1` download and SHA-256 verification passed in Windows 11 24H2 Sandbox; full installer execution awaits `COM-03` Authenticode signing because Windows 11 24H2 Smart App Control blocks unsigned `.exe` binaries).
+- [ ] **Clean-VM install smoke test:** Install on clean Windows, verify onboarding, and verify upgrade/reinstall preserves `%LOCALAPPDATA%\SSHBay\` (`install.ps1` download and SHA-256 verification passed in Windows 11 24H2 Sandbox; full installer execution awaits `COM-03` Authenticode signing in Milestone 5 because Windows 11 24H2 Smart App Control blocks unsigned `.exe` binaries).
 - [x] **Documentation & screenshots ready:** `README.md` screenshots/steps updated, `docs/QUICKSTART.md` and `CHANGELOG.md` created (`SHA-256` checksums & public website readiness remain before `v0.1.0` tagging).
 - [x] **Post-Public GitHub Security Activation (Launch Reminder):** Immediately after flipping `SSHBay/sshbay` from Private to Public, enable **Private vulnerability reporting** under **Settings → Advanced Security** on `SSHBay/sshbay`, and re-apply the Org Advanced Security configuration (`Secret scanning`, `Push protection`, `CodeQL`, `Dependabot`).
