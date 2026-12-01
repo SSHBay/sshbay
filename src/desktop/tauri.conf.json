@@ -39,7 +39,17 @@
       "icons/128x128.png",
       "icons/128x128@2x.png",
       "icons/sshbay.ico"
-    ]
+    ],
+    "windows": {
+      "wix": {
+        "fragmentPaths": ["wix/per-machine-installdir.wxs"],
+        "componentRefs": ["SshbayMsiMarker"]
+      },
+      "nsis": {
+        "installerIcon": "icons/sshbay.ico",
+        "uninstallerIcon": "icons/sshbay.ico"
+      }
+    }
   },
   "plugins": {
     "updater": {

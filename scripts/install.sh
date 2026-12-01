@@ -378,18 +378,22 @@ case "$os_kind" in
     win_staged="$(wslpath -w "$staged_file")"
     echo "Launching ${asset_name} on Windows host..."
     if [[ "$fmt_norm" == "msi" ]]; then
+      rc=0
       if [[ "$silent" -eq 1 ]]; then
-        msiexec.exe /i "$win_staged" /passive /norestart
+        msiexec.exe /i "$win_staged" /passive /norestart || rc=$?
       else
-        msiexec.exe /i "$win_staged"
+        msiexec.exe /i "$win_staged" || rc=$?
+      fi
+      if [[ "$rc" -ne 0 && "$rc" -ne 3010 ]]; then
+        exit "$rc"
       fi
     else
       if [[ "$silent" -eq 1 ]]; then
         SSHBAY_STAGED_WIN="$win_staged" WSLENV="${WSLENV:+${WSLENV}:}SSHBAY_STAGED_WIN" \
-          powershell.exe -NoProfile -Command '$p = Start-Process -FilePath $env:SSHBAY_STAGED_WIN -ArgumentList @("/S") -Wait -PassThru; exit $p.ExitCode'
+          powershell.exe -NoProfile -Command '$p = Start-Process -FilePath $env:SSHBAY_STAGED_WIN -ArgumentList @("/S") -PassThru; if ($null -eq $p) { exit 1 }; $p.WaitForExit(); $c = $p.ExitCode; $p.Dispose(); exit $c'
       else
         SSHBAY_STAGED_WIN="$win_staged" WSLENV="${WSLENV:+${WSLENV}:}SSHBAY_STAGED_WIN" \
-          powershell.exe -NoProfile -Command '$p = Start-Process -FilePath $env:SSHBAY_STAGED_WIN -Wait -PassThru; exit $p.ExitCode'
+          powershell.exe -NoProfile -Command '$p = Start-Process -FilePath $env:SSHBAY_STAGED_WIN -PassThru; if ($null -eq $p) { exit 1 }; $p.WaitForExit(); $c = $p.ExitCode; $p.Dispose(); exit $c'
       fi
     fi
     echo "SSHBay ${tag} installation complete."
@@ -401,10 +405,14 @@ case "$os_kind" in
     fi
     echo "Launching ${asset_name}..."
     if [[ "$fmt_norm" == "msi" ]]; then
+      rc=0
       if [[ "$silent" -eq 1 ]]; then
-        MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' msiexec.exe /i "$win_path" /passive /norestart
+        MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' msiexec.exe /i "$win_path" /passive /norestart || rc=$?
       else
-        MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' msiexec.exe /i "$win_path"
+        MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' msiexec.exe /i "$win_path" || rc=$?
+      fi
+      if [[ "$rc" -ne 0 && "$rc" -ne 3010 ]]; then
+        exit "$rc"
       fi
     else
       if [[ "$silent" -eq 1 ]]; then

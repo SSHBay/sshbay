@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <Fragment>
+    <Property Id="SSHBAY_PREV_MSI_INSTALLDIR">
+      <RegistrySearch Id="SshbayPrevMsiInstallDir"
+                      Root="HKCU"
+                      Key="Software\sshbay\SSHBay"
+                      Name="InstallDir"
+                      Type="raw" />
+    </Property>
+
+    <SetDirectory Id="INSTALLDIR"
+                  Value="[ProgramFiles64Folder]SSHBay"
+                  Sequence="first">NOT SSHBAY_PREV_MSI_INSTALLDIR AND (INSTALLDIR ~&gt;&lt; LocalAppDataFolder)</SetDirectory>
+
+    <DirectoryRef Id="INSTALLDIR">
+      <Component Id="SshbayMsiMarker" Guid="7d4e1f84-6a29-4c1b-9a67-8e52d904b312" Win64="yes">
+        <RegistryValue Root="HKCU"
+                       Key="Software\sshbay\SSHBay"
+                       Name="MsiChannel"
+                       Type="integer"
+                       Value="1"
+                       KeyPath="yes" />
+      </Component>
+    </DirectoryRef>
+  </Fragment>
+</Wix>

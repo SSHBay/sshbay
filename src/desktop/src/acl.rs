@@ -160,12 +160,13 @@ fn apply_windows_private_acl(path: &Path, is_dir: bool) -> AppResult<()> {
     use windows_sys::Win32::Foundation::{CloseHandle, LocalFree, ERROR_SUCCESS, HANDLE};
     use windows_sys::Win32::Security::Authorization::{
         SetEntriesInAclW, SetNamedSecurityInfoW, EXPLICIT_ACCESS_W, GRANT_ACCESS,
-        SE_FILE_OBJECT, TRUSTEE_IS_SID, TRUSTEE_IS_USER, TRUSTEE_W,
+        SE_FILE_OBJECT, TRUSTEE_IS_SID, TRUSTEE_IS_USER, TRUSTEE_IS_WELL_KNOWN_GROUP, TRUSTEE_W,
     };
     use windows_sys::Win32::Security::{
-        GetTokenInformation, TokenUser, ACL, CONTAINER_INHERIT_ACE, DACL_SECURITY_INFORMATION,
-        NO_INHERITANCE, OBJECT_INHERIT_ACE, PROTECTED_DACL_SECURITY_INFORMATION, TOKEN_QUERY,
-        TOKEN_USER,
+        CreateWellKnownSid, EqualSid, GetTokenInformation, TokenUser, WinBuiltinAdministratorsSid,
+        WinLocalSystemSid, ACL, CONTAINER_INHERIT_ACE, DACL_SECURITY_INFORMATION, NO_INHERITANCE,
+        OBJECT_INHERIT_ACE, PROTECTED_DACL_SECURITY_INFORMATION, SECURITY_MAX_SID_SIZE,
+        TOKEN_QUERY, TOKEN_USER,
     };
     use windows_sys::Win32::Storage::FileSystem::FILE_ALL_ACCESS;
     use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
@@ -192,24 +193,65 @@ fn apply_windows_private_acl(path: &Path, is_dir: bool) -> AppResult<()> {
         let token_user = &*(buf.as_ptr() as *const TOKEN_USER);
         let sid = token_user.User.Sid;
 
-        let ea = EXPLICIT_ACCESS_W {
+        let mut sys_sid = [0u8; SECURITY_MAX_SID_SIZE as usize];
+        let mut sys_sid_len = SECURITY_MAX_SID_SIZE;
+        if CreateWellKnownSid(
+            WinLocalSystemSid,
+            std::ptr::null_mut(),
+            sys_sid.as_mut_ptr().cast(),
+            &mut sys_sid_len,
+        ) == 0
+        {
+            return Err(AppError::forbidden("aclError", "Could not construct LocalSystem SID."));
+        }
+
+        let mut adm_sid = [0u8; SECURITY_MAX_SID_SIZE as usize];
+        let mut adm_sid_len = SECURITY_MAX_SID_SIZE;
+        if CreateWellKnownSid(
+            WinBuiltinAdministratorsSid,
+            std::ptr::null_mut(),
+            adm_sid.as_mut_ptr().cast(),
+            &mut adm_sid_len,
+        ) == 0
+        {
+            return Err(AppError::forbidden("aclError", "Could not construct Administrators SID."));
+        }
+
+        let inheritance = if is_dir {
+            CONTAINER_INHERIT_ACE | OBJECT_INHERIT_ACE
+        } else {
+            NO_INHERITANCE
+        };
+        let make_ea = |trustee_sid: *mut std::ffi::c_void, trustee_type: i32| EXPLICIT_ACCESS_W {
             grfAccessPermissions: FILE_ALL_ACCESS,
             grfAccessMode: GRANT_ACCESS,
-            grfInheritance: if is_dir {
-                CONTAINER_INHERIT_ACE | OBJECT_INHERIT_ACE
-            } else {
-                NO_INHERITANCE
-            },
+            grfInheritance: inheritance,
             Trustee: TRUSTEE_W {
                 pMultipleTrustee: std::ptr::null_mut(),
                 MultipleTrusteeOperation: 0,
                 TrusteeForm: TRUSTEE_IS_SID,
-                TrusteeType: TRUSTEE_IS_USER,
-                ptstrName: sid.cast(),
+                TrusteeType: trustee_type,
+                ptstrName: trustee_sid.cast(),
             },
         };
+
+        let mut eas = Vec::with_capacity(3);
+        eas.push(make_ea(sid, TRUSTEE_IS_USER));
+        if EqualSid(sid, sys_sid.as_mut_ptr().cast()) == 0 {
+            eas.push(make_ea(
+                sys_sid.as_mut_ptr().cast(),
+                TRUSTEE_IS_WELL_KNOWN_GROUP,
+            ));
+        }
+        if EqualSid(sid, adm_sid.as_mut_ptr().cast()) == 0 {
+            eas.push(make_ea(
+                adm_sid.as_mut_ptr().cast(),
+                TRUSTEE_IS_WELL_KNOWN_GROUP,
+            ));
+        }
+
         let mut dacl: *mut ACL = std::ptr::null_mut();
-        let status = SetEntriesInAclW(1, &ea, std::ptr::null_mut(), &mut dacl);
+        let status = SetEntriesInAclW(eas.len() as u32, eas.as_ptr(), std::ptr::null_mut(), &mut dacl);
         if status != ERROR_SUCCESS {
             return Err(AppError::forbidden("aclError", "Could not construct private Windows ACL."));
         }
@@ -244,5 +286,74 @@ mod tests {
         write_atomic(&file, br#"{"ok":true}"#).unwrap();
         assert_eq!(fs::read_to_string(&file).unwrap(), r#"{"ok":true}"#);
         check_regular_file(&file).unwrap();
+    }
+
+    #[cfg(windows)]
+    fn read_dacl_sddl(path: &Path) -> String {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::Foundation::{LocalFree, ERROR_SUCCESS};
+        use windows_sys::Win32::Security::Authorization::{
+            ConvertSecurityDescriptorToStringSecurityDescriptorW, GetNamedSecurityInfoW,
+            SDDL_REVISION_1, SE_FILE_OBJECT,
+        };
+        use windows_sys::Win32::Security::{DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR};
+
+        let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+        unsafe {
+            let mut sd: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
+            let status = GetNamedSecurityInfoW(
+                wide.as_ptr(),
+                SE_FILE_OBJECT,
+                DACL_SECURITY_INFORMATION,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                &mut sd,
+            );
+            assert_eq!(status, ERROR_SUCCESS, "GetNamedSecurityInfoW failed");
+            let mut sddl_ptr: *mut u16 = std::ptr::null_mut();
+            let mut sddl_len: u32 = 0;
+            let ok = ConvertSecurityDescriptorToStringSecurityDescriptorW(
+                sd,
+                SDDL_REVISION_1,
+                DACL_SECURITY_INFORMATION,
+                &mut sddl_ptr,
+                &mut sddl_len,
+            );
+            LocalFree(sd.cast());
+            assert_ne!(ok, 0, "ConvertSecurityDescriptorToStringSecurityDescriptorW failed");
+            let slice = std::slice::from_raw_parts(sddl_ptr, sddl_len as usize);
+            let text = String::from_utf16_lossy(slice)
+                .trim_end_matches('\0')
+                .to_string();
+            LocalFree(sddl_ptr.cast());
+            text
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_private_acl_allows_user_system_and_admins_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let target_dir = dir.path().join("SSHBay");
+        ensure_private_dir(&target_dir).unwrap();
+        let file = target_dir.join("control.sqlite3");
+        write_atomic(&file, b"sqlite-placeholder").unwrap();
+
+        let dir_sddl = read_dacl_sddl(&target_dir);
+        assert!(dir_sddl.starts_with("D:P"), "dir DACL must be protected: {dir_sddl}");
+        assert!(dir_sddl.contains(";FA;;;SY)"), "dir DACL must grant SYSTEM: {dir_sddl}");
+        assert!(dir_sddl.contains(";FA;;;BA)"), "dir DACL must grant Administrators: {dir_sddl}");
+        assert!(!dir_sddl.contains(";;;BU)"), "dir DACL must block Users: {dir_sddl}");
+        assert!(!dir_sddl.contains(";;;WD)"), "dir DACL must block Everyone: {dir_sddl}");
+        assert!(!dir_sddl.contains(";;;AU)"), "dir DACL must block Authenticated Users: {dir_sddl}");
+
+        let file_sddl = read_dacl_sddl(&file);
+        assert!(file_sddl.starts_with("D:P"), "file DACL must be protected: {file_sddl}");
+        assert!(file_sddl.contains(";FA;;;SY)"), "file DACL must grant SYSTEM: {file_sddl}");
+        assert!(file_sddl.contains(";FA;;;BA)"), "file DACL must grant Administrators: {file_sddl}");
+        assert!(!file_sddl.contains(";;;BU)"), "file DACL must block Users: {file_sddl}");
+        assert!(!file_sddl.contains(";;;WD)"), "file DACL must block Everyone: {file_sddl}");
     }
 }

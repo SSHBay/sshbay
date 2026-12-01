@@ -226,20 +226,31 @@ param(
         Write-Host "Launching $assetName..."
         if ($fmt -eq 'exe') {
             if ($useSilent) {
-                $proc = Start-Process -FilePath $assetPath -ArgumentList @('/S') -Wait -PassThru
+                $proc = Start-Process -FilePath $assetPath -ArgumentList @('/S') -PassThru
             } else {
-                $proc = Start-Process -FilePath $assetPath -Wait -PassThru
+                $proc = Start-Process -FilePath $assetPath -PassThru
             }
         } else {
             $msiArgs = @('/i', "`"$assetPath`"")
             if ($useSilent) {
                 $msiArgs += @('/passive', '/norestart')
             }
-            $proc = Start-Process -FilePath 'msiexec.exe' -ArgumentList $msiArgs -Wait -PassThru
+            $proc = Start-Process -FilePath 'msiexec.exe' -ArgumentList $msiArgs -PassThru
         }
 
-        if ($proc.ExitCode -ne 0) {
-            throw "Installer exited with code $($proc.ExitCode)."
+        if ($null -eq $proc) {
+            throw "Failed to launch installer process for $assetName."
+        }
+        $exitCode = 0
+        try {
+            $proc.WaitForExit()
+            $exitCode = $proc.ExitCode
+        } finally {
+            $proc.Dispose()
+        }
+
+        if ($exitCode -ne 0 -and -not ($fmt -eq 'msi' -and $exitCode -eq 3010)) {
+            throw "Installer exited with code $exitCode."
         }
         Write-Host "SSHBay $tag installation complete."
     } finally {

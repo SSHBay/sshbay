@@ -48,10 +48,54 @@ $serverProc = $null
 try {
     $exeBytes = [System.Text.Encoding]::ASCII.GetBytes('SSHBay-Mock-NSIS-Installer-v0.1.0')
     $msiBytes = [System.Text.Encoding]::ASCII.GetBytes('SSHBay-Mock-WiX-MSI-Installer-v0.1.0')
+
+    $cscExe = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+    if (-not (Test-Path -LiteralPath $cscExe)) {
+        throw "Could not locate .NET Framework csc.exe at $cscExe"
+    }
+    $spawnSrc = Join-Path $tempRoot 'spawn_stub.cs'
+    $spawnExe = Join-Path $tempRoot 'SSHBay_0.1.0-spawn_x64-setup.exe'
+    [System.IO.File]::WriteAllText($spawnSrc, @'
+using System;
+using System.Diagnostics;
+using System.IO;
+class Program {
+    static int Main() {
+        var psi = new ProcessStartInfo("powershell.exe", "-NoProfile -WindowStyle Hidden -Command Start-Sleep -Seconds 30");
+        psi.UseShellExecute = true;
+        psi.WindowStyle = ProcessWindowStyle.Hidden;
+        var child = Process.Start(psi);
+        var pidFile = Environment.GetEnvironmentVariable("SSHBAY_TEST_CHILD_PID_FILE");
+        if (!string.IsNullOrEmpty(pidFile) && child != null) {
+            File.WriteAllText(pidFile, child.Id.ToString());
+        }
+        return 0;
+    }
+}
+'@, [System.Text.UTF8Encoding]::new($false))
+    & $cscExe /nologo /t:winexe /out:$spawnExe $spawnSrc | Out-Null
+    if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $spawnExe)) {
+        throw 'Failed to compile spawn_stub.cs test installer.'
+    }
+
+    $failSrc = Join-Path $tempRoot 'fail_stub.cs'
+    $failExe = Join-Path $tempRoot 'SSHBay_0.1.0-fail_x64-setup.exe'
+    [System.IO.File]::WriteAllText($failSrc, @'
+class Program { static int Main() { return 42; } }
+'@, [System.Text.UTF8Encoding]::new($false))
+    & $cscExe /nologo /t:winexe /out:$failExe $failSrc | Out-Null
+    if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $failExe)) {
+        throw 'Failed to compile fail_stub.cs test installer.'
+    }
+
+    $spawnBytes = [System.IO.File]::ReadAllBytes($spawnExe)
+    $failBytes = [System.IO.File]::ReadAllBytes($failExe)
     $sha256 = [System.Security.Cryptography.SHA256]::Create()
     try {
         $exeHash = ([BitConverter]::ToString($sha256.ComputeHash($exeBytes)) -replace '-', '').ToLowerInvariant()
         $msiHash = ([BitConverter]::ToString($sha256.ComputeHash($msiBytes)) -replace '-', '').ToLowerInvariant()
+        $spawnHash = ([BitConverter]::ToString($sha256.ComputeHash($spawnBytes)) -replace '-', '').ToLowerInvariant()
+        $failHash = ([BitConverter]::ToString($sha256.ComputeHash($failBytes)) -replace '-', '').ToLowerInvariant()
     } finally {
         $sha256.Dispose()
     }
@@ -69,9 +113,19 @@ PORT_FILE = sys.argv[1]
 LOG_FILE = sys.argv[2]
 EXE_BYTES = b'SSHBay-Mock-NSIS-Installer-v0.1.0'
 MSI_BYTES = b'SSHBay-Mock-WiX-MSI-Installer-v0.1.0'
+with open(r'$spawnExe', 'rb') as f:
+    SPAWN_BYTES = f.read()
+with open(r'$failExe', 'rb') as f:
+    FAIL_BYTES = f.read()
 GOOD_SUMS = (
     '$exeHash  SSHBay_0.1.0_x64-setup.exe\n'
     '$msiHash  SSHBay_0.1.0_x64_en-US.msi\n'
+).encode('ascii')
+SPAWN_SUMS = (
+    '$spawnHash  SSHBay_0.1.0-spawn_x64-setup.exe\n'
+).encode('ascii')
+FAIL_SUMS = (
+    '$failHash  SSHBay_0.1.0-fail_x64-setup.exe\n'
 ).encode('ascii')
 BAD_SUMS = (
     '0' * 64 + '  SSHBay_0.1.0-tampered_x64-setup.exe\n'
@@ -88,6 +142,10 @@ ROUTES = {
     '/releases/download/v0.1.0/SSHBay_0.1.0_x64-setup.exe': (200, 'application/octet-stream', EXE_BYTES),
     '/releases/download/v0.1.0/SSHBay_0.1.0_x64_en-US.msi': (200, 'application/octet-stream', MSI_BYTES),
     '/releases/download/v0.1.0/SHA256SUMS.txt': (200, 'text/plain', GOOD_SUMS),
+    '/releases/download/v0.1.0-spawn/SSHBay_0.1.0-spawn_x64-setup.exe': (200, 'application/octet-stream', SPAWN_BYTES),
+    '/releases/download/v0.1.0-spawn/SHA256SUMS.txt': (200, 'text/plain', SPAWN_SUMS),
+    '/releases/download/v0.1.0-fail/SSHBay_0.1.0-fail_x64-setup.exe': (200, 'application/octet-stream', FAIL_BYTES),
+    '/releases/download/v0.1.0-fail/SHA256SUMS.txt': (200, 'text/plain', FAIL_SUMS),
     '/releases/download/v0.1.0-tampered/SSHBay_0.1.0-tampered_x64-setup.exe': (200, 'application/octet-stream', EXE_BYTES),
     '/releases/download/v0.1.0-tampered/SSHBay_0.1.0-tampered_x64_en-US.msi': (200, 'application/octet-stream', MSI_BYTES),
     '/releases/download/v0.1.0-tampered/SHA256SUMS.txt': (200, 'text/plain', BAD_SUMS),
@@ -423,6 +481,93 @@ srv.serve_forever()
         throw "install.ps1 leaked ErrorActionPreference into caller scope:`n$($psScopeRes.StdOut)`n$($psScopeRes.StdErr)"
     }
     Write-Output 'PASS install.sh WSL/Windows .exe/.msi verification, tamper/traversal/URL/format refusal, Planned notices, and PS scope isolation'
+
+    # 7. Test install.ps1 real execution: must NOT hang in Windows PowerShell 5.1 or pwsh when installer spawns a long-lived child app,
+    #    must clean up its temp dir, and must fail closed on non-zero installer exit codes.
+    foreach ($shellName in @('powershell.exe', 'pwsh')) {
+        $shellCmd = Get-Command $shellName -ErrorAction Stop
+        $pidFile = Join-Path $tempRoot ("child-pid-" + ($shellName -replace '\.exe$', '') + '.txt')
+        $isolatedTemp = Join-Path $tempRoot ("tmp-" + ($shellName -replace '\.exe$', ''))
+        New-Item -ItemType Directory -Path $isolatedTemp -Force | Out-Null
+        $childPid = $null
+        try {
+            $psi = [System.Diagnostics.ProcessStartInfo]::new()
+            $psi.FileName = $shellCmd.Source
+            [void]$psi.ArgumentList.Add('-NoProfile')
+            [void]$psi.ArgumentList.Add('-Command')
+            [void]$psi.ArgumentList.Add("`$script = Get-Content -LiteralPath '$psInstaller' -Raw; Invoke-Expression `$script")
+            $psi.RedirectStandardOutput = $true
+            $psi.RedirectStandardError = $true
+            $psi.UseShellExecute = $false
+            $psi.CreateNoWindow = $true
+            $psi.Environment['SSHBAY_API_URL'] = $baseApi
+            $psi.Environment['SSHBAY_RELEASES_URL'] = $baseReleases
+            $psi.Environment['SSHBAY_VERSION'] = 'v0.1.0-spawn'
+            $psi.Environment['SSHBAY_FORMAT'] = 'exe'
+            $psi.Environment.Remove('SSHBAY_DOWNLOAD_ONLY') | Out-Null
+            $psi.Environment.Remove('SSHBAY_OUT_DIR') | Out-Null
+            $psi.Environment['SSHBAY_TEST_CHILD_PID_FILE'] = $pidFile
+            $psi.Environment['TEMP'] = $isolatedTemp
+            $psi.Environment['TMP'] = $isolatedTemp
+
+            $sw = [System.Diagnostics.Stopwatch]::StartNew()
+            $p = [System.Diagnostics.Process]::Start($psi)
+            try {
+                $stdoutTask = $p.StandardOutput.ReadToEndAsync()
+                $stderrTask = $p.StandardError.ReadToEndAsync()
+                if (-not $p.WaitForExit(10000)) {
+                    try { $p.Kill($true) } catch {}
+                    throw "$shellName hung waiting on a child process spawned by the installer (>10s)."
+                }
+                $sw.Stop()
+                $stdout = $stdoutTask.GetAwaiter().GetResult()
+                $stderr = $stderrTask.GetAwaiter().GetResult()
+                if ($p.ExitCode -ne 0) {
+                    throw "$shellName spawn installer test failed (exit $($p.ExitCode)):`n$stdout`n$stderr"
+                }
+                if ($stdout -notmatch 'SSHBay v0\.1\.0-spawn installation complete\.') {
+                    throw "$shellName did not print completion message:`n$stdout`n$stderr"
+                }
+                if ($sw.Elapsed.TotalSeconds -ge 8) {
+                    throw "$shellName took too long ($($sw.Elapsed.TotalSeconds)s), likely blocked on spawned child."
+                }
+            } finally {
+                $p.Dispose()
+            }
+
+            if (-not (Test-Path -LiteralPath $pidFile)) {
+                throw "$shellName test installer did not write child PID marker."
+            }
+            $childPid = [int](Get-Content -LiteralPath $pidFile -Raw).Trim()
+            $childProc = Get-Process -Id $childPid -ErrorAction SilentlyContinue
+            if ($null -eq $childProc -or $childProc.HasExited) {
+                throw "$shellName expected spawned child process ($childPid) to still be running when install.ps1 returned."
+            }
+
+            $leftovers = @(Get-ChildItem -LiteralPath $isolatedTemp -Filter 'sshbay-install-*' -ErrorAction SilentlyContinue)
+            if ($leftovers.Count -gt 0) {
+                throw "$shellName left behind temporary installer directory: $($leftovers.FullName -join ', ')"
+            }
+        } finally {
+            if ($null -ne $childPid) {
+                try { Stop-Process -Id $childPid -Force -ErrorAction SilentlyContinue } catch {}
+            }
+        }
+    }
+
+    $failRes = Invoke-ShellCommand -Exe (Get-Command 'powershell.exe' -ErrorAction Stop).Source -Arguments @(
+        '-NoProfile', '-File', $psInstaller, '-Version', 'v0.1.0-fail', '-Format', 'exe'
+    ) -EnvMap @{
+        SSHBAY_API_URL       = $baseApi
+        SSHBAY_RELEASES_URL  = $baseReleases
+        SSHBAY_DOWNLOAD_ONLY = $null
+        SSHBAY_OUT_DIR       = $null
+    }
+    $failCombined = $failRes.StdOut + "`n" + $failRes.StdErr
+    if ($failRes.ExitCode -eq 0 -or $failCombined -notmatch 'Installer exited with code 42') {
+        throw "install.ps1 did not propagate non-zero installer exit code 42:`n$failCombined"
+    }
+    Write-Output 'PASS install.ps1 returns immediately while spawned app runs (PS 5.1 & pwsh), cleans temp dir, and fails on exit 42'
 } finally {
     if ($null -ne $serverProc -and -not $serverProc.HasExited) {
         try { $serverProc.Kill() } catch {}
