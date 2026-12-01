@@ -118,28 +118,7 @@ pub struct SshExecOutput {
     pub host_key: Option<String>,
 }
 
-pub fn ssh_executable() -> AppResult<PathBuf> {
-    #[cfg(windows)]
-    {
-        let root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
-        let path = PathBuf::from(root).join("System32").join("OpenSSH").join("ssh.exe");
-        if path.is_file() {
-            return Ok(path);
-        }
-        Err(AppError::unavailable(
-            "nativeClientUnavailable",
-            "Windows native OpenSSH client (System32\\OpenSSH\\ssh.exe) was not found.",
-        ))
-    }
-    #[cfg(not(windows))]
-    {
-        let path = PathBuf::from("/usr/bin/ssh");
-        if path.is_file() {
-            return Ok(path);
-        }
-        Err(AppError::unavailable("nativeClientUnavailable", "OpenSSH client (/usr/bin/ssh) was not found."))
-    }
-}
+pub use crate::ssh_win32_verify::{ssh_add_executable, ssh_executable, ssh_keygen_executable};
 
 pub fn is_valid_alias(alias: &str) -> bool {
     static RE: OnceLock<Regex> = OnceLock::new();

@@ -59,7 +59,7 @@ def valid_version(value: str) -> bool:
 def validate_production_policy(policy: dict, machine_id: str) -> dict:
     require(isinstance(policy, dict), "invalidPolicy")
     required_keys = {"protocol", "mode", "machineId", "allowedServices", "apt"}
-    require(required_keys <= set(policy) and set(policy) <= (required_keys | {"localProbes"}), "invalidPolicy")
+    require(required_keys <= set(policy) and set(policy) <= (required_keys | {"localProbes", "sshd"}), "invalidPolicy")
     require(type(policy["protocol"]) is int and policy["protocol"] == 1, "invalidPolicy")
     require(policy["mode"] == "production", "invalidPolicy")
     require(policy["machineId"] == machine_id and re.fullmatch("[0-9a-f]{32}", machine_id) is not None,
@@ -89,6 +89,10 @@ def validate_production_policy(policy: dict, machine_id: str) -> dict:
         for url in probes:
             require(valid_local_probe_url(url) and url not in seen_probes, "invalidPolicy")
             seen_probes.add(url)
+    if "sshd" in policy:
+        sshd_pol = policy["sshd"]
+        require(type(sshd_pol) is dict and set(sshd_pol) == {"allowPqKexDropIn"}, "invalidPolicy")
+        require(type(sshd_pol["allowPqKexDropIn"]) is bool, "invalidPolicy")
     return policy
 
 
@@ -96,6 +100,8 @@ def valid_production_targets(kind: str, targets: list) -> bool:
     if type(targets) is not list:
         return False
     if kind == "aptRefresh":
+        return len(targets) == 0
+    if kind == "configureSshdPqKex":
         return len(targets) == 0
     if kind == "serviceRestart":
         return len(targets) == 1 and valid_unit_name(targets[0])

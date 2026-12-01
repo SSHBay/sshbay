@@ -87,13 +87,14 @@ export function renderAppChrome(host: ChromeRenderHost): void {
 }
 
 export async function loadAppSettings(ctx: RouterContext): Promise<void> {
-  const [web, ret, ed, ui, upd, ids] = await Promise.allSettled([
+  const [web, ret, ed, ui, upd, ids, kex] = await Promise.allSettled([
     api.getWebAccess(),
     api.getRetention(),
     api.getEditionInfo(),
     api.getUiPrefs(),
     api.getUpdateSettings(),
     api.listIdentityProfiles(),
+    api.getSshClientKexInfo(),
   ]);
   if (web.status === "fulfilled") ctx.webAccess = web.value;
   if (ret.status === "fulfilled") ctx.retention = ret.value;
@@ -105,9 +106,15 @@ export async function loadAppSettings(ctx: RouterContext): Promise<void> {
     if (ui.value.locale) ctx.locale = setLocale(ui.value.locale);
     if (ui.value.theme) ctx.theme = ui.value.theme;
     if (typeof ui.value.terminalFontSize === "number") ctx.terminalFontSize = ui.value.terminalFontSize;
+    if (typeof ui.value.preferProgramFilesOpenSsh === "boolean") {
+      ctx.preferProgramFilesOpenSsh = ui.value.preferProgramFilesOpenSsh;
+    }
   }
   if (upd.status === "fulfilled") ctx.updateSettings = upd.value;
   if (ids.status === "fulfilled" && Array.isArray(ids.value)) ctx.identities = ids.value;
+  if (kex.status === "fulfilled" && kex.value && typeof kex.value.clientPath === "string") {
+    ctx.clientKex = kex.value;
+  }
 }
 
 export async function loadAppWorkspacePrefs(

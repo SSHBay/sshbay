@@ -29,6 +29,7 @@ const MODULES: &[&str] = &[
     "production_policy",
     "production_host",
     "production_apt",
+    "sshd_kex",
 ];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -45,6 +46,8 @@ pub struct ProductionHelperStatus {
     pub distro_pretty: Option<String>,
     pub ubuntu_supported: bool,
     pub setup_command: Option<String>,
+    #[serde(default)]
+    pub sshd_pq_kex_drop_in: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -238,6 +241,7 @@ pub async fn get_helper_status(
             distro_pretty,
             ubuntu_supported,
             setup_command,
+            sshd_pq_kex_drop_in: c.sshd_pq_kex_drop_in,
         },
         None => ProductionHelperStatus {
             installed: false,
@@ -251,6 +255,7 @@ pub async fn get_helper_status(
             distro_pretty,
             ubuntu_supported,
             setup_command,
+            sshd_pq_kex_drop_in: false,
         },
     })
 }
@@ -281,15 +286,26 @@ fn build_helper_setup_hint(profile: &crate::storage::ServerProfile, services: &[
     Some(build_powershell_command_for_profile(&root, profile, services))
 }
 
+pub struct HelperInstallParams<'a> {
+    pub server_id: &'a str,
+    pub generation: i64,
+    pub requested_services: &'a [String],
+    pub allow_sshd_pq_kex: Option<bool>,
+}
+
 pub async fn try_install_helper(
     data_dir: &Path,
     store: &Store,
     observations: &ObservationManager,
     actions: &ActionManager,
-    server_id: &str,
-    generation: i64,
-    requested_services: &[String],
+    params: HelperInstallParams<'_>,
 ) -> AppResult<ProductionHelperInstallResult> {
+    let HelperInstallParams {
+        server_id,
+        generation,
+        requested_services,
+        allow_sshd_pq_kex,
+    } = params;
     let services = validate_services(requested_services)?;
     let profile = store.get_server(server_id)?;
     if profile.generation != generation {
@@ -305,7 +321,10 @@ pub async fn try_install_helper(
             "Local production helper sources could not be located.",
         )
     })?;
-    let fallback_cmd = build_powershell_command_for_profile(&project_root, &profile, &services);
+    let mut fallback_cmd = build_powershell_command_for_profile(&project_root, &profile, &services);
+    if allow_sshd_pq_kex == Some(true) {
+        fallback_cmd.push_str(" -AllowSshdPqKex");
+    }
 
     let fresh_binding = resolve_binding(&binding).await?;
     if fresh_binding.account != target.account || fresh_binding.endpoint() != target.endpoint {
@@ -352,8 +371,13 @@ pub async fn try_install_helper(
     rand::rng().fill_bytes(&mut rnd);
     let remote_stage = format!("/tmp/sshbay-prod-stage-{}", hex::encode(rnd));
     let services_csv = services.join(",");
+    let sshd_pq_arg = match allow_sshd_pq_kex {
+        Some(true) => "true",
+        Some(false) => "false",
+        None => "",
+    };
     let remote_cmd = format!(
-        "umask 077 && mkdir '{remote_stage}' && /usr/bin/python3 -I -c \"import io,sys,zipfile; zipfile.ZipFile(io.BytesIO(sys.stdin.buffer.read())).extractall('{remote_stage}')\" && /usr/bin/sudo -n /bin/sh '{remote_stage}/Install-UbuntuProductionActions.sh' '{}' '{remote_stage}' '{services_csv}'; rc=$?; rm -rf '{remote_stage}'; exit $rc",
+        "umask 077 && mkdir '{remote_stage}' && /usr/bin/python3 -I -c \"import io,sys,zipfile; zipfile.ZipFile(io.BytesIO(sys.stdin.buffer.read())).extractall('{remote_stage}')\" && /usr/bin/sudo -n /bin/sh '{remote_stage}/Install-UbuntuProductionActions.sh' '{}' '{remote_stage}' '{services_csv}' '' '{sshd_pq_arg}'; rc=$?; rm -rf '{remote_stage}'; exit $rc",
         target.account
     );
     let install = run_ssh(
@@ -410,6 +434,6 @@ mod tests {
         let root = find_project_root().expect("project root should be found");
         let zip_bytes = build_bundle_archive(&root).unwrap();
         let archive = zip::ZipArchive::new(std::io::Cursor::new(zip_bytes)).unwrap();
-        assert_eq!(archive.len(), 12);
+        assert_eq!(archive.len(), 13);
     }
 }

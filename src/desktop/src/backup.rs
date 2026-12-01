@@ -166,6 +166,7 @@ pub fn export_workspace_backup_selective(
         let custom_locales: Value = get_meta_string(db_path, "ui_custom_locales")?
             .and_then(|s| serde_json::from_str(&s).ok())
             .unwrap_or_else(|| json!({}));
+        let prefer_pf = get_meta_string(db_path, "prefer_program_files_openssh")?.as_deref() == Some("true");
         let thresholds = prefs.get_thresholds()?;
         root.insert("timezone".into(), json!(timezone));
         root.insert("locale".into(), json!(locale));
@@ -178,6 +179,7 @@ pub fn export_workspace_backup_selective(
                 "theme": theme,
                 "terminalFontSize": term_font,
                 "customLocales": custom_locales,
+                "preferProgramFilesOpenSsh": prefer_pf,
             }),
         );
     }

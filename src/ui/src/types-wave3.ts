@@ -83,12 +83,25 @@ export interface SshKexDiagnostic {
   clientPqAlgorithms: string[];
 }
 
+export interface SshdKexPosture {
+  available: boolean;
+  sshdVersion: string | null;
+  status: "pqEnabled" | "classicalOnly" | "unknown" | string;
+  reason: string | null;
+  pqAlgorithms: string[];
+  effectiveKex: string[];
+}
+
 export interface ClientKexCapabilities {
   clientPath: string;
   clientVersion: string | null;
   supportedKex: string[];
   pqAlgorithms: string[];
   supportsPqHybrid: boolean;
+  preferProgramFiles?: boolean;
+  activeSource?: string;
+  programFilesVerified?: boolean;
+  verificationDetail?: string;
 }
 
 export interface BackupSections {
@@ -107,6 +120,7 @@ export interface UiPrefsPayload {
   locale: string;
   theme?: "dark" | "light" | "system";
   terminalFontSize?: number;
+  preferProgramFilesOpenSsh?: boolean;
   commanderHotlist?: { label: string; path: string }[];
   customLocales?: Record<string, unknown>;
 }

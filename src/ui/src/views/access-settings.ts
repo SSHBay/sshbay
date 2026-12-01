@@ -24,6 +24,7 @@ export interface AccessViewData {
   helperLoading: boolean;
   helperBusy: boolean;
   helperSelected: string[];
+  helperAllowSshdPqKex?: boolean;
   helperResult: ProductionHelperInstallResult | null;
   checks: ServerChecksDoc | null;
   localProbeResult?: LocalProbeResult | null;
@@ -41,8 +42,10 @@ export interface AccessCallbacks extends ChecksCallbacks {
   onSaveAccess: (p: ServerProfile, access: ServerAccess) => Promise<void>;
   onHelperToggle: (unit: string) => void;
   onHelperSelectAll: (units: string[]) => void;
+  onHelperToggleSshdPqKex?: (allow: boolean) => void;
   onHelperRefresh: () => void;
   onHelperInstall: () => void;
+  onPreviewSshdPqKex?: () => void;
   onInspectSshAgent?: () => void;
 }
 
@@ -114,6 +117,37 @@ export function renderAccessView(data: AccessViewData, cb: AccessCallbacks): HTM
   };
   renderRemoveControls(false);
 
+  const sshdKex = data.detail.capabilities?.sshdKex ?? null;
+  const sshdKexRow = sshdKex?.available
+    ? el(
+        "div",
+        { className: "kv-row" },
+        el("dt", null, t("kex.sshdLabel")),
+        el(
+          "dd",
+          { style: "display:flex;flex-wrap:wrap;align-items:center;gap:6px;" },
+          statusPill(
+            sshdKex.status === "pqEnabled" ? "ok" : sshdKex.status === "classicalOnly" ? "warn" : "muted",
+            sshdKex.status === "pqEnabled"
+              ? t("kex.sshdPqEnabled")
+              : sshdKex.status === "classicalOnly"
+                ? t("kex.sshdClassical")
+                : t("kex.statusUnknown"),
+          ),
+          sshdKex.sshdVersion ? el("code", null, sshdKex.sshdVersion) : null,
+          sshdKex.pqAlgorithms.length > 0 ? el("code", null, sshdKex.pqAlgorithms.join(", ")) : null,
+          sshdKex.status === "classicalOnly" && sshdKex.reason === "configOverride"
+            ? data.detail.capabilities?.sshdPqKexDropIn && profile.access.guidedActions && cb.onPreviewSshdPqKex
+              ? el("button", { type: "button", className: "btn sm", onClick: cb.onPreviewSshdPqKex }, t("kex.sshdPreviewBtn"))
+              : el("span", { className: "muted", style: "font-size:12px;" }, t("kex.sshdOptInHint"))
+            : null,
+          sshdKex.status === "classicalOnly" && sshdKex.reason === "unsupportedVersion"
+            ? el("span", { className: "muted", style: "font-size:12px;" }, t("kex.causeServerOld"))
+            : null,
+        ),
+      )
+    : null;
+
   const profileCard = el(
     "section",
     { className: isProd ? "card env-prod" : "card" },
@@ -139,6 +173,7 @@ export function renderAccessView(data: AccessViewData, cb: AccessCallbacks): HTM
       profile.direct?.proxyJump ? kv("Jump host (-J)", profile.direct.proxyJump) : null,
       kv("Target", [connection.account ?? profile.target?.account, connection.endpoint ?? profile.target?.endpoint].filter(Boolean).join("@") || "Not yet verified"),
       kv("Host key", connection.hostKey ?? profile.target?.hostKey ?? "Pending first verified connection"),
+      sshdKexRow,
       kv("Generation / policy", `gen ${profile.generation} · rev ${profile.policyRevision}`),
       el("div", { className: "kv-row" }, el("dt", null, "Environment tag"), el("dd", null, tagSelect)),
     ),
@@ -163,6 +198,7 @@ export function renderAccessView(data: AccessViewData, cb: AccessCallbacks): HTM
     helperLoading: data.helperLoading,
     helperBusy: data.helperBusy,
     helperSelected: data.helperSelected,
+    helperAllowSshdPqKex: data.helperAllowSshdPqKex,
     helperResult: data.helperResult,
   }, cb);
   const checksCard = renderChecksCard(data.checks, cb, {

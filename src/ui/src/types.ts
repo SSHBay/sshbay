@@ -1,4 +1,4 @@
-import type { ServerSshOptions } from "./types-wave3";
+import type { ServerSshOptions, SshdKexPosture } from "./types-wave3";
 
 export interface ServerAccess {
   view: boolean;
@@ -169,6 +169,8 @@ export interface ProductionCapabilities {
   capabilityVersion?: number;
   features?: string[];
   allowedLocalProbes?: string[];
+  sshdPqKexDropIn?: boolean;
+  sshdKex?: SshdKexPosture | null;
 }
 
 export interface PackageChange {
@@ -200,7 +202,7 @@ export interface ChangePlan {
   account: string;
   hostKey: string;
   machineId: string;
-  kind: "aptRefresh" | "serviceRestart" | "packageUpdate";
+  kind: "aptRefresh" | "serviceRestart" | "packageUpdate" | "configureSshdPqKex";
   targets: string[];
   manifestHash: string;
   expiresAt: string;
@@ -269,6 +271,7 @@ export interface ProductionHelperStatus {
   distroPretty?: string | null;
   ubuntuSupported?: boolean;
   setupCommand?: string;
+  sshdPqKexDropIn?: boolean;
 }
 
 export interface ProductionHelperInstallResult {

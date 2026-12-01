@@ -6,11 +6,12 @@ set -eu
 umask 077
 
 test "$(id -u)" = 0
-test "$#" -eq 3 -o "$#" -eq 4
+test "$#" -ge 3 -a "$#" -le 5
 ssh_user=$1
 stage=$2
 services_csv=$3
 probes_csv=${4:-}
+allow_sshd_pq=${5:-}
 
 case "$ssh_user" in
     ''|*[!a-zA-Z0-9._-]*|-*) echo 'Invalid SSH user name.' >&2; exit 1;;
@@ -32,7 +33,7 @@ if [ -n "$audit" ]; then
     exit 1
 fi
 
-modules='main contract journal linux_host apt_backend ubuntu_policy ubuntu_backend service production_policy production_host production_apt'
+modules='main contract journal linux_host apt_backend ubuntu_policy ubuntu_backend service production_policy production_host production_apt sshd_kex'
 /usr/bin/python3 -I - "$stage" "$ssh_user" <<'PY'
 import pwd, stat, sys
 from pathlib import Path
@@ -44,7 +45,7 @@ assert stat.S_ISDIR(sinfo.st_mode) and not stat.S_ISLNK(sinfo.st_mode), "stage m
 assert sinfo.st_uid in allowed_uids and (sinfo.st_mode & 0o077) == 0, "stage must be private (0700)"
 modules = ('main', 'contract', 'journal', 'linux_host', 'apt_backend',
            'ubuntu_policy', 'ubuntu_backend', 'service',
-           'production_policy', 'production_host', 'production_apt')
+           'production_policy', 'production_host', 'production_apt', 'sshd_kex')
 for name in modules:
     p = stage / (name + '.py')
     info = p.lstat()
@@ -74,7 +75,7 @@ fi
 chown root:root /var/lib/sshbay-actions/state/helper.lock
 chmod 600 /var/lib/sshbay-actions/state/helper.lock
 
-/usr/bin/python3 -I - "$services_csv" "$probes_csv" <<'PY'
+/usr/bin/python3 -I - "$services_csv" "$probes_csv" "$allow_sshd_pq" <<'PY'
 import json, os, sys
 from pathlib import Path
 
@@ -84,14 +85,19 @@ from journal import Journal
 
 services = [item.strip() for item in sys.argv[1].split(",") if item.strip()]
 probes = [item.strip() for item in sys.argv[2].split(",") if item.strip()] if len(sys.argv) > 2 else []
+sshd_arg = sys.argv[3].strip().lower() if len(sys.argv) > 3 else ""
+allow_sshd_pq = True if sshd_arg == "true" else (False if sshd_arg == "false" else None)
 target = Path("/etc/sshbay-actions/policy.json")
-if not probes and target.exists() and not target.is_symlink():
+if target.exists() and not target.is_symlink():
     try:
         st = target.lstat()
         if st.st_uid == 0 and (st.st_mode & 0o022) == 0:
             prev = json.loads(target.read_text(encoding="utf-8"))
-            if isinstance(prev.get("localProbes"), list):
+            if not probes and isinstance(prev.get("localProbes"), list):
                 probes = [str(u).strip() for u in prev["localProbes"] if isinstance(u, str) and u.strip()]
+            if allow_sshd_pq is None and isinstance(prev.get("sshd"), dict):
+                if isinstance(prev["sshd"].get("allowPqKexDropIn"), bool):
+                    allow_sshd_pq = prev["sshd"]["allowPqKexDropIn"]
     except Exception:
         pass
 machine_id = Path("/etc/machine-id").read_text(encoding="ascii").strip()
@@ -111,6 +117,8 @@ policy = {
 }
 if probes:
     policy["localProbes"] = probes
+if allow_sshd_pq is True:
+    policy["sshd"] = {"allowPqKexDropIn": True}
 validate_production_policy(policy, machine_id)
 tmp = Path("/etc/sshbay-actions/policy.json.tmp")
 tmp.write_text(json.dumps(policy, indent=2, sort_keys=True) + "\n", encoding="utf-8")

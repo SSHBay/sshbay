@@ -38,7 +38,9 @@ export function renderReviewView(
       ? "Refresh package lists"
       : plan.kind === "serviceRestart"
         ? `Restart ${plan.targets[0] ?? "service"}`
-        : `Update ${plan.targets.length} package${plan.targets.length === 1 ? "" : "s"}`;
+        : plan.kind === "configureSshdPqKex"
+          ? t("kex.planTitle")
+          : `Update ${plan.targets.length} package${plan.targets.length === 1 ? "" : "s"}`;
 
   const pkgTable =
     plan.packages.length > 0
@@ -215,7 +217,9 @@ export function renderActivityView(operations: ChangeOperation[]): HTMLElement {
           ? "Refresh package lists"
           : op.kind === "serviceRestart"
             ? `Restart ${op.targets[0] ?? "service"}`
-            : `Update ${op.targets.length} package${op.targets.length === 1 ? "" : "s"}`;
+            : op.kind === "configureSshdPqKex"
+              ? t("kex.planTitle")
+              : `Update ${op.targets.length} package${op.targets.length === 1 ? "" : "s"}`;
     const latest = op.events[op.events.length - 1];
     return el(
       "div",

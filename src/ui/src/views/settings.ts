@@ -6,6 +6,7 @@ import type {
   AppUpdateCheckResult,
   AppUpdateSettings,
   AuditExportResult,
+  ClientKexCapabilities,
   EditionInfo,
   IdentityProfile,
   ProStatus,
@@ -26,11 +27,14 @@ import {
   type UpdaterCallbacks,
 } from "./settings-extra";
 import { renderIdentitiesSettingsGroup, type IdentityCallbacks } from "./settings-identities";
+import { renderOpenSshKexSettingsGroup } from "./settings-kex";
 
 export interface SettingsExtraState {
   timezone: TimezonePref;
   locale: string;
   identities: IdentityProfile[];
+  clientKex: ClientKexCapabilities | null;
+  preferProgramFilesOpenSsh: boolean;
   updateSettings: AppUpdateSettings | null;
   updateResult: AppUpdateCheckResult | null;
   updateChecking: boolean;
@@ -47,6 +51,7 @@ export interface SettingsCallbacks extends ProSettingsCallbacks, UpdaterCallback
   onTimezoneChange: (timezone: TimezonePref) => Promise<void>;
   onLocaleChange: (locale: string) => Promise<void>;
   onImportLocale: (jsonText: string) => Promise<void>;
+  onTogglePreferProgramFilesOpenSsh: (enabled: boolean) => Promise<void>;
   onSaveThresholds: (thresholds: AlertThresholds) => Promise<void>;
   onExplorePro: () => void;
   onOpenProUrl: () => Promise<void>;
@@ -338,6 +343,7 @@ export function renderSettingsView(
   );
 
   const updaterGroup = renderUpdaterGroup(extra.updateSettings, extra.updateResult, extra.updateChecking, extra.updateInstalling, cb);
+  const kexGroup = renderOpenSshKexSettingsGroup(extra.clientKex, extra.preferProgramFilesOpenSsh, cb.onTogglePreferProgramFilesOpenSsh);
   const identitiesGroup = renderIdentitiesSettingsGroup(extra.identities, cb);
   const backupGroup = renderWorkspaceBackupGroup(extra.lastBackupImport, extra.backupBusy, cb);
 
@@ -345,7 +351,7 @@ export function renderSettingsView(
     ? renderProSettingsSections(proStatus, proWebhooks, proLastExport, cb)
     : [editionGroup];
 
-  return el("div", { className: "main-inner" }, webGroup, alertsGroup, appearanceGroup, retentionGroup, updaterGroup, identitiesGroup, backupGroup, ...proOrEditionSections, ...extraSections, renderInlineHelp("settings"));
+  return el("div", { className: "main-inner" }, webGroup, alertsGroup, appearanceGroup, retentionGroup, updaterGroup, kexGroup, identitiesGroup, backupGroup, ...proOrEditionSections, ...extraSections, renderInlineHelp("settings"));
 }
 
 function clampPct(raw: string, fallback: number): number {

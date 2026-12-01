@@ -7,7 +7,7 @@ use crate::ssh_kex::{classify_connection_kex, probe_client_kex_capabilities, Ssh
 use crate::ssh_proxyjump::find_known_host_lines_for_endpoint;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Stdio;
 use std::time::{Duration, Instant};
 use tokio::process::Command;
@@ -223,16 +223,9 @@ pub fn parse_os_release_kv(stdout: &str) -> (Option<String>, Option<String>) {
 }
 
 async fn probe_ssh_agent() -> (bool, usize) {
-    #[cfg(windows)]
-    let bin = {
-        let root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
-        PathBuf::from(root).join("System32").join("OpenSSH").join("ssh-add.exe")
-    };
-    #[cfg(not(windows))]
-    let bin = PathBuf::from("/usr/bin/ssh-add");
-    if !bin.is_file() {
+    let Ok(bin) = crate::ssh::ssh_add_executable() else {
         return (false, 0);
-    }
+    };
     let mut cmd = Command::new(bin);
     cmd.arg("-L")
         .stdin(Stdio::null())

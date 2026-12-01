@@ -42,6 +42,10 @@ pub struct ProductionCapabilities {
     pub features: Vec<String>,
     #[serde(default)]
     pub allowed_local_probes: Vec<String>,
+    #[serde(default)]
+    pub sshd_pq_kex_drop_in: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sshd_kex: Option<Value>,
 }
 
 fn default_capability_version() -> u32 {
@@ -152,6 +156,11 @@ pub fn validate_targets(kind: &str, targets: &[String]) -> AppResult<()> {
         "aptRefresh" => {
             if !targets.is_empty() {
                 return Err(AppError::bad_request("invalidTargets", "APT refresh takes no target list."));
+            }
+        }
+        "configureSshdPqKex" => {
+            if !targets.is_empty() {
+                return Err(AppError::bad_request("invalidTargets", "Guided sshd PQ-KEX hardening takes no target list."));
             }
         }
         "serviceRestart" => {

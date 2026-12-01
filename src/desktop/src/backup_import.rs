@@ -214,6 +214,10 @@ fn apply_ui_and_thresholds(prefs: &WorkspacePrefs, db_path: &Path, obj: &Map<Str
             }
         }
     }
+    if let Some(pref_pf) = ui.and_then(|u| u.get("preferProgramFilesOpenSsh")).and_then(Value::as_bool) {
+        let _ = set_meta_string(db_path, "prefer_program_files_openssh", if pref_pf { "true" } else { "false" });
+        crate::ssh_win32_verify::set_prefer_program_files_openssh(pref_pf);
+    }
     if let Some(th_val) = obj.get("alertThresholds") {
         if let Ok(th) = serde_json::from_value::<AlertThresholds>(th_val.clone()) {
             let _ = prefs.set_thresholds(th);

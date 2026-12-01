@@ -180,6 +180,24 @@ export async function importSnippetsCatalogOp(
   }
 }
 
+export async function togglePreferProgramFilesOpenSshOp(host: ToolsHost, enabled: boolean): Promise<void> {
+  try {
+    const prefs = await api.setUiPrefs({ preferProgramFilesOpenSsh: enabled });
+    host.ctx.preferProgramFilesOpenSsh = Boolean(prefs.preferProgramFilesOpenSsh ?? enabled);
+    const kex = await api.getSshClientKexInfo().catch(() => null);
+    if (kex && typeof kex.clientPath === "string") host.ctx.clientKex = kex;
+    host.flash(
+      "ok",
+      host.ctx.preferProgramFilesOpenSsh
+        ? "Preferring Microsoft-signed %ProgramFiles%\\OpenSSH when verified."
+        : "Using Windows inbox System32\\OpenSSH.",
+    );
+    host.renderBody();
+  } catch (err) {
+    host.flash("err", errMsg(err), err);
+  }
+}
+
 export async function installUpdateOp(host: ToolsHost): Promise<void> {
   host.ctx.updateInstalling = true;
   host.renderBody();

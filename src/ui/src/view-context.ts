@@ -12,6 +12,7 @@ import type {
   AppUpdateSettings,
   AuditExportResult,
   ChangePlan,
+  ClientKexCapabilities,
   DiscoveredSshHost,
   EditionInfo,
   ExtensionDescriptor,
@@ -61,6 +62,7 @@ export interface RouterContext {
   helperLoading: boolean;
   helperBusy: boolean;
   helperSelected: string[];
+  helperAllowSshdPqKex: boolean;
   helperResult: ProductionHelperInstallResult | null;
   accessDraft: ServerAccess | null;
   checks: ServerChecksDoc | null;
@@ -74,6 +76,8 @@ export interface RouterContext {
   rdpFormOpen: boolean;
   rdpEditingId: string | null;
   identities: IdentityProfile[];
+  clientKex: ClientKexCapabilities | null;
+  preferProgramFilesOpenSsh: boolean;
   terminalFontSize: number;
   metricRange: MetricRange;
   metricHistory: MetricHistoryResponse | null;
@@ -171,6 +175,7 @@ export function createInitialContext(theme: ThemePref, timezone: TimezonePref = 
     helperLoading: false,
     helperBusy: false,
     helperSelected: [],
+    helperAllowSshdPqKex: false,
     helperResult: null,
     accessDraft: null,
     checks: null,
@@ -191,6 +196,8 @@ export function createInitialContext(theme: ThemePref, timezone: TimezonePref = 
     rdpFormOpen: false,
     rdpEditingId: null,
     identities: [],
+    clientKex: null,
+    preferProgramFilesOpenSsh: false,
     terminalFontSize: 14,
     metricRange: "1h",
     metricHistory: null,
@@ -244,6 +251,7 @@ export function resetServerContext(ctx: RouterContext, serverId: string): void {
   ctx.helperLoading = false;
   ctx.helperBusy = false;
   ctx.helperSelected = [];
+  ctx.helperAllowSshdPqKex = false;
   ctx.helperResult = null;
   ctx.accessDraft = null;
   ctx.checks = null;

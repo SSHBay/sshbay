@@ -31,25 +31,7 @@ pub struct ResolvedJumpHop {
     pub known_hosts: Vec<PathBuf>,
 }
 
-pub fn ssh_keygen_executable() -> AppResult<PathBuf> {
-    #[cfg(windows)]
-    {
-        let root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
-        let p = PathBuf::from(root).join("System32").join("OpenSSH").join("ssh-keygen.exe");
-        if p.is_file() {
-            return Ok(p);
-        }
-        Err(AppError::unavailable("nativeClientUnavailable", "Windows OpenSSH ssh-keygen.exe was not found."))
-    }
-    #[cfg(not(windows))]
-    {
-        let p = PathBuf::from("/usr/bin/ssh-keygen");
-        if p.is_file() {
-            return Ok(p);
-        }
-        Err(AppError::unavailable("nativeClientUnavailable", "OpenSSH ssh-keygen was not found."))
-    }
-}
+pub use crate::ssh::ssh_keygen_executable;
 
 pub fn default_user_known_hosts() -> Vec<PathBuf> {
     let mut list = Vec::new();

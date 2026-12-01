@@ -53,6 +53,7 @@ pub mod ssh_identities;
 pub mod ssh_kex;
 pub mod ssh_proxyjump;
 pub mod ssh_proxyjump_cmd;
+pub mod ssh_win32_verify;
 pub mod state;
 pub mod storage;
 pub mod storage_schema;

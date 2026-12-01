@@ -1,11 +1,24 @@
 from pathlib import Path
 import sys
+import tempfile
 import unittest
 
 SOURCE = Path(__file__).resolve().parents[3] / "src" / "remote" / "actions"
 sys.path.insert(0, str(SOURCE))
 
-from sshd_kex import classify_sshd_kex, parse_sshd_effective_kex, parse_sshd_version
+from contract import DefiniteFailure, EffectNotStarted, Rejected
+from production_policy import validate_production_policy, valid_production_targets
+from sshd_kex import (
+    KEX_LINE_9_0_TO_9_8,
+    KEX_LINE_9_9_PLUS,
+    SSHD_PQ_DROPIN_NAME,
+    build_allowlisted_kex_line,
+    classify_sshd_kex,
+    inspect_sshd_pq_kex,
+    parse_sshd_effective_kex,
+    parse_sshd_version,
+    perform_sshd_pq_kex,
+)
 
 
 class SshdKexReadOnlyTests(unittest.TestCase):
@@ -55,6 +68,119 @@ class SshdKexReadOnlyTests(unittest.TestCase):
         self.assertEqual(res["reason"], "unavailable")
         self.assertIsNone(parse_sshd_version("no version"))
         self.assertEqual(parse_sshd_effective_kex("port 22\n"), [])
+
+
+class SshdPqKexGuidedActionTests(unittest.TestCase):
+    def _policy(self, allow_sshd=True):
+        pol = {
+            "protocol": 1,
+            "mode": "production",
+            "machineId": "a" * 32,
+            "allowedServices": ["nginx.service"],
+            "apt": {
+                "allowRefresh": True,
+                "allowPackageUpdate": True,
+                "maxPackagesPerOperation": 20,
+                "allowRemovals": False,
+                "allowDowngrades": False,
+                "allowHeld": False,
+            },
+        }
+        if allow_sshd is not None:
+            pol["sshd"] = {"allowPqKexDropIn": allow_sshd}
+        return validate_production_policy(pol, "a" * 32)
+
+    def test_policy_validation_and_target_rules(self):
+        self._policy(True)
+        self._policy(False)
+        self._policy(None)
+        self.assertTrue(valid_production_targets("configureSshdPqKex", []))
+        self.assertFalse(valid_production_targets("configureSshdPqKex", ["ssh.service"]))
+        self.assertFalse(valid_production_targets("serviceRestart", ["ssh.service"]))
+        self.assertFalse(valid_production_targets("serviceRestart", ["sshd.service"]))
+
+    def test_allowlisted_kex_lines_match_openssh_versions(self):
+        self.assertEqual(build_allowlisted_kex_line("OpenSSH_9.6p1 Ubuntu"), KEX_LINE_9_0_TO_9_8)
+        self.assertEqual(build_allowlisted_kex_line("OpenSSH_9.9p1 Ubuntu"), KEX_LINE_9_9_PLUS)
+        self.assertEqual(build_allowlisted_kex_line("OpenSSH_10.0p2 Ubuntu"), KEX_LINE_9_9_PLUS)
+        with self.assertRaises(Rejected) as ctx:
+            build_allowlisted_kex_line("OpenSSH_8.9p1 Ubuntu")
+        self.assertEqual(ctx.exception.code, "sshdUnsupportedVersion")
+
+    def test_inspect_gates_policy_version_and_already_enabled(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            cfg = root / "sshd_config"
+            ddir = root / "sshd_config.d"
+            ddir.mkdir()
+            cfg.write_text("Include /etc/ssh/sshd_config.d/*.conf\n", encoding="utf-8")
+
+            override_probe = lambda: classify_sshd_kex("OpenSSH_9.6p1 Ubuntu\n", "kexalgorithms curve25519-sha256\n")
+            with self.assertRaises(Rejected) as disabled:
+                inspect_sshd_pq_kex(self._policy(False), sshd_config=cfg, dropin_dir=ddir, probe_fn=override_probe, check_root=False)
+            self.assertEqual(disabled.exception.code, "sshdPolicyDisabled")
+
+            old_probe = lambda: classify_sshd_kex("OpenSSH_8.9p1 Ubuntu\n", "kexalgorithms curve25519-sha256\n")
+            with self.assertRaises(Rejected) as too_old:
+                inspect_sshd_pq_kex(self._policy(True), sshd_config=cfg, dropin_dir=ddir, probe_fn=old_probe, check_root=False)
+            self.assertEqual(too_old.exception.code, "sshdUnsupportedVersion")
+
+            pq_probe = lambda: classify_sshd_kex("OpenSSH_9.6p1 Ubuntu\n", "kexalgorithms sntrup761x25519-sha512@openssh.com,curve25519-sha256\n")
+            with self.assertRaises(Rejected) as already:
+                inspect_sshd_pq_kex(self._policy(True), sshd_config=cfg, dropin_dir=ddir, probe_fn=pq_probe, check_root=False)
+            self.assertEqual(already.exception.code, "sshdAlreadyPqEnabled")
+
+    def test_perform_writes_validates_reloads_and_rolls_back_on_sshd_t_failure(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            cfg = root / "sshd_config"
+            ddir = root / "sshd_config.d"
+            ddir.mkdir()
+            cfg.write_text("Include /etc/ssh/sshd_config.d/*.conf\n", encoding="utf-8")
+            pol = self._policy(True)
+
+            # Case 1: sshd -t fails -> drop-in removed and NO systemctl reload called.
+            calls = []
+            def failing_runner(argv, timeout=10):
+                calls.append(argv)
+                if argv == ["/usr/sbin/sshd", "-t"]:
+                    raise Rejected("commandFailed")
+                return "active"
+
+            pre_probe = lambda: classify_sshd_kex("OpenSSH_9.6p1 Ubuntu\n", "kexalgorithms curve25519-sha256\n")
+            baseline = inspect_sshd_pq_kex(pol, sshd_config=cfg, dropin_dir=ddir, probe_fn=pre_probe, check_root=False)
+            with self.assertRaises(DefiniteFailure) as fail_ctx:
+                perform_sshd_pq_kex(pol, {"baseline": baseline}, sshd_config=cfg, dropin_dir=ddir, probe_fn=pre_probe, runner=failing_runner, check_root=False)
+            self.assertEqual(fail_ctx.exception.code, "sshdConfigInvalid")
+            self.assertFalse((ddir / SSHD_PQ_DROPIN_NAME).exists())
+            self.assertEqual(calls, [["/usr/sbin/sshd", "-t"]])
+
+            # Case 2: Happy path -> writes 05-sshbay-pq-kex.conf, passes sshd -t/-T, calls systemctl reload (never restart).
+            ok_calls = []
+            def dynamic_probe():
+                if (ddir / SSHD_PQ_DROPIN_NAME).exists():
+                    return classify_sshd_kex("OpenSSH_9.9p1 Ubuntu\n", "kexalgorithms mlkem768x25519-sha256,curve25519-sha256\n")
+                return classify_sshd_kex("OpenSSH_9.9p1 Ubuntu\n", "kexalgorithms curve25519-sha256\n")
+
+            def ok_runner(argv, timeout=10):
+                ok_calls.append(argv)
+                if "--property=LoadState" in argv:
+                    return "loaded\n"
+                if "--property=ActiveState" in argv:
+                    return "active\n"
+                return ""
+
+            baseline2 = inspect_sshd_pq_kex(pol, sshd_config=cfg, dropin_dir=ddir, probe_fn=dynamic_probe, check_root=False)
+            perform_sshd_pq_kex(pol, {"baseline": baseline2}, sshd_config=cfg, dropin_dir=ddir, probe_fn=dynamic_probe, runner=ok_runner, check_root=False)
+            written = (ddir / SSHD_PQ_DROPIN_NAME).read_text(encoding="ascii")
+            self.assertIn("mlkem768x25519-sha256", written)
+            self.assertIn("curve25519-sha256", written)
+            self.assertIn(["/usr/bin/systemctl", "reload", "--", "ssh.service"], ok_calls)
+            self.assertFalse(any("restart" in c for c in ok_calls))
+
+            # Case 3: Evidence changed before execution -> EffectNotStarted.
+            with self.assertRaises(EffectNotStarted):
+                perform_sshd_pq_kex(pol, {"baseline": baseline2}, sshd_config=cfg, dropin_dir=ddir, probe_fn=dynamic_probe, runner=ok_runner, check_root=False)
 
 
 if __name__ == "__main__":

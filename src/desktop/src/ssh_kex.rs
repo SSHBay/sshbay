@@ -28,6 +28,14 @@ pub struct ClientKexCapabilities {
     pub supported_kex: Vec<String>,
     pub pq_algorithms: Vec<String>,
     pub supports_pq_hybrid: bool,
+    #[serde(default)]
+    pub prefer_program_files: bool,
+    #[serde(default)]
+    pub active_source: String,
+    #[serde(default)]
+    pub program_files_verified: bool,
+    #[serde(default)]
+    pub verification_detail: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -165,8 +173,13 @@ pub fn classify_connection_kex(
 }
 
 pub async fn probe_client_kex_capabilities(ssh_bin: &Path) -> ClientKexCapabilities {
+    let status = crate::ssh_win32_verify::open_ssh_source_status();
     let cache = CLIENT_KEX_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
-    if let Some(hit) = cache.lock().unwrap().get(ssh_bin).cloned() {
+    if let Some(mut hit) = cache.lock().unwrap().get(ssh_bin).cloned() {
+        hit.prefer_program_files = status.prefer_program_files;
+        hit.active_source = status.active_source;
+        hit.program_files_verified = status.program_files_verified;
+        hit.verification_detail = status.verification_detail;
         return hit;
     }
 
@@ -181,12 +194,17 @@ pub async fn probe_client_kex_capabilities(ssh_bin: &Path) -> ClientKexCapabilit
         supports_pq_hybrid: !pq_algorithms.is_empty(),
         supported_kex,
         pq_algorithms,
+        prefer_program_files: status.prefer_program_files,
+        active_source: status.active_source,
+        program_files_verified: status.program_files_verified,
+        verification_detail: status.verification_detail,
     };
     cache.lock().unwrap().insert(ssh_bin.to_path_buf(), caps.clone());
     caps
 }
 
 pub async fn probe_default_client_kex() -> ClientKexCapabilities {
+    let status = crate::ssh_win32_verify::open_ssh_source_status();
     match ssh_executable() {
         Ok(path) => probe_client_kex_capabilities(&path).await,
         Err(_) => ClientKexCapabilities {
@@ -195,6 +213,10 @@ pub async fn probe_default_client_kex() -> ClientKexCapabilities {
             supported_kex: Vec::new(),
             pq_algorithms: Vec::new(),
             supports_pq_hybrid: false,
+            prefer_program_files: status.prefer_program_files,
+            active_source: status.active_source,
+            program_files_verified: status.program_files_verified,
+            verification_detail: status.verification_detail,
         },
     }
 }
@@ -259,6 +281,10 @@ mlkem768x25519-sha256
             supports_pq_hybrid: !pq_algorithms.is_empty(),
             supported_kex,
             pq_algorithms,
+            prefer_program_files: false,
+            active_source: "system32".into(),
+            program_files_verified: false,
+            verification_detail: String::new(),
         }
     }
 

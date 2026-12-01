@@ -54,6 +54,12 @@ impl AppState {
         let data_dir = prepare_data_dir()?;
         let db_path = data_dir.join("control.sqlite3");
         let store = Arc::new(Store::open(&db_path)?);
+        let prefer_pf = crate::storage_v3::get_meta_string(&db_path, "prefer_program_files_openssh")
+            .ok()
+            .flatten()
+            .as_deref()
+            == Some("true");
+        crate::ssh_win32_verify::set_prefer_program_files_openssh(prefer_pf);
         let _ = crate::storage_v3::sweep_interrupted_rdp_operations(&db_path);
         let prefs = Arc::new(WorkspacePrefs::open(&db_path)?);
         let (events_tx, _) = broadcast::channel(1024);

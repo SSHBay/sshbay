@@ -27,6 +27,8 @@ param(
 
     [string[]]$LocalProbes,
 
+    [switch]$AllowSshdPqKex,
+
     [switch]$Apply
 )
 
@@ -55,7 +57,7 @@ foreach ($svc in $uniqueServices) {
 $modules = @(
     'main', 'contract', 'journal', 'linux_host', 'apt_backend',
     'ubuntu_policy', 'ubuntu_backend', 'service',
-    'production_policy', 'production_host', 'production_apt'
+    'production_policy', 'production_host', 'production_apt', 'sshd_kex'
 )
 
 $manifestEntries = [ordered]@{}
@@ -162,7 +164,8 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Failed to stage installation files on target host.' }
 
     $probesCsv = ($uniqueProbes -join ',')
-    $installCmd = "sudo /bin/sh '$remoteStage/Install-UbuntuProductionActions.sh' '$resolvedUser' '$remoteStage' '$servicesCsv' '$probesCsv'; rc=`$?; rm -rf '$remoteStage'; exit `$rc"
+    $sshdPqArg = if ($AllowSshdPqKex) { 'true' } else { '' }
+    $installCmd = "sudo /bin/sh '$remoteStage/Install-UbuntuProductionActions.sh' '$resolvedUser' '$remoteStage' '$servicesCsv' '$probesCsv' '$sshdPqArg'; rc=`$?; rm -rf '$remoteStage'; exit `$rc"
     & $sshExe @sshTargetArgs -tt -o StrictHostKeyChecking=yes -o UpdateHostKeys=no -- $sshTarget $installCmd
     if ($LASTEXITCODE -ne 0) { throw "Remote production helper installation failed (exit $LASTEXITCODE)." }
 } finally {

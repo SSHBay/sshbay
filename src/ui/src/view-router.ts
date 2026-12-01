@@ -144,7 +144,7 @@ export function renderActiveView(ctx: RouterContext, act: RouterActions): HTMLEl
     };
     return renderSettingsView(
       ctx.webAccess, ctx.retention, ctx.thresholds, ctx.theme, ctx.edition, ctx.proStatus, ctx.proWebhooks, ctx.proLastExport,
-      { timezone: ctx.timezone, locale: ctx.locale, identities: ctx.identities, updateSettings: ctx.updateSettings, updateResult: ctx.updateResult, updateChecking: ctx.updateChecking, updateInstalling: ctx.updateInstalling, lastBackupImport: ctx.lastBackupImport, backupBusy: ctx.backupBusy },
+      { timezone: ctx.timezone, locale: ctx.locale, identities: ctx.identities, clientKex: ctx.clientKex, preferProgramFilesOpenSsh: ctx.preferProgramFilesOpenSsh, updateSettings: ctx.updateSettings, updateResult: ctx.updateResult, updateChecking: ctx.updateChecking, updateInstalling: ctx.updateInstalling, lastBackupImport: ctx.lastBackupImport, backupBusy: ctx.backupBusy },
       {
         onToggleWebAccess: async (enabled, port) => {
           try {
@@ -170,6 +170,7 @@ export function renderActiveView(ctx: RouterContext, act: RouterActions): HTMLEl
         onThemeChange: (t) => act.setTheme(t),
         onTimezoneChange: (tz) => appTools.setTimezoneOp(toolsHost, tz),
         onLocaleChange: (loc) => appTools.setLocaleOp(toolsHost, loc), onImportLocale: (txt) => appTools.importCustomLocaleOp(toolsHost, txt),
+        onTogglePreferProgramFilesOpenSsh: (en) => appTools.togglePreferProgramFilesOpenSshOp(toolsHost, en),
         onToggleAutoUpdate: (en) => appTools.toggleAutoUpdateOp(toolsHost, en),
         onCheckUpdate: () => appTools.checkUpdateOp(toolsHost),
         onInstallUpdate: () => appTools.installUpdateOp(toolsHost),
@@ -398,6 +399,7 @@ export function renderActiveView(ctx: RouterContext, act: RouterActions): HTMLEl
       helperLoading: ctx.helperLoading,
       helperBusy: ctx.helperBusy,
       helperSelected: ctx.helperSelected,
+      helperAllowSshdPqKex: ctx.helperAllowSshdPqKex,
       helperResult: ctx.helperResult,
       checks: ctx.checks,
       localProbeResult: ctx.localProbeResult,
@@ -453,8 +455,10 @@ export function renderActiveView(ctx: RouterContext, act: RouterActions): HTMLEl
         act.renderBody();
       },
       onHelperSelectAll: (units) => { ctx.helperSelected = [...units]; act.renderBody(); },
+      onHelperToggleSshdPqKex: (allow) => { ctx.helperAllowSshdPqKex = allow; act.renderBody(); },
       onHelperRefresh: () => { if (ctx.serverId) void act.loadAccessExtras(ctx.serverId, true); },
       onHelperInstall: () => { void act.installHelper(p); },
+      onPreviewSshdPqKex: () => { void act.previewAction(p, "configureSshdPqKex", []); },
       onAddCheck: async (name, url, st) => { ctx.checks = await api.addCheck(p.id, name, url, st); act.renderBody(); },
       onRemoveCheck: async (eid) => {
         try { ctx.checks = await api.removeCheck(p.id, eid); act.renderBody(); }

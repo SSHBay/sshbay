@@ -362,6 +362,8 @@ pub async fn dispatch_command(state: Arc<AppState>, cmd: &str, args: Value) -> A
                 server_id: String,
                 generation: i64,
                 allowed_services: Vec<String>,
+                #[serde(default)]
+                allow_sshd_pq_kex: Option<bool>,
             }
             let input: Input = parse_args(args)?;
             let result = helper::try_install_helper(
@@ -369,9 +371,12 @@ pub async fn dispatch_command(state: Arc<AppState>, cmd: &str, args: Value) -> A
                 &state.store,
                 &state.observations,
                 &state.actions,
-                &input.server_id,
-                input.generation,
-                &input.allowed_services,
+                helper::HelperInstallParams {
+                    server_id: &input.server_id,
+                    generation: input.generation,
+                    requested_services: &input.allowed_services,
+                    allow_sshd_pq_kex: input.allow_sshd_pq_kex,
+                },
             )
             .await?;
             Ok(serde_json::to_value(result).unwrap_or(Value::Null))

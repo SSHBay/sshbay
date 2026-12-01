@@ -1,5 +1,7 @@
 import { copyTextSafe } from "../app-actions";
 import { el, icon, statusPill } from "../dom";
+import { t } from "../i18n";
+import { checkboxWithHelp } from "../info-popover";
 import type { ProductionHelperInstallResult, ProductionHelperStatus, ServerProfile } from "../types";
 
 export interface HelperWizardData {
@@ -9,28 +11,35 @@ export interface HelperWizardData {
   helperLoading: boolean;
   helperBusy: boolean;
   helperSelected: string[];
+  helperAllowSshdPqKex?: boolean;
   helperResult: ProductionHelperInstallResult | null;
 }
 
 export interface HelperWizardCallbacks {
   onHelperToggle: (unit: string) => void;
   onHelperSelectAll: (units: string[]) => void;
+  onHelperToggleSshdPqKex?: (allow: boolean) => void;
   onHelperRefresh: () => void;
   onHelperInstall: () => void;
 }
 
-function buildDynamicSetupCommand(baseCmd: string, selectedUnits: string[]): string {
+function buildDynamicSetupCommand(baseCmd: string, selectedUnits: string[], allowSshdPqKex = false): string {
   const unitsArg = selectedUnits.join(",");
+  let out = baseCmd;
   if (selectedUnits.length === 0) {
-    const psStripped = baseCmd.replace(/\s+-AllowedServices\s+'[^']*'/, "");
-    if (psStripped !== baseCmd) return psStripped;
-    const shStripped = baseCmd.replace(/\s+--allowed-services\s+'[^']*'/, "");
-    return shStripped !== baseCmd ? shStripped : baseCmd;
+    const psStripped = out.replace(/\s+-AllowedServices\s+'[^']*'/, "");
+    if (psStripped !== out) out = psStripped;
+    else out = out.replace(/\s+--allowed-services\s+'[^']*'/, "");
+  } else {
+    const psReplaced = out.replace(/-AllowedServices\s+'[^']*'/, `-AllowedServices '${unitsArg}'`);
+    if (psReplaced !== out) out = psReplaced;
+    else out = out.replace(/--allowed-services\s+'[^']*'/, `--allowed-services '${unitsArg}'`);
   }
-  const psReplaced = baseCmd.replace(/-AllowedServices\s+'[^']*'/, `-AllowedServices '${unitsArg}'`);
-  if (psReplaced !== baseCmd) return psReplaced;
-  const shReplaced = baseCmd.replace(/--allowed-services\s+'[^']*'/, `--allowed-services '${unitsArg}'`);
-  return shReplaced !== baseCmd ? shReplaced : baseCmd;
+  out = out.replace(/\s+-AllowSshdPqKex\b/g, "");
+  if (allowSshdPqKex && out.includes("Install-UbuntuProductionActions.ps1")) {
+    out = `${out} -AllowSshdPqKex`;
+  }
+  return out;
 }
 
 export function renderHelperWizardCard(data: HelperWizardData, cb: HelperWizardCallbacks): HTMLElement {
@@ -67,13 +76,20 @@ export function renderHelperWizardCard(data: HelperWizardData, cb: HelperWizardC
       !h.ubuntuSupported ? statusPill("warn", h.distroPretty ?? "OS check") : null,
     );
 
-    const liveCmd = h.setupCommand ? buildDynamicSetupCommand(h.setupCommand, data.helperSelected) : "";
+    const allowPqKex = Boolean(data.helperAllowSshdPqKex);
+    const liveCmd = h.setupCommand ? buildDynamicSetupCommand(h.setupCommand, data.helperSelected, allowPqKex) : "";
     const setupBox = !h.installed && liveCmd
       ? renderCommandSnippet(
           "Manual / interactive-sudo setup command (updates with selected services below):",
           liveCmd,
         )
       : null;
+
+    const pqOptInChk = el("input", {
+      type: "checkbox",
+      checked: allowPqKex,
+      onChange: () => cb.onHelperToggleSshdPqKex?.(pqOptInChk.checked),
+    }) as HTMLInputElement;
 
     body = el(
       "div",
@@ -85,6 +101,7 @@ export function renderHelperWizardCard(data: HelperWizardData, cb: HelperWizardC
             "dl",
             { className: "kv-list" },
             kv("APT refresh / updates", `${h.aptRefresh ? "Enabled" : "Disabled"} / ${h.packageUpdate ? `Enabled (max ${h.maxPackagesPerOperation} pkgs)` : "Disabled"}`),
+            kv("sshd PQ-KEX drop-in", h.sshdPqKexDropIn ? t("kex.helperPolicyOn") : t("kex.helperPolicyOff")),
             kv("Root policy SHA-256", h.policyHash ?? "Unknown"),
           )
         : setupBox,
@@ -116,6 +133,9 @@ export function renderHelperWizardCard(data: HelperWizardData, cb: HelperWizardC
           )
         : el("p", { className: "muted" }, "No eligible systemd units discovered yet."),
       el("p", { className: "muted" }, "Includes running, failed, and stopped non-protected units. Core OS units (ssh, tailscaled, containerd, networking, dbus) stay excluded."),
+      cb.onHelperToggleSshdPqKex
+        ? checkboxWithHelp(t("kex.helperOptIn"), pqOptInChk, "help.kexHelperOptIn")
+        : null,
       !profile.access.guidedActions
         ? el("div", { className: "banner warn" }, "Enable Guided actions in Permissions above and save before installing or updating the helper.")
         : null,

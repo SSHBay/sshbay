@@ -52,6 +52,10 @@ class ProductionHost:
     def capabilities(self) -> dict:
         from sshd_kex import inspect_sshd_kex
         apt = self.policy["apt"]
+        allow_sshd_pq = bool(self.policy.get("sshd", {}).get("allowPqKexDropIn", False))
+        features = ["serviceRestart", "aptRefresh", "packageUpdate", "localProbe", "sshdKexReadOnly"]
+        if allow_sshd_pq:
+            features.append("configureSshdPqKex")
         return {
             "allowedServices": list(self.allowed_services),
             "aptRefresh": apt["allowRefresh"],
@@ -59,8 +63,9 @@ class ProductionHost:
             "maxPackagesPerOperation": apt["maxPackagesPerOperation"],
             "policyHash": self.policy_hash,
             "capabilityVersion": 2,
-            "features": ["serviceRestart", "aptRefresh", "packageUpdate", "localProbe", "sshdKexReadOnly"],
+            "features": features,
             "allowedLocalProbes": list(self.allowed_local_probes),
+            "sshdPqKexDropIn": allow_sshd_pq,
             "sshdKex": inspect_sshd_kex(),
         }
 
@@ -141,6 +146,7 @@ class ProductionHost:
 
     def inspect(self, kind: str, targets: list[str]) -> dict:
         from production_apt import ProductionAptBackend
+        from sshd_kex import inspect_sshd_pq_kex
         if kind == "serviceRestart":
             require(len(targets) == 1 and targets[0] in self.allowed_services, "unitPolicyChanged")
             return self.unit(targets[0], require_running=False)
@@ -148,6 +154,9 @@ class ProductionHost:
             return ProductionAptBackend(self).inspect_refresh()
         if kind == "packageUpdate":
             return ProductionAptBackend(self).inspect_packages(targets)
+        if kind == "configureSshdPqKex":
+            require(len(targets) == 0, "invalidRequest")
+            return inspect_sshd_pq_kex(self.policy)
         raise Rejected("invalidRequest")
 
     def unit(self, name: str, require_running: bool = True) -> dict:
@@ -219,6 +228,9 @@ class ProductionHost:
             ProductionAptBackend(self).perform_refresh(manifest)
         elif kind == "packageUpdate":
             ProductionAptBackend(self).perform_packages(manifest)
+        elif kind == "configureSshdPqKex":
+            from sshd_kex import perform_sshd_pq_kex
+            perform_sshd_pq_kex(self.policy, manifest)
         else:
             raise Rejected("invalidRequest")
 
@@ -235,12 +247,12 @@ class ProductionHost:
             "/usr/bin/systemd-run", "--quiet", "--collect",
             "--unit=sshbay-action-" + operation_id,
             "--property=Type=exec",
-            "--property=RuntimeMaxSec=" + ("120" if kind == "serviceRestart" else "300"),
+            "--property=RuntimeMaxSec=" + ("120" if kind in ("serviceRestart", "configureSshdPqKex") else "300"),
             "--property=KillMode=control-group",
             "--property=PrivateTmp=yes",
             "--property=UMask=0077",
         ]
-        if kind == "serviceRestart":
+        if kind in ("serviceRestart", "configureSshdPqKex"):
             args.append("--property=PrivateNetwork=yes")
         args.extend(["/usr/bin/python3", "-I", "-B", CODE + "/main.py", "--worker", operation_id])
         run(args, timeout=15)

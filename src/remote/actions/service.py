@@ -72,7 +72,12 @@ class ActionService:
             "preconditions": ["The reviewed machine, boot, root policy and exact target baseline must still match.",
                               "No conflicting app shell or unresolved action may exist."],
             "verification": ["Verify the exact target state independently after the remote operation."],
-            "recovery": "No verified rollback", "packages": packages, "workload": workload,
+            "recovery": (
+                "Automatic drop-in rollback before reload if sshd -t or post-check fails"
+                if kind == "configureSshdPqKex"
+                else "No verified rollback"
+            ),
+            "packages": packages, "workload": workload,
             "executionDescription": description}}
 
     def _production_summary(self, kind, targets, packages):
@@ -83,6 +88,12 @@ class ActionService:
         if kind == "aptRefresh":
             desc = "Refresh Ubuntu APT package indexes using the existing configured sources."
             return desc, [desc, "No packages will be installed, upgraded, removed or unheld."]
+        if kind == "configureSshdPqKex":
+            desc = "Write root-owned /etc/ssh/sshd_config.d/05-sshbay-pq-kex.conf, verify with sshd -t/-T, and reload sshd."
+            return desc, [
+                desc,
+                "Active SSH sessions stay connected (reload only, never restart) and classical curve25519-sha256 fallback stays enabled.",
+            ]
         desc = f"Upgrade {len(packages) or len(targets)} version-pinned Ubuntu package(s) without removals or downgrades."
         return desc, [desc, "Existing APT holds are preserved and dpkg --audit must remain clean."]
 

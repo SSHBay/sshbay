@@ -219,7 +219,7 @@ export async function installHelperOp(host: OpsHost, p: ServerProfile): Promise<
   host.ctx.helperResult = null;
   host.renderBody();
   try {
-    const res = await api.installHelper(p, host.ctx.helperSelected);
+    const res = await api.installHelper(p, host.ctx.helperSelected, host.ctx.helperAllowSshdPqKex);
     host.ctx.helperResult = res;
     if (res.installed) await Promise.all([host.loadAccessExtras(p.id, true), host.loadDetail(p.id)]);
   } catch (err) {
@@ -266,6 +266,7 @@ export async function loadAccessExtrasOp(host: OpsHost, id: string, refreshHelpe
       if (host.ctx.serverId !== id) return;
       host.ctx.helperStatus = next;
       host.ctx.helperSelected = [...next.allowedServices];
+      host.ctx.helperAllowSshdPqKex = Boolean(next.sshdPqKexDropIn);
     } catch {
       if (host.ctx.serverId !== id) return;
       host.ctx.helperStatus = null;
@@ -276,6 +277,7 @@ export async function loadAccessExtrasOp(host: OpsHost, id: string, refreshHelpe
     host.ctx.helperLoading = false;
     host.ctx.helperStatus = null;
     host.ctx.helperSelected = [];
+    host.ctx.helperAllowSshdPqKex = false;
   }
   if (host.ctx.serverId === id) host.renderBody();
 }

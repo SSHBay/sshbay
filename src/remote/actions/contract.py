@@ -41,7 +41,8 @@ FAILURE_CODES = {"unexpectedFailure", "approvalExpired", "invalidRequest", "evid
                  "ubuntuProfileUnavailable", "ubuntuProvenanceChanged", "invalidUbuntuPolicy", "invalidUbuntuProvenance",
                  "unqualifiedPlatform", "invalidIndexState", "unsafeIndexLink", "unsafePath", "unsafePayloadPath", "invalidAptHooks", "fileTooLarge",
                  "serviceIdentityUnavailable", "unitPolicyChanged", "unitNotRunning", "unitIdentityUnavailable",
-                 "commandFailed", "commandTimeout", "commandOutputLimit", "packageOutcomeUnknown", "preconditionsUnavailable"}
+                 "commandFailed", "commandTimeout", "commandOutputLimit", "packageOutcomeUnknown", "preconditionsUnavailable",
+                 "sshdPolicyDisabled", "sshdUnsupportedVersion", "sshdAlreadyPqEnabled", "sshdConfigInvalid", "sshdDropInUnsafe"}
 
 
 class ActionFailure(Rejected):

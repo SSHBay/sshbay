@@ -144,8 +144,13 @@ export const api = {
     call<ChangeOperation>("approve_action", { serverId: plan.serverId, planId: plan.id, manifestHash: plan.manifestHash }),
   getHelper: (serverId: string, refresh: boolean) =>
     call<ProductionHelperStatus>("get_production_helper", { serverId, refresh }),
-  installHelper: (p: ServerProfile, allowedServices: string[]) =>
-    call<ProductionHelperInstallResult>("install_production_helper", { serverId: p.id, generation: p.generation, allowedServices }),
+  installHelper: (p: ServerProfile, allowedServices: string[], allowSshdPqKex?: boolean) =>
+    call<ProductionHelperInstallResult>("install_production_helper", {
+      serverId: p.id,
+      generation: p.generation,
+      allowedServices,
+      ...(allowSshdPqKex !== undefined ? { allowSshdPqKex } : {}),
+    }),
   getChecks: (serverId: string) => call<ServerChecksDoc>("get_checks", { serverId }),
   addCheck: (serverId: string, name: string, url: string, expectedStatus: number) =>
     call<ServerChecksDoc>("add_check_endpoint", { serverId, name, url, expectedStatus }),

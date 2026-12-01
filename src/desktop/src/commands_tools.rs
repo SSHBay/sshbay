@@ -109,6 +109,7 @@ pub async fn dispatch_tools(state: Arc<AppState>, cmd: &str, args: Value) -> Opt
                 terminal_font_size: Option<u16>,
                 commander_hotlist: Option<Value>,
                 custom_locales: Option<Value>,
+                prefer_program_files_openssh: Option<bool>,
             }
             let input: Input = match parse(args) { Ok(v) => v, Err(e) => return Some(Err(e)) };
             let db_path = state.data_dir.join("control.sqlite3");
@@ -156,6 +157,14 @@ pub async fn dispatch_tools(state: Arc<AppState>, cmd: &str, args: Value) -> Opt
                         return Err(AppError::bad_request("invalidLocale", "Custom language packs exceed size limit."));
                     }
                     storage_v3::set_meta_string(&db_path, "ui_custom_locales", &encoded)?;
+                }
+                if let Some(pref_pf) = input.prefer_program_files_openssh {
+                    storage_v3::set_meta_string(
+                        &db_path,
+                        "prefer_program_files_openssh",
+                        if pref_pf { "true" } else { "false" },
+                    )?;
+                    crate::ssh_win32_verify::set_prefer_program_files_openssh(pref_pf);
                 }
                 read_ui_prefs_json(&db_path)
             })();
@@ -331,6 +340,9 @@ fn read_ui_prefs_json(db_path: &std::path::Path) -> AppResult<Value> {
     let custom_locales: Value = storage_v3::get_meta_string(db_path, "ui_custom_locales")?
         .and_then(|s| serde_json::from_str(&s).ok())
         .unwrap_or_else(|| json!({}));
+    let prefer_pf = storage_v3::get_meta_string(db_path, "prefer_program_files_openssh")?
+        .as_deref()
+        == Some("true");
     Ok(json!({
         "timezone": tz,
         "locale": locale,
@@ -338,6 +350,7 @@ fn read_ui_prefs_json(db_path: &std::path::Path) -> AppResult<Value> {
         "terminalFontSize": term_font,
         "commanderHotlist": hotlist,
         "customLocales": custom_locales,
+        "preferProgramFilesOpenSsh": prefer_pf,
     }))
 }
 

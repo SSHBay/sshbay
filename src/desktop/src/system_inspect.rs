@@ -14,7 +14,7 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Stdio;
 use std::sync::OnceLock;
 use std::time::Duration;
@@ -210,25 +210,7 @@ pub async fn inspect_schedule_and_firewall(
     })
 }
 
-fn ssh_add_executable() -> AppResult<PathBuf> {
-    #[cfg(windows)]
-    {
-        let root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
-        let p = PathBuf::from(root).join("System32").join("OpenSSH").join("ssh-add.exe");
-        if p.is_file() {
-            return Ok(p);
-        }
-        Err(AppError::unavailable("nativeClientUnavailable", "Windows OpenSSH ssh-add.exe was not found."))
-    }
-    #[cfg(not(windows))]
-    {
-        let p = PathBuf::from("/usr/bin/ssh-add");
-        if p.is_file() {
-            return Ok(p);
-        }
-        Err(AppError::unavailable("nativeClientUnavailable", "OpenSSH ssh-add was not found."))
-    }
-}
+use crate::ssh::ssh_add_executable;
 
 pub fn parse_ssh_add_public_keys(stdout: &str) -> Vec<SshAgentKeyInfo> {
     let mut keys = Vec::new();
