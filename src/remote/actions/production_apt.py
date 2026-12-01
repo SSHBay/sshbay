@@ -130,12 +130,8 @@ class ProductionAptBackend:
         except Rejected as error:
             try:
                 self.require_clean_dpkg()
-                cache = self._open_readonly_cache()
-                if (self.holds(cache) == manifest["baseline"]["holds"]
-                        and self.sources_hash() == manifest["baseline"]["aptSourcesSha256"]):
-                    raise EffectNotStarted(error.code, "execution") from error
                 raise DefiniteFailure(error.code, "execution") from error
-            except (EffectNotStarted, DefiniteFailure):
+            except DefiniteFailure:
                 raise
             except Rejected:
                 pass
@@ -156,6 +152,14 @@ class ProductionAptBackend:
         if current != manifest["baseline"]:
             raise EffectNotStarted("evidenceChanged", "preconditions")
         rows = manifest["baseline"]["packages"]
+        pre_cache = self._open_readonly_cache()
+        auto_upgrades = [
+            row["name"]
+            for row in rows
+            if row["effect"] == "upgrade"
+            and row["name"] in pre_cache
+            and bool(getattr(pre_cache[row["name"]], "is_auto_installed", False))
+        ]
         specs = [f"{row['name']}={row['candidateVersion']}" for row in rows]
         command = [
             "/usr/bin/apt-get", "-y", "-q", "--no-remove", "--no-allow-downgrades",
@@ -164,9 +168,9 @@ class ProductionAptBackend:
         ]
         try:
             run(command, timeout=240, output_limit=1024 * 1024)
-            added = [row["name"] for row in rows if row["effect"] == "add"]
-            if added:
-                run(["/usr/bin/apt-mark", "auto", "--", *added], timeout=30, output_limit=65536)
+            auto_restore = sorted({row["name"] for row in rows if row["effect"] == "add"} | set(auto_upgrades))
+            if auto_restore:
+                run(["/usr/bin/apt-mark", "auto", "--", *auto_restore], timeout=30, output_limit=65536)
             self.require_clean_dpkg()
             cache = self._open_readonly_cache()
             require(self.holds(cache) == manifest["baseline"]["holds"], "verificationFailed")

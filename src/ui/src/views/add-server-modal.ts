@@ -1,4 +1,4 @@
-import { el, icon } from "../dom";
+import { el, icon, showManagedModal } from "../dom";
 import { humanizeAlias, parseSshCommand, slugifyHandle, type AddServerTab } from "../server-import";
 import type { DiscoveredSshHost, ImportServersResult, ServerImportDraft } from "../types";
 import { renderDiscoverModalTab, renderImportModalTab } from "./add-server-tabs";
@@ -36,6 +36,7 @@ export function openAddServerDialog(
     el("span", { className: "muted" }, "(Guided actions stay opt-in under Access & checks.)"),
   );
   const footHost = el("div", { className: "modal-foot" });
+  let closeManaged = () => {};
   const dialog = el(
     "dialog",
     { className: "modal modal-wide", "aria-label": "Add server" },
@@ -43,15 +44,14 @@ export function openAddServerDialog(
       "div",
       { className: "modal-head" },
       el("h3", null, "Add server"),
-      el("button", { type: "button", className: "icon-btn", "aria-label": "Close", onClick: closeDialog }, icon("close", 16)),
+      el("button", { type: "button", className: "icon-btn", "aria-label": "Close", onClick: () => closeDialog() }, icon("close", 16)),
     ),
     el("div", { className: "modal-body" }, tabBar, bodyHost, shellRow, errBox),
     footHost,
   );
 
   function closeDialog(): void {
-    dialog.close();
-    dialog.remove();
+    closeManaged();
   }
 
   function showErr(err: unknown): void {
@@ -315,10 +315,8 @@ export function openAddServerDialog(
     footHost.replaceChildren(el("button", { type: "button", className: "btn", onClick: closeDialog }, "Cancel"), saveBtn);
   }
 
-  dialog.addEventListener("cancel", () => dialog.remove());
-  document.body.appendChild(dialog);
   renderTab();
-  dialog.showModal();
+  closeManaged = showManagedModal(dialog);
 }
 
 function tagSelect(ariaLabel: string): HTMLSelectElement {

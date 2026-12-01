@@ -11,7 +11,6 @@ pub use crate::commander_types::{
     CommanderFilePreview, CommanderFileStat, LocalDirListing, LocalRootInfo,
 };
 use crate::error::{AppError, AppResult};
-use crate::file_transfer::sanitize_filename_segment;
 use chrono::{DateTime, Utc};
 use sha2::{Digest, Sha256};
 use std::fs;
@@ -221,6 +220,7 @@ fn copy_recursive(src: &Path, dst: &Path, depth: u8) -> AppResult<()> {
     if depth > 24 {
         return Err(AppError::bad_request("depthLimit", "Directory nesting exceeds safe copy depth."));
     }
+    ensure_allowed_local_commander_path(src)?;
     let meta = fs::symlink_metadata(src)?;
     if is_local_link_or_reparse(&meta) {
         return Err(AppError::bad_request("symlinkCopyBlocked", "Refusing to follow symlinks or NTFS junctions during local copy."));
@@ -282,7 +282,7 @@ pub fn local_copy(src_path: &str, dest_dir: &str, overwrite: bool) -> AppResult<
     let src = validate_local_disk_path(src_path)?;
     let dst_dir = validate_local_disk_path(dest_dir)?;
     let name = src.file_name().and_then(|s| s.to_str()).ok_or_else(|| AppError::bad_request("invalidPath", "Missing filename."))?;
-    let safe_name = sanitize_filename_segment(name, "item");
+    let safe_name = validate_local_entry_name(name)?;
     let dst = dst_dir.join(safe_name);
     check_local_copy_move_target(&src, &dst_dir, &dst, overwrite)?;
     if overwrite { remove_existing_non_dir_for_overwrite(&dst)?; }
@@ -339,6 +339,9 @@ mod tests {
         {
             assert_eq!(validate_local_disk_path(r"\\evil-server\share\secret").unwrap_err().code, "invalidPath");
             assert_eq!(validate_local_disk_path(r"\\?\UNC\evil-server\share").unwrap_err().code, "invalidPath");
+            assert_eq!(validate_local_disk_path(r"\\?\C:\Temp\..\Windows").unwrap_err().code, "invalidPath");
+            assert_eq!(validate_local_disk_path(r"C:\Temp\a.txt:ads").unwrap_err().code, "invalidPath");
+            assert_eq!(validate_local_disk_path(r"C:\Temp\CON").unwrap_err().code, "invalidPath");
             assert_eq!(validate_local_disk_path(r"\\.\PhysicalDrive0").unwrap_err().code, "invalidPath");
             assert!(ensure_safe_local_delete(Path::new(r"C:\")).is_err());
             if let Ok(sr) = std::env::var("SystemRoot") {
@@ -386,9 +389,10 @@ mod tests {
         assert!(prev.hex_preview.contains("68 65 6c 6c 6f"));
         let st = stat_local_entry(&file.to_string_lossy(), true).unwrap();
         assert_eq!(st.sha256.as_deref().unwrap().len(), 64);
-        let renamed = local_rename(&file.to_string_lossy(), "renamed.txt").unwrap();
+        let renamed = local_rename(&file.to_string_lossy(), "Q4 Report (Final).txt").unwrap();
         let copied = local_copy(&renamed, &tmp.path().to_string_lossy(), false).unwrap();
         assert!(Path::new(&copied).is_file());
+        assert_eq!(Path::new(&copied).file_name().and_then(|s| s.to_str()), Some("Q4 Report (Final).txt"));
         local_delete(&sub).unwrap();
         assert!(!Path::new(&sub).exists());
     }

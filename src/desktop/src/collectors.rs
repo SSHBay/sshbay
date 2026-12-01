@@ -340,7 +340,6 @@ pub async fn collect_workload_logs(
 ) -> AppResult<WorkloadLogs> {
     let lines_cap = max_lines.clamp(10, 120);
     static UNIT_RE: OnceLock<Regex> = OnceLock::new();
-    static CONTAINER_RE: OnceLock<Regex> = OnceLock::new();
     let (source, remote_cmd) = match kind {
         "systemd" => {
             let re = UNIT_RE.get_or_init(|| Regex::new(r"^[A-Za-z0-9][A-Za-z0-9._@-]{0,127}\.service$").unwrap());
@@ -355,14 +354,11 @@ pub async fn collect_workload_logs(
             )
         }
         "container" | "Container" => {
-            let re = CONTAINER_RE.get_or_init(|| Regex::new(r"^[a-f0-9]{12,64}$").unwrap());
-            if !re.is_match(target_id) {
-                return Err(AppError::bad_request("invalidContainer", "Invalid Docker container ID."));
-            }
+            let cid = crate::containers::validate_container_id(target_id)?;
             (
                 format!("docker logs --tail {lines_cap}"),
                 format!(
-                    "/usr/bin/timeout --signal=TERM --kill-after=1s 8s /usr/bin/docker --host unix:///var/run/docker.sock --config /nonexistent-sshbay-read-config logs --timestamps --tail {lines_cap} -- '{target_id}' 2>&1"
+                    "/usr/bin/timeout --signal=TERM --kill-after=1s 8s /usr/bin/docker --host unix:///var/run/docker.sock --config /nonexistent-sshbay-read-config logs --timestamps --tail {lines_cap} -- '{cid}' 2>&1"
                 ),
             )
         }

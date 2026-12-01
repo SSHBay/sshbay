@@ -156,15 +156,33 @@ pub async fn handle_connection(
 
     let head_str = std::str::from_utf8(&buf[..head_end]).unwrap_or("");
     let mut lines = head_str.split("\r\n");
-    let mut parts = lines.next().unwrap_or("").split_whitespace();
-    let method = parts.next().unwrap_or("");
-    let path = parts.next().unwrap_or("/").split('?').next().unwrap_or("/");
+    let req_line = lines.next().unwrap_or("");
+    let req_parts: Vec<&str> = req_line.split_whitespace().collect();
+    if req_parts.len() != 3 || !matches!(req_parts[2], "HTTP/1.1" | "HTTP/1.0") {
+        return write_json(&mut stream, 400, r#"{"code":"malformedRequest"}"#, port).await;
+    }
+    let method = req_parts[0];
+    let path = req_parts[1].split('?').next().unwrap_or("/");
 
     let mut headers: HashMap<String, String> = HashMap::new();
     for line in lines {
-        if let Some((k, v)) = line.split_once(':') {
-            headers.insert(k.trim().to_ascii_lowercase(), v.trim().to_string());
+        if line.is_empty() {
+            continue;
         }
+        let Some((raw_k, raw_v)) = line.split_once(':') else {
+            return write_json(&mut stream, 400, r#"{"code":"malformedHeader"}"#, port).await;
+        };
+        if raw_k.is_empty() || raw_k.chars().any(char::is_whitespace) {
+            return write_json(&mut stream, 400, r#"{"code":"malformedHeader"}"#, port).await;
+        }
+        let key = raw_k.to_ascii_lowercase();
+        if key == "transfer-encoding" {
+            return write_json(&mut stream, 400, r#"{"code":"unsupportedTransferEncoding"}"#, port).await;
+        }
+        if matches!(key.as_str(), "host" | "content-length") && headers.contains_key(&key) {
+            return write_json(&mut stream, 400, r#"{"code":"duplicateHeader"}"#, port).await;
+        }
+        headers.insert(key, raw_v.trim().to_string());
     }
 
     if !is_loopback_host(headers.get("host").map(String::as_str).unwrap_or(""), port) {
@@ -279,10 +297,14 @@ pub async fn handle_connection(
             return write_json(&mut stream, 401, r#"{"code":"unauthorized"}"#, port).await;
         }
 
-        let content_len: usize = headers.get("content-length").and_then(|v| v.parse().ok()).unwrap_or(0);
-        if content_len > MAX_BODY {
-            return write_json(&mut stream, 413, r#"{"code":"bodyTooLarge"}"#, port).await;
-        }
+        let content_len: usize = match headers.get("content-length") {
+            None => 0,
+            Some(raw) => match raw.parse::<usize>() {
+                Ok(n) if n <= MAX_BODY => n,
+                Ok(_) => return write_json(&mut stream, 413, r#"{"code":"bodyTooLarge"}"#, port).await,
+                Err(_) => return write_json(&mut stream, 400, r#"{"code":"invalidContentLength"}"#, port).await,
+            },
+        };
         let mut body = buf[head_end..].to_vec();
         let read_body = tokio::time::timeout(Duration::from_secs(15), async {
             while body.len() < content_len {
@@ -306,6 +328,9 @@ pub async fn handle_connection(
             return write_json(&mut stream, 408, r#"{"code":"bodyTimeout"}"#, port).await;
         }
         read_body.unwrap()?;
+        if body.len() < content_len {
+            return write_json(&mut stream, 400, r#"{"code":"incompleteBody"}"#, port).await;
+        }
         body.truncate(content_len);
 
         #[derive(Deserialize)]
@@ -322,11 +347,23 @@ pub async fn handle_connection(
                 | "focus_detached_pane"
                 | "dock_tool_pane"
                 | "install_app_update"
+                | "commander_list_local"
+                | "commander_preview_local"
+                | "commander_stat_local"
                 | "commander_local_mkdir"
                 | "commander_local_rename"
                 | "commander_local_copy"
                 | "commander_local_move"
                 | "commander_local_delete"
+                | "commander_upload"
+                | "commander_download"
+                | "download_remote_file"
+                | "launch_rdp_session"
+                | "focus_rdp_session"
+                | "set_web_access"
+                | "rotate_web_access_token"
+                | "open_web_access_in_browser"
+                | "open_external_link"
         ) {
             return write_json(
                 &mut stream,

@@ -22,8 +22,8 @@ param(
     [Parameter(ParameterSetName = 'ByDirect')]
     [string]$ProxyJump,
 
-    [Parameter(Mandatory)]
-    [string[]]$AllowedServices,
+    [AllowEmptyCollection()]
+    [string[]]$AllowedServices = @(),
 
     [string[]]$LocalProbes,
 
@@ -43,7 +43,6 @@ $forbidden = @(
     'dbus.service', 'polkit.service', 'containerd.service'
 )
 $uniqueServices = @($AllowedServices | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ } | Select-Object -Unique)
-if ($uniqueServices.Count -eq 0) { throw 'At least one allowed service is required.' }
 foreach ($svc in $uniqueServices) {
     if ($svc -notmatch '^[A-Za-z0-9][A-Za-z0-9._@-]{0,127}\.service$' -or $svc.Contains('..')) {
         throw "Invalid systemd service unit name: $svc"
@@ -78,7 +77,7 @@ if ($PSCmdlet.ParameterSetName -eq 'ByDirect') {
         $sshTargetArgs += @('-i', $IdentityFile)
     }
     if ($ProxyJump) {
-        if ($ProxyJump.StartsWith('-') -or $ProxyJump -match '\s') { throw 'Invalid ProxyJump.' }
+        if ($ProxyJump.StartsWith('-') -or $ProxyJump -notmatch '^[A-Za-z0-9._:@,\[\]-]{1,253}$') { throw 'Invalid ProxyJump.' }
         $sshTargetArgs += @('-J', $ProxyJump)
     }
     $sshTarget = "${resolvedUser}@${resolvedHost}"

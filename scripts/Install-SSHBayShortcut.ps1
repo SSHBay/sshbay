@@ -51,7 +51,7 @@ try {
         $shortcut.TargetPath = $exe
         $shortcut.Arguments = ''
         $shortcut.WorkingDirectory = $project
-        $shortcut.Description = 'SSHBay — Calm Native Linux Server Workspace'
+        $shortcut.Description = 'SSHBay - Calm Native Linux Server Workspace'
         $shortcut.IconLocation = if (Test-Path -LiteralPath $icon) { "$icon,0" } else { "$exe,0" }
         $shortcut.Save()
         Write-Output "Created: $path -> $exe"

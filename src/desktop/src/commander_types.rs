@@ -138,7 +138,12 @@ real_dir = os.path.realpath(dest_dir)
 if not os.path.isdir(real_dir):
     print(json.dumps({'ok': False, 'code': 'notADirectory', 'message': 'Destination directory does not exist.'}))
     sys.exit(0)
+PROTECTED_ROOTS = {'/', '/bin', '/boot', '/dev', '/etc', '/home', '/lib', '/lib64', '/opt', '/proc', '/root', '/run', '/sbin', '/srv', '/sys', '/tmp', '/usr', '/var'}
 final_path = os.path.join(real_dir, name)
+norm_final = os.path.normpath(final_path)
+if norm_final in PROTECTED_ROOTS or (os.path.lexists(final_path) and os.path.realpath(final_path) in PROTECTED_ROOTS):
+    print(json.dumps({'ok': False, 'code': 'protectedPath', 'message': 'Refusing to overwrite a protected root or system path.'}))
+    sys.exit(0)
 if os.path.lexists(final_path):
     if not overwrite:
         print(json.dumps({'ok': False, 'code': 'fileExists', 'message': 'Destination file already exists.'}))
@@ -151,7 +156,8 @@ h = hashlib.sha256()
 written = 0
 moved = False
 try:
-    with open(tmp_path, 'wb') as f:
+    fd = os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, 'wb') as f:
         while written < expected:
             chunk = sys.stdin.buffer.read(min(65536, expected - written))
             if not chunk:
@@ -268,13 +274,35 @@ pub fn validate_local_disk_path(raw: &str) -> AppResult<PathBuf> {
     {
         use std::path::Prefix;
         match p.components().next() {
-            Some(Component::Prefix(pref))
-                if matches!(pref.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_)) => {}
+            Some(Component::Prefix(pref)) if matches!(pref.kind(), Prefix::Disk(_)) => {}
             _ => {
                 return Err(AppError::bad_request(
                     "invalidPath",
-                    "Only local drive paths are allowed (UNC and device paths are blocked).",
+                    "Only local drive paths are allowed (UNC, verbatim, and device paths are blocked).",
                 ));
+            }
+        }
+        for comp in p.components() {
+            if let Component::Normal(seg) = comp {
+                let s = seg.to_string_lossy();
+                if s.is_empty()
+                    || s == "."
+                    || s == ".."
+                    || s.ends_with('.')
+                    || s.ends_with(' ')
+                    || s.chars().any(|c| matches!(c, '<' | '>' | ':' | '"' | '|' | '?' | '*'))
+                {
+                    return Err(AppError::bad_request("invalidPath", "Local path contains an unsafe Windows segment."));
+                }
+                let stem = s.split('.').next().unwrap_or("").to_ascii_uppercase();
+                if matches!(
+                    stem.as_str(),
+                    "CON" | "PRN" | "AUX" | "NUL"
+                        | "COM1" | "COM2" | "COM3" | "COM4" | "COM5" | "COM6" | "COM7" | "COM8" | "COM9"
+                        | "LPT1" | "LPT2" | "LPT3" | "LPT4" | "LPT5" | "LPT6" | "LPT7" | "LPT8" | "LPT9"
+                ) {
+                    return Err(AppError::bad_request("invalidPath", "Reserved Windows device names are not allowed."));
+                }
             }
         }
     }
@@ -328,12 +356,14 @@ pub fn enumerate_local_roots() -> Vec<LocalRootInfo> {
     }
     #[cfg(windows)]
     {
-        for letter in b'A'..=b'Z' {
-            let drive = format!("{}:\\", letter as char);
-            if std::path::Path::new(&drive).exists() {
+        // Use GetLogicalDrives bitmask so disconnected mapped network drives never block on Path::exists().
+        let mask = unsafe { windows_sys::Win32::Storage::FileSystem::GetLogicalDrives() };
+        for idx in 0..26u32 {
+            if (mask & (1u32 << idx)) != 0 {
+                let letter = (b'A' + idx as u8) as char;
                 roots.push(LocalRootInfo {
-                    label: format!("{}:", letter as char),
-                    path: drive,
+                    label: format!("{letter}:"),
+                    path: format!("{letter}:\\"),
                     kind: "drive".into(),
                 });
             }

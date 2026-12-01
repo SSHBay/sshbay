@@ -66,7 +66,7 @@ curl_fetch() {
   if [[ "$url" == https://* ]]; then
     curl -fsSL --proto '=https' --proto-redir '=https' --tlsv1.2 -H 'User-Agent: sshbay-installer' "$@" "$url"
   else
-    curl -fsSL -H 'User-Agent: sshbay-installer' "$@" "$url"
+    curl -fsSL --proto '=http,https' --proto-redir '=http,https' -H 'User-Agent: sshbay-installer' "$@" "$url"
   fi
 }
 
@@ -86,6 +86,7 @@ lookup_checksum() {
   local sums_file="$1"
   local target="$2"
   awk -v target="$target" '
+    BEGIN { found = ""; conflict = 0 }
     {
       sub(/\r$/, "")
       if (length($1) == 64 && $1 ~ /^[a-fA-F0-9]+$/) {
@@ -94,10 +95,19 @@ lookup_checksum() {
         sub(/^[a-fA-F0-9]+[[:space:]]+\*?/, "", name)
         sub(/[[:space:]]+$/, "", name)
         if (name == target) {
-          print hash
-          exit 0
+          if (found != "" && found != hash) {
+            conflict = 1
+          }
+          found = hash
         }
       }
+    }
+    END {
+      if (conflict) {
+        print "CONFLICT"
+        exit 2
+      }
+      if (found != "") print found
     }
   ' "$sums_file"
 }
@@ -249,7 +259,9 @@ fi
 os_kind="$(detect_os)"
 arch_kind="$(detect_arch)"
 
-tmp_dir="$(mktemp -d "${TMPDIR:-/tmp}/sshbay-install.XXXXXX")"
+tmp_base="${TMPDIR:-/tmp}"
+tmp_base="${tmp_base%/}"
+tmp_dir="$(mktemp -d "${tmp_base:-/tmp}/sshbay-install.XXXXXX")"
 wsl_stage_dir=""
 cleanup() {
   if [[ -n "$tmp_dir" && -d "$tmp_dir" ]]; then
@@ -297,8 +309,11 @@ case "$os_kind" in
     esac
     if [[ "$arch_kind" == "arm64" ]]; then
       asset_name="$(find_matching_asset "$sums_file" '(aarch64|arm64).*\\.dmg$')"
-    else
+    elif [[ "$arch_kind" == "x64" ]]; then
       asset_name="$(find_matching_asset "$sums_file" '(x64|x86_64).*\\.dmg$')"
+    else
+      echo "Error: unsupported CPU architecture '${arch_kind}'." >&2
+      exit 1
     fi
     if [[ -z "$asset_name" ]]; then
       echo "SSHBay ${tag} currently ships native installers for Windows x64 (.exe / .msi)." >&2
@@ -307,12 +322,20 @@ case "$os_kind" in
     fi
     ;;
   linux)
+    if [[ "$arch_kind" == "arm64" ]]; then
+      arch_pat='(arm64|aarch64)'
+    elif [[ "$arch_kind" == "x64" ]]; then
+      arch_pat='(amd64|x86_64|x64)'
+    else
+      echo "Error: unsupported CPU architecture '${arch_kind}'." >&2
+      exit 1
+    fi
     case "${fmt_norm:-appimage}" in
       deb)
-        asset_name="$(find_matching_asset "$sums_file" '\\.deb$')"
+        asset_name="$(find_matching_asset "$sums_file" "${arch_pat}.*\\.deb$")"
         ;;
       appimage)
-        asset_name="$(find_matching_asset "$sums_file" '\\.AppImage$')"
+        asset_name="$(find_matching_asset "$sums_file" "${arch_pat}.*\\.AppImage$")"
         ;;
       *)
         echo "Error: unsupported Linux package format '${format}'. Use 'appimage' or 'deb'." >&2
@@ -333,7 +356,10 @@ esac
 
 validate_asset_name "$asset_name"
 
-expected_hash="$(lookup_checksum "$sums_file" "$asset_name")"
+expected_hash="$(lookup_checksum "$sums_file" "$asset_name")" || {
+  echo "Error: SHA256SUMS.txt for ${tag} contains conflicting checksum entries for ${asset_name}." >&2
+  exit 1
+}
 if [[ -z "$expected_hash" ]]; then
   echo "Error: SHA256SUMS.txt for ${tag} does not contain a checksum entry for ${asset_name}." >&2
   exit 1
@@ -355,8 +381,10 @@ echo "Verified SHA-256 (${actual_hash})."
 if [[ "$download_only" -eq 1 ]]; then
   target_dir="${out_dir:-.}"
   mkdir -p "$target_dir"
-  cp -f "$asset_path" "${target_dir}/${asset_name}"
-  echo "Saved verified installer to ${target_dir}/${asset_name}"
+  dest_path="${target_dir}/${asset_name}"
+  rm -f "$dest_path"
+  cp -f "$asset_path" "$dest_path"
+  echo "Saved verified installer to ${dest_path}"
   exit 0
 fi
 
@@ -426,7 +454,9 @@ case "$os_kind" in
   darwin|linux)
     target_dir="${out_dir:-.}"
     mkdir -p "$target_dir"
-    cp -f "$asset_path" "${target_dir}/${asset_name}"
-    echo "Saved verified package to ${target_dir}/${asset_name}"
+    dest_path="${target_dir}/${asset_name}"
+    rm -f "$dest_path"
+    cp -f "$asset_path" "$dest_path"
+    echo "Saved verified package to ${dest_path}"
     ;;
 esac

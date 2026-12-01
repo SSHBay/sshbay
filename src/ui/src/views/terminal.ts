@@ -10,6 +10,8 @@ import { renderTerminalSnippets, type SnippetDraftState } from "./terminal-snipp
 import {
   createSearchStrip,
   exportTerminalTranscript,
+  isPaletteShortcut,
+  isTerminalSearchShortcut,
   renderTerminalHeaderCard,
   TerminalReplayGate,
   type SequencedChunk,
@@ -24,6 +26,7 @@ interface MountedTerminal {
   observer: ResizeObserver;
   fontSize: number;
   fullscreen: boolean;
+  fsBtn: HTMLButtonElement;
 }
 
 export interface TerminalControllerCallbacks {
@@ -52,7 +55,7 @@ export class TerminalController {
   private splitMode = false;
   private broadcastMode = false;
   private snippets: CommandSnippet[] = [];
-  private readonly snippetDraft: SnippetDraftState = { title: "", category: "Custom", command: "" };
+  private readonly snippetDraft: SnippetDraftState = { title: "", category: "", command: "" };
   private readonly container = el("div", { className: "main-inner" });
   private readonly headerSlot = el("div", null);
   private readonly tabsSlot = el("div", { className: "tabs" });
@@ -110,7 +113,7 @@ export class TerminalController {
     const isProd = isProductionTag(this.serverTags[info.serverId]);
     const fontSize = 14;
     const term = new Terminal({
-      cursorBlink: true,
+      cursorBlink: !window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches,
       fontSize,
       fontFamily: '"Cascadia Mono", Consolas, monospace',
       theme: {
@@ -158,6 +161,7 @@ export class TerminalController {
 
     this.stageSlot.appendChild(shell);
     term.open(viewport);
+    term.attachCustomKeyEventHandler((ev) => !(isTerminalSearchShortcut(ev) || isPaletteShortcut(ev)));
     term.onData((data) => this.dispatchWrite(info.sessionId, data));
 
     const doFit = () => {
@@ -176,9 +180,10 @@ export class TerminalController {
       }
     });
 
-    const entry: MountedTerminal = { info, term, fit, shell, viewport, observer, fontSize, fullscreen: false };
-    fsBtn.addEventListener("click", () => {
-      entry.fullscreen = !entry.fullscreen;
+    const entry: MountedTerminal = { info, term, fit, shell, viewport, observer, fontSize, fullscreen: false, fsBtn };
+    const setFullscreen = (next: boolean) => {
+      if (next) this.exitAllFullscreen(info.sessionId);
+      entry.fullscreen = next;
       shell.classList.toggle("fullscreen", entry.fullscreen);
       if (entry.fullscreen) shell.insertBefore(this.searchStrip.element, viewport);
       else this.container.insertBefore(this.searchStrip.element, this.stageSlot);
@@ -188,6 +193,21 @@ export class TerminalController {
         doFit();
         term.focus();
       });
+    };
+    fsBtn.addEventListener("click", () => setFullscreen(!entry.fullscreen));
+    shell.addEventListener("keydown", (ev: KeyboardEvent) => {
+      if (ev.key === "F11" && entry.fullscreen) {
+        ev.preventDefault();
+        setFullscreen(false);
+      } else if (
+        ev.key === "Escape" &&
+        entry.fullscreen &&
+        this.searchStrip.element.hidden &&
+        !(ev.target instanceof HTMLElement && ev.target.classList.contains("xterm-helper-textarea"))
+      ) {
+        ev.preventDefault();
+        setFullscreen(false);
+      }
     });
 
     this.mounted.set(info.sessionId, entry);
@@ -302,7 +322,19 @@ export class TerminalController {
     }
   }
 
+  private exitAllFullscreen(exceptSessionId?: string): void {
+    for (const [id, entry] of this.mounted) {
+      if (!entry.fullscreen || id === exceptSessionId) continue;
+      entry.fullscreen = false;
+      entry.shell.classList.remove("fullscreen");
+      entry.fsBtn.setAttribute("aria-pressed", "false");
+      entry.fsBtn.textContent = t("terminal.fullscreen");
+      this.container.insertBefore(this.searchStrip.element, this.stageSlot);
+    }
+  }
+
   private select(sessionId: string): void {
+    this.exitAllFullscreen(sessionId);
     if (this.splitMode && this.activeId && this.activeId !== sessionId) {
       this.secondId = this.activeId;
     }
@@ -367,7 +399,9 @@ export class TerminalController {
     if (!this.activeId) return;
     const entry = this.mounted.get(this.activeId);
     if (!entry) return;
-    this.dispatchWrite(this.activeId, execute ? `${command}\r` : command);
+    const clean = command.replace(/[\r\n]+/g, " ").trim();
+    if (!clean) return;
+    this.dispatchWrite(this.activeId, execute ? `${clean}\r` : clean);
     entry.term.focus();
   }
 
@@ -413,6 +447,7 @@ export class TerminalController {
           disabled: this.mounted.size < 2,
           "aria-pressed": isSplit ? "true" : "false",
           onClick: () => {
+            this.exitAllFullscreen();
             this.splitMode = !this.splitMode;
             if (!this.splitMode) this.broadcastMode = false;
             this.syncVisibility();

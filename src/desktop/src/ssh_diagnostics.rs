@@ -221,13 +221,21 @@ async fn probe_ssh_agent() -> (bool, usize) {
         return (false, 0);
     }
     let mut cmd = Command::new(bin);
-    cmd.arg("-L").stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    cmd.arg("-L")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
     #[cfg(windows)]
     {
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
-    let Ok(Ok(out)) = tokio::time::timeout(Duration::from_secs(3), cmd.output()).await else {
+    let Ok(child) = cmd.spawn() else {
+        return (false, 0);
+    };
+    crate::job_object::assign_child_to_job(child.id());
+    let Ok(Ok(out)) = tokio::time::timeout(Duration::from_secs(3), child.wait_with_output()).await else {
         return (false, 0);
     };
     let text = String::from_utf8_lossy(&out.stdout);

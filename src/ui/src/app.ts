@@ -3,6 +3,7 @@ import "./styles-wave2.css";
 import { api, errMsg } from "./app-actions";
 import { loadAppSettings, loadAppWorkspacePrefs, renderAppChrome, shouldSkipBackgroundRender } from "./app-chrome-host";
 import { handleBackendEvent, openPaletteFromBridge, type EventBridge } from "./app-events";
+import { hydrateAppTerminals, loadFleetData, loadServerDetail, type LoaderHost } from "./app-loaders";
 import * as appOps from "./app-ops";
 import * as appOpsExtra from "./app-ops-extra";
 import { checkUpdateOp } from "./app-tools";
@@ -24,7 +25,6 @@ import type { CommandSnippet, LiveServerSnapshot } from "./types";
 import { makeExtensionHost, UiExtensionRegistry, type UiExtension, type UiExtensionHost } from "./ui-extensions";
 import {
   createInitialContext,
-  loadMetricHistory,
   loadProExtras,
   loadTunnelPresets,
   renderActiveView,
@@ -34,6 +34,7 @@ import {
 } from "./view-router";
 import { openHelpModal } from "./views/help-panel";
 import { TerminalController } from "./views/terminal";
+import { isPaletteShortcut, isTerminalSearchShortcut } from "./views/terminal-toolbar";
 
 export class App {
   private readonly ctx: RouterContext = createInitialContext(
@@ -117,13 +118,21 @@ export class App {
     );
 
     subscribeEvents((event, payload) => this.onEvent(event, payload));
-    window.addEventListener("keydown", (ev) => {
-      if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === "k") { ev.preventDefault(); this.openPalette(); }
-      if ((ev.ctrlKey || ev.metaKey) && ev.shiftKey && ev.key.toLowerCase() === "f" && this.ctx.view === "terminal") {
-        ev.preventDefault();
-        this.terminalCtrl.toggleSearch();
-      }
-    });
+    window.addEventListener(
+      "keydown",
+      (ev) => {
+        if (isPaletteShortcut(ev)) {
+          ev.preventDefault();
+          ev.stopPropagation();
+          this.openPalette();
+        } else if (isTerminalSearchShortcut(ev) && this.ctx.view === "terminal" && !this.terminalCtrl.element().hidden) {
+          ev.preventDefault();
+          ev.stopPropagation();
+          this.terminalCtrl.toggleSearch();
+        }
+      },
+      true,
+    );
 
     window.matchMedia("(prefers-color-scheme: light)").addEventListener("change", () => {
       if (this.ctx.theme === "system") {
@@ -159,17 +168,20 @@ export class App {
     return { ctx: this.ctx, flash: (t: "ok" | "err" | "warn", m: string, e?: unknown) => this.flash(t, m, e), renderBody: () => this.renderBody(), hydrateTerminals: () => this.hydrateTerminals() };
   }
 
-  private async hydrateTerminals(): Promise<void> {
-    try {
-      const existing = await api.listTerminals();
-      for (const info of existing) {
-        if (this.terminalCtrl.hasSession(info.sessionId)) continue;
-        this.terminalCtrl.beginReplay(info.sessionId);
-        this.terminalCtrl.attach(info);
-        const rep = await api.getTerminalReplay(info.sessionId).catch(() => null);
-        this.terminalCtrl.applyReplay(info.sessionId, rep?.data ?? "", rep?.seq ?? 0);
-      }
-    } catch { /* ignore */ }
+  private loaderHost(): LoaderHost {
+    return {
+      ctx: this.ctx,
+      terminalCtrl: this.terminalCtrl,
+      isGlobalView: (v) => this.isGlobalView(v),
+      flash: (t, m, e) => this.flash(t, m, e),
+      render: (fromBg) => this.render(fromBg),
+      renderBody: (fromBg) => this.renderBody(fromBg),
+      loadAccessExtras: (id, refresh) => this.loadAccessExtras(id, refresh),
+    };
+  }
+
+  private hydrateTerminals(): Promise<void> {
+    return hydrateAppTerminals(this.terminalCtrl);
   }
 
   private onEvent(event: string, payload: unknown): void {
@@ -181,15 +193,17 @@ export class App {
       ctx: this.ctx,
       terminalCtrl: this.terminalCtrl,
       isPaused: () => this.paused,
+      isGlobalView: (v) => this.isGlobalView(v),
       flash: (t, m, e) => this.flash(t, m, e),
       renderBody: (fromBg) => this.renderBody(fromBg),
       navigate: (v, id) => this.navigate(v, id),
       openAddModal: () => { void appOps.openAddServerModal(this.opsHost()); },
       setTheme: (t) => this.setTheme(t),
-      loadFleet: (fromBg) => this.loadFleet(fromBg),
+      loadFleet: (fromBg, refreshDiscovery, skipRender) => this.loadFleet(fromBg, refreshDiscovery, skipRender),
       loadDetail: (id, fromBg) => this.loadDetail(id, fromBg),
       loadTunnels: () => this.loadTunnels(),
       loadSettings: () => this.loadSettings(),
+      reloadSnippets: () => this.reloadSnippets(),
       hydrateTerminals: () => this.hydrateTerminals(),
       extHost: () => this.makeExtHost(),
     };
@@ -199,41 +213,12 @@ export class App {
     openPaletteFromBridge(this.eventBridge(), this.resolvedTheme());
   }
 
-  private async loadFleet(fromBackground = false): Promise<void> {
-    try {
-      const [fleet, discovered, tags] = await Promise.all([
-        api.listFleet(),
-        api.discoverSshHosts().catch(() => this.ctx.discoveredHosts),
-        api.listTags().catch(() => this.ctx.serverTags),
-      ]);
-      this.ctx.fleet = fleet;
-      this.ctx.discoveredHosts = discovered;
-      this.ctx.serverTags = tags;
-      this.terminalCtrl.setServerTags(tags);
-      if (this.ctx.serverId && !this.ctx.fleet.some((s) => s.profile.id === this.ctx.serverId)) {
-        this.ctx.serverId = null;
-        this.ctx.detail = null;
-        if (!this.isGlobalView(this.ctx.view)) this.ctx.view = "fleet";
-      }
-      if (!this.ctx.serverId && this.ctx.fleet.length > 0) {
-        this.ctx.serverId = this.ctx.fleet[0]!.profile.id;
-      }
-      this.render(fromBackground);
-    } catch (err) { this.flash("err", errMsg(err), err); }
+  private loadFleet(fromBackground = false, refreshDiscovery = !fromBackground, skipRender = false): Promise<void> {
+    return loadFleetData(this.loaderHost(), fromBackground, refreshDiscovery, skipRender);
   }
 
-  private async loadDetail(id: string, fromBackground = false): Promise<void> {
-    try {
-      const hadWorkloads = Boolean(this.ctx.detail?.snapshot.workloads);
-      const next = await api.getServerDetail(id);
-      if (this.ctx.serverId !== id) return;
-      this.ctx.detail = next;
-      if (this.ctx.view === "overview") void loadMetricHistory(this.ctx, id, this.ctx.metricRange, () => this.renderBody());
-      this.render(fromBackground);
-      if (!hadWorkloads && next.snapshot.workloads && this.ctx.view === "access") {
-        void this.loadAccessExtras(id, false);
-      }
-    } catch (err) { this.flash("err", errMsg(err), err); }
+  private loadDetail(id: string, fromBackground = false): Promise<void> {
+    return loadServerDetail(this.loaderHost(), id, fromBackground);
   }
 
   private loadWorkspacePrefs(): Promise<void> {
@@ -251,15 +236,27 @@ export class App {
     } catch { /* ignore */ }
   }
 
-  private async withLoading(flag: "diagLoading" | "filesLoading", job: () => Promise<void>): Promise<void> {
+  private async withLoading(
+    flag: "diagLoading" | "filesLoading",
+    serverId: string,
+    job: () => Promise<void>,
+  ): Promise<void> {
     this.ctx[flag] = true;
     this.renderBody();
-    try { await job(); } catch (err) { this.flash("err", errMsg(err), err); }
-    finally { this.ctx[flag] = false; this.renderBody(); }
+    try {
+      await job();
+    } catch (err) {
+      if (this.ctx.serverId === serverId) this.flash("err", errMsg(err), err);
+    } finally {
+      if (this.ctx.serverId === serverId) {
+        this.ctx[flag] = false;
+        this.renderBody();
+      }
+    }
   }
 
   private loadDiagnostics(id: string): Promise<void> {
-    return this.withLoading("diagLoading", async () => {
+    return this.withLoading("diagLoading", id, async () => {
       const diag = await api.getHostDiagnostics(id);
       if (this.ctx.serverId === id) this.ctx.hostDiag = diag;
     });
@@ -279,7 +276,7 @@ export class App {
   private initCommander(id: string): Promise<void> { return initCommanderIfNeeded(this.commanderHost(id)); }
 
   private downloadRemoteFile(id: string, path: string): Promise<void> {
-    return this.withLoading("filesLoading", async () => {
+    return this.withLoading("filesLoading", id, async () => {
       const res = await api.downloadRemoteFile(id, path);
       this.flash("ok", `Downloaded ${res.savedPath} (SHA-256 ${res.sha256.slice(0, 12)}...).`);
     });
@@ -422,6 +419,7 @@ export class App {
       loadAccessExtras: (id, refresh) => this.loadAccessExtras(id, refresh),
       loadDiagnostics: (id) => this.loadDiagnostics(id),
       openRemoteDir: (id, path) => this.openRemoteDir(id, path),
+      initCommander: (id) => this.initCommander(id),
       resetBroadcast: () => this.terminalCtrl.resetBroadcast(),
     };
   }
@@ -447,6 +445,7 @@ export class App {
       loadFleet: () => this.loadFleet(),
       loadDetail: (id) => this.loadDetail(id),
       loadSettings: () => this.loadSettings(),
+      loadWorkspacePrefs: () => this.loadWorkspacePrefs(),
       loadTunnels: () => this.loadTunnels(),
       loadDiagnostics: (id) => this.loadDiagnostics(id),
       openRemoteDir: (id, path) => this.openRemoteDir(id, path),

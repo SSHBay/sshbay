@@ -134,7 +134,15 @@ export function renderActiveView(ctx: RouterContext, act: RouterActions): HTMLEl
   }
 
   if (ctx.view === "settings") {
-    const toolsHost: appTools.ToolsHost = { ctx, flash: act.flash, render: act.render, renderBody: act.renderBody, loadFleet: act.loadFleet, loadSettings: act.loadSettings };
+    const toolsHost: appTools.ToolsHost = {
+      ctx,
+      flash: act.flash,
+      render: act.render,
+      renderBody: act.renderBody,
+      loadFleet: act.loadFleet,
+      loadSettings: act.loadSettings,
+      loadWorkspacePrefs: act.loadWorkspacePrefs,
+    };
     return renderSettingsView(
       ctx.webAccess, ctx.retention, ctx.thresholds, ctx.theme, ctx.edition, ctx.proStatus, ctx.proWebhooks, ctx.proLastExport,
       { timezone: ctx.timezone, locale: ctx.locale, updateSettings: ctx.updateSettings, updateResult: ctx.updateResult, updateChecking: ctx.updateChecking, updateInstalling: ctx.updateInstalling, lastBackupImport: ctx.lastBackupImport, backupBusy: ctx.backupBusy },

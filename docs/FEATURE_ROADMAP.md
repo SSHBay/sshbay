@@ -8,7 +8,7 @@ Authoritative source for prioritized work items, editions, dependencies, and cur
 
 - **Priority:** `P0` (Critical / Next), `P1` (High), `P2` (Medium), `P3` (Low / Exploratory)
 - **Edition:** `Open Source` (Apache-2.0), `Pro` (Commercial), `Shared` (Core infrastructure benefiting both)
-- **Effort:** `S` (≤ 1–2 days), `M` (3–5 days), `L` (1–2 weeks), `XL` (2+ weeks)
+- **Effort:** `S` (≤ 1-2 days), `M` (3-5 days), `L` (1-2 weeks), `XL` (2+ weeks)
 - **Status:** `Proposed`, `Approved`, `In Progress`, `Implemented`, `Deferred`
 
 ---
@@ -18,9 +18,9 @@ Authoritative source for prioritized work items, editions, dependencies, and cur
 | ID | Item | Priority | Edition | Expected User Benefit | Effort | Dependencies | Status |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | OS-01 | Dedicated in-app "SSHBay Pro" view, sidebar entry, palette command, and Settings card | P0 | Open Source | Transparently explains Pro benefits & edition comparison from a typed status catalog without nagging | S | SH-01, AR-01 | Implemented |
-| OS-02 | Clean first-run onboarding when zero servers are registered (replacing hardcoded default seed) | P0 | Open Source | New public users start with a clear empty state and guided `~/.ssh/config` import instead of an unfamiliar alias | S | — | Implemented |
-| OS-03 | Remote helper 4-step installation wizard UX, non-Ubuntu distribution clear capability notices, `ProxyJump (-J)` & SSH connection test diagnostics | P1 | Open Source | Smooths guided-actions setup on fresh Ubuntu hosts, clarifies supported distros, and validates bastion/`known_hosts` reachability before saving | M | — | Implemented |
-| OS-04 | Expanded SSH tunnels (`-L`/`-R`/`-D` SOCKS5), port-conflict preflight, preset JSON import/export, terminal search/split/export, SHA-256 file download, operator notes & secret-free backup, plus signed opt-in updater | P1 | Open Source | Gives solo operators complete daily-driver SSH ergonomics locally without credentials leaving OpenSSH | M | — | Implemented |
+| OS-02 | Clean first-run onboarding when zero servers are registered (replacing hardcoded default seed) | P0 | Open Source | New public users start with a clear empty state and guided `~/.ssh/config` import instead of an unfamiliar alias | S | - | Implemented |
+| OS-03 | Remote helper 4-step installation wizard UX, non-Ubuntu distribution clear capability notices, `ProxyJump (-J)` & SSH connection test diagnostics | P1 | Open Source | Smooths guided-actions setup on fresh Ubuntu hosts, clarifies supported distros, and validates bastion/`known_hosts` reachability before saving | M | - | Implemented |
+| OS-04 | Expanded SSH tunnels (`-L`/`-R`/`-D` SOCKS5), port-conflict preflight, preset JSON import/export, terminal search/split/export, SHA-256 file download, operator notes & secret-free backup, plus signed opt-in updater | P1 | Open Source | Gives solo operators complete daily-driver SSH ergonomics locally without credentials leaving OpenSSH | M | - | Implemented |
 | OS-05 | Optional local-probe endpoint support (via explicit helper allowlist) alongside public HTTPS checks | P2 | Open Source | Lets solo operators verify loopback-bound services before/after restarts without exposing ports publicly | M | AR-04 | Implemented |
 | OS-06 | Interactive process management in Network & tunnels and Workloads - search, sort (CPU/RAM/PID/User), inspect (`cmdline`, open sockets, systemd cgroup, PPID/RSS), and guarded signals (`SIGTERM`, `SIGHUP`, `SIGKILL`, `renice +5`) protecting PID 1, `sshd`, and critical system daemons | P1 | Open Source | Replaces manual `kill` / `htop` SSH detours with inspected, least-privilege process lifecycle control | M | AR-04 | Implemented |
 | OS-07 | Single-host Docker & Podman container management (inspired by Portainer, Podman Desktop, OrbStack, and Rancher Desktop `rancher-sandbox/rancher-desktop`) - container lifecycle (`start`/`stop`/`restart`/`pause`/`unpause`/`rm`), tail logs with search/timestamps, one-click `exec` shell in native ConPTY, inspect (mounts, ports, networks, redacted env), plus Images, Volumes, Networks, and single-host Compose Stacks | P1 | Open Source | Brings clean container, image, volume, network, and Compose management for Ubuntu servers directly into SSHBay Open Source | L | AR-04 | Implemented |
@@ -37,10 +37,10 @@ Authoritative source for prioritized work items, editions, dependencies, and cur
 
 | ID | Item | Priority | Edition | Expected User Benefit | Effort | Dependencies | Status |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| PRO-01 | Fleet Bulk Guided Operations & Staged Rollouts (canary host first, tag-group batching, aggregate dry-run manifest) | P1 | Pro | Eliminates repetitive per-server clicks when patching or restarting services across 5–50+ servers | L | AR-02, AR-04 | Implemented (private Pro) |
+| PRO-01 | Fleet Bulk Guided Operations & Staged Rollouts (canary host first, tag-group batching, aggregate dry-run manifest) | P1 | Pro | Eliminates repetitive per-server clicks when patching or restarting services across 5-50+ servers | L | AR-02, AR-04 | Implemented (private Pro) |
 | PRO-02 | Proactive Background Monitoring, Scheduled Health/TLS Probes & External Alerting (Windows Toasts, Webhooks, Slack/Discord/Ntfy/SMTP) | P1 | Pro | Surfaces downtime, expiring TLS certs, and threshold breaches proactively while SSHBay is minimized/open | L | AR-02, SH-02 | Implemented (private Pro) |
 | PRO-03 | Agentless Security Posture Audits, Port/Service Drift Detection & CVE Correlation | P1 | Pro | Flags newly exposed listeners, SSH hardening regressions, failed logins, and unpatched vendor CVEs across the fleet | L | AR-02 | Proposed (M5) |
-| PRO-04 | Long-Term Metric Retention (90d–1y), Capacity Forecasting & Client/Audit Exports (PDF / Markdown / CSV / JSON) | P1 | Pro | Turns local SQLite history and verified change logs into client-ready maintenance reports and disk-exhaustion forecasts | M | AR-02, AR-03 | Implemented (private Pro) |
+| PRO-04 | Long-Term Metric Retention (90d-1y), Capacity Forecasting & Client/Audit Exports (PDF / Markdown / CSV / JSON) | P1 | Pro | Turns local SQLite history and verified change logs into client-ready maintenance reports and disk-exhaustion forecasts | M | AR-02, AR-03 | Implemented (private Pro) |
 | PRO-05 | Scheduled Maintenance Windows & Unattended Allowlisted Automation | P2 | Pro | Runs approved, version-pinned maintenance profiles safely within defined time windows with automatic pause on drift | XL | PRO-01, PRO-02, AR-04 | Proposed (M5) |
 | PRO-06 | Fleet-Wide Read-Only Diagnostic Runner & Multi-Host Config/Package Diffing | P2 | Pro | Compares packages, ports, sysctl, and unit states across staging vs. production or whole client fleets in one view | M | AR-02 | Proposed (M5) |
 | PRO-07 | Verified Backup & Snapshot Freshness Integrations (Restic/Borg/S3/Cloud Provider APIs) | P2 | Pro | Upgrades manual backup attestations with read-only metadata verification of real snapshot ages and sizes | L | AR-02 | Proposed |
@@ -58,19 +58,19 @@ Authoritative source for prioritized work items, editions, dependencies, and cur
 
 | ID | Item | Priority | Edition | Expected User Benefit | Effort | Dependencies | Status |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| SH-01 | Central Edition Config module (`edition.rs` / `get_edition_info`) & typed feature-availability registry | P0 | Shared | Single source of truth for edition (`open-source` / `pro`), URLs, and truthful `Available` vs. `Planned` flags | S | — | Implemented |
-| SH-02 | Split large orchestrator files (`src/ui/src/main.ts`, `src/desktop/src/commands.rs`) | P0 | Shared | Prevents CI `<500` line gate breakage before adding any new views, IPC commands, or Pro extension seams | S | — | Implemented |
-| SH-03 | Explicit SQLite schema versioning (`PRAGMA user_version` / migration runner) in `storage_schema.rs` | P1 | Shared | Guarantees safe, tested schema evolution and additive `pro_*` tables without corrupting user data | M | — | Implemented |
-| SH-04 | Configurable UI timezone / date display preference (`Local` vs. `UTC` in `dom.ts` & Settings) | P2 | Shared | Lets global operators align timestamps cleanly with server UTC or local workstation time | S | — | Implemented |
+| SH-01 | Central Edition Config module (`edition.rs` / `get_edition_info`) & typed feature-availability registry | P0 | Shared | Single source of truth for edition (`open-source` / `pro`), URLs, and truthful `Available` vs. `Planned` flags | S | - | Implemented |
+| SH-02 | Split large orchestrator files (`src/ui/src/main.ts`, `src/desktop/src/commands.rs`) | P0 | Shared | Prevents CI `<500` line gate breakage before adding any new views, IPC commands, or Pro extension seams | S | - | Implemented |
+| SH-03 | Explicit SQLite schema versioning (`PRAGMA user_version` / migration runner) in `storage_schema.rs` | P1 | Shared | Guarantees safe, tested schema evolution and additive `pro_*` tables without corrupting user data | M | - | Implemented |
+| SH-04 | Configurable UI timezone / date display preference (`Local` vs. `UTC` in `dom.ts` & Settings) | P2 | Shared | Lets global operators align timestamps cleanly with server UTC or local workstation time | S | - | Implemented |
 
 ## 4. Security and Privacy Improvements
 
 | ID | Item | Priority | Edition | Expected User Benefit | Effort | Dependencies | Status |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | SEC-01 | Narrow allowlisted `open_external_link` command (enum key only, strict `https://`, keeping `open_url_in_browser` loopback-only) | P0 | Shared | Safely opens `https://sshbay.com/pro` without weakening loopback isolation or allowing arbitrary URL injection | S | SH-01 | Implemented |
-| SEC-02 | Pre-release secrets, personal-identifier, and private-operations separation across source, tests, and docs | P0 | Shared | Ensures zero personal aliases, keys, private ops notes, or commercial docs sit in the public Apache-2.0 repo | S | — | Implemented |
-| SEC-03 | Automated dependency vulnerability & Apache-2.0 license compliance audit (`Check-ReleaseGates.ps1` offline Rust + npm audit) | P1 | Shared | Verifies every transitive dependency is compatible with Apache-2.0 & commercial Pro and blocks `.example` placeholder URLs | S | — | Implemented |
-| SEC-04 | Clean remote helper path & naming alignment (`sshbay-action`, `/usr/local/lib/sshbay-actions`, protocol v1) | P1 | Shared | Ships clean public branding for Ubuntu production helpers and installers ahead of `v0.1.0` | M | — | Implemented |
+| SEC-02 | Pre-release secrets, personal-identifier, and private-operations separation across source, tests, and docs | P0 | Shared | Ensures zero personal aliases, keys, private ops notes, or commercial docs sit in the public Apache-2.0 repo | S | - | Implemented |
+| SEC-03 | Automated dependency vulnerability & Apache-2.0 license compliance audit (`Check-ReleaseGates.ps1` offline Rust + npm audit) | P1 | Shared | Verifies every transitive dependency is compatible with Apache-2.0 & commercial Pro and blocks `.example` placeholder URLs | S | - | Implemented |
+| SEC-04 | Clean remote helper path & naming alignment (`sshbay-action`, `/usr/local/lib/sshbay-actions`, protocol v1) | P1 | Shared | Ships clean public branding for Ubuntu production helpers and installers ahead of `v0.1.0` | M | - | Implemented |
 
 ## 5. User Experience Improvements
 
@@ -107,7 +107,7 @@ Authoritative source for prioritized work items, editions, dependencies, and cur
 
 | ID | Item | Priority | Edition | Expected User Benefit | Effort | Dependencies | Status |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| COM-01 | Owner decision lock-in: Perpetual Fallback + 1yr updates, 100% offline Ed25519 + SHA-256 revocation list + 14/30d guarantee (ADR-004) | P0 | Pro | Aligns business model with local-first privacy & zero phone-home principles before engineering licensing code | S | — | Implemented |
+| COM-01 | Owner decision lock-in: Perpetual Fallback + 1yr updates, 100% offline Ed25519 + SHA-256 revocation list + 14/30d guarantee (ADR-004) | P0 | Pro | Aligns business model with local-first privacy & zero phone-home principles before engineering licensing code | S | - | Implemented |
 | COM-02 | Offline Ed25519 signed license verification (`SBPRO1`), compiled SHA-256 revocation hash list & UI license activation flow | P1 | Pro | Allows air-gapped and privacy-sensitive users to activate Pro without mandatory phone-home telemetry | M | COM-01, AR-01 | Implemented (private Pro) |
 | COM-03 | Windows Authenticode code-signing & distribution for GitHub Releases NSIS (`.exe`) and WiX (`.msi`) installers + optional Microsoft Store MSIX (`v0.1.0` ships unsigned with `SHA256SUMS.txt`; signing provider options evaluated before implementation in Milestone 5) | P1 | Shared | Eliminates Windows SmartScreen and Smart App Control blocks across Open Source and Pro installs | M | COM-01 | Planned (M5) |
 | COM-04 | Merchant of Record (Paddle / Lemon Squeezy) checkout & automated Ed25519 license key issuance webhook | P2 | Pro | Handles global VAT/sales tax and automated license key delivery with minimal operational overhead | M | COM-01, COM-02 | Proposed (M5) |
@@ -117,7 +117,7 @@ Authoritative source for prioritized work items, editions, dependencies, and cur
 | ID | Item | Priority | Edition | Expected User Benefit | Effort | Dependencies | Status |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | WEB-01 | Register official domain (`sshbay.com`) and replace placeholder URL in `src/desktop/src/edition.rs` (`https://sshbay.com/pro`) | P0 | Shared | Ensures all in-app links, docs, and installer metadata point to the official brand domain | S | COM-01 | Implemented |
-| WEB-02 | Launch official SSHBay website (`https://sshbay.com` / `/pro`: screenshots, comparison, pricing, docs, changelog, support) | P1 | Shared | Ensures the in-app "Learn more about SSHBay Pro" target resolves live before public promotion | L | WEB-01, COM-01 | Proposed (M3–M5) |
+| WEB-02 | Launch official SSHBay website (`https://sshbay.com` / `/pro`: screenshots, comparison, pricing, docs, changelog, support) | P1 | Shared | Ensures the in-app "Learn more about SSHBay Pro" target resolves live before public promotion | L | WEB-01, COM-01 | Proposed (M3-M5) |
 | WEB-03 | README refresh with badges, automated Playwright screenshots, `docs/QUICKSTART.md`, `CHANGELOG.md`, and Pro link | P1 | Open Source | Improves GitHub conversion and community trust upon public launch | S | OS-02, WEB-01 | Implemented |
 
 ## 10. Public Release Preparation
@@ -134,7 +134,7 @@ Authoritative source for prioritized work items, editions, dependencies, and cur
 | FUT-01 | Debian, RHEL/Rocky/AlmaLinux, and Alpine Linux collector/helper adapters | P2 | Shared | Expands SSHBay beyond Ubuntu LTS to mixed Linux server fleets | XL | AR-04 | Proposed |
 | FUT-02 | Cross-platform desktop releases via Tauri 2: macOS (`arm64` Apple Silicon & `x64` Intel `.dmg`) and Linux (`x86_64` & `aarch64` `.AppImage` / `.deb`) alongside Windows, including POSIX PTY replacement for Windows ConPTY, cross-platform ACL/power-lock handlers, and native `/usr/bin/ssh` integration | P3 | Shared | Opens SSHBay to macOS and Linux operators with native lightweight bundles without changing the Rust/TS architecture | XL | AR-01 | Proposed |
 | FUT-03 | Native SFTP/SCP guided file upload/download with checksum verification | P3 | Pro | Extends read-only file inspection into audited artifact transfers | L | AR-04 | Proposed |
-| FUT-04 | Hardware security key / FIDO2 SSH UX diagnostics & Tailscale/WireGuard fleet awareness | P3 | Pro | Improves visibility for modern zero-trust server access setups | M | — | Proposed |
+| FUT-04 | Hardware security key / FIDO2 SSH UX diagnostics & Tailscale/WireGuard fleet awareness | P3 | Pro | Improves visibility for modern zero-trust server access setups | M | - | Proposed |
 
 ---
 

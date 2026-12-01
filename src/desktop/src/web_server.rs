@@ -326,13 +326,37 @@ mod tests {
         s.read_to_string(&mut resp).await.unwrap();
         assert!(resp.starts_with("HTTP/1.1 200") && resp.contains(r#""echo":"ping""#));
 
-        for desktop_cmd in ["detach_tool_pane", "focus_detached_pane", "dock_tool_pane"] {
+        for desktop_cmd in [
+            "detach_tool_pane",
+            "focus_detached_pane",
+            "dock_tool_pane",
+            "commander_download",
+            "commander_upload",
+            "commander_list_local",
+            "commander_preview_local",
+            "launch_rdp_session",
+            "set_web_access",
+        ] {
             let dbody = format!(r#"{{"cmd":"{desktop_cmd}","args":{{}}}}"#);
             let mut s = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
             s.write_all(format!("POST /api/invoke HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nX-SSHBay-Token: {tok}\r\nContent-Length: {}\r\n\r\n{dbody}", dbody.len()).as_bytes()).await.unwrap();
             let mut resp = String::new();
             s.read_to_string(&mut resp).await.unwrap();
-            assert!(resp.starts_with("HTTP/1.1 403") && resp.contains("desktopOnlyCommand"));
+            assert!(resp.starts_with("HTTP/1.1 403") && resp.contains("desktopOnlyCommand"), "expected 403 for {desktop_cmd}, got {resp}");
+        }
+
+        // Smuggling / malformed HTTP requests must return 400.
+        for bad_req in [
+            format!("POST /api/invoke HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nTransfer-Encoding: chunked\r\nX-SSHBay-Token: {tok}\r\n\r\n0\r\n\r\n"),
+            format!("POST /api/invoke HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nHost: 127.0.0.1:{port}\r\nX-SSHBay-Token: {tok}\r\n\r\n"),
+            format!("POST /api/invoke HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nBad Header: x\r\n\r\n"),
+            format!("POST /api/invoke HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nX-SSHBay-Token: {tok}\r\nContent-Length: 99999999999999999999999\r\n\r\n"),
+        ] {
+            let mut s = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+            s.write_all(bad_req.as_bytes()).await.unwrap();
+            let mut resp = String::new();
+            s.read_to_string(&mut resp).await.unwrap();
+            assert!(resp.starts_with("HTTP/1.1 400"), "expected 400, got {resp}");
         }
 
         let rotated = mgr.rotate_token().unwrap();

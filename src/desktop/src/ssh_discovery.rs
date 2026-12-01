@@ -2,6 +2,7 @@
 
 use crate::error::{AppError, AppResult};
 use crate::ssh::{is_valid_account, is_valid_alias, is_valid_host};
+use crate::ssh_discovery_include::{expand_include_pattern, is_safe_local_ssh_path};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -69,13 +70,10 @@ pub fn validate_direct_config(cfg: &DirectSshConfig) -> AppResult<DirectSshConfi
     }
     let identity_file = match cfg.identity_file.as_deref().map(str::trim) {
         Some(raw) if !raw.is_empty() => {
-            if raw.len() > 260
-                || raw.starts_with('-')
-                || raw.chars().any(is_unsafe_path_char)
-            {
+            if !is_safe_local_ssh_path(raw) {
                 return Err(AppError::bad_request(
                     "invalidIdentityFile",
-                    "Identity file path contains unsupported characters.",
+                    "Identity file must be a safe local path (UNC/network paths and '..' are blocked).",
                 ));
             }
             Some(raw.to_string())
@@ -252,7 +250,7 @@ fn parse_config_file(
             }
             "identityfile" => {
                 if let Some(id_path) = split_ssh_tokens(val).into_iter().next() {
-                    if id_path.len() <= 260 && !id_path.starts_with('-') && !id_path.chars().any(is_unsafe_path_char) {
+                    if is_safe_local_ssh_path(&id_path) {
                         for a in &active_aliases {
                             if let Some(e) = entries.get_mut(a) {
                                 if e.identity_file.is_none() {
@@ -279,37 +277,6 @@ fn parse_config_file(
             _ => {}
         }
     }
-}
-
-fn expand_include_pattern(ssh_dir: &Path, pattern: &str) -> Vec<PathBuf> {
-    let raw_path = if pattern.starts_with("~/") || pattern.starts_with("~\\") { expand_ssh_path(pattern) } else {
-        let p = Path::new(pattern);
-        if p.is_absolute() { p.to_path_buf() } else { ssh_dir.join(p) }
-    };
-    let Some(file_pat) = raw_path.file_name().and_then(|s| s.to_str()) else { return vec![] };
-    let Some(parent) = raw_path.parent() else { return vec![] };
-    if !file_pat.contains('*') && !file_pat.contains('?') {
-        return if raw_path.is_file() { vec![raw_path] } else { vec![] };
-    }
-    let Ok(read_dir) = std::fs::read_dir(parent) else { return vec![] };
-    let mut matches: Vec<PathBuf> = read_dir.filter_map(|e| e.ok().map(|x| x.path()))
-        .filter(|p| p.is_file() && p.file_name().and_then(|s| s.to_str()).is_some_and(|n| glob_eq(&file_pat.to_ascii_lowercase(), &n.to_ascii_lowercase())))
-        .collect();
-    matches.sort();
-    matches
-}
-
-fn glob_eq(pat: &str, text: &str) -> bool {
-    let (p, s) = (pat.as_bytes(), text.as_bytes());
-    let (mut pi, mut si, mut star, mut mi) = (0, 0, None, 0);
-    while si < s.len() {
-        if pi < p.len() && (p[pi] == b'?' || p[pi] == s[si]) { pi += 1; si += 1; }
-        else if pi < p.len() && p[pi] == b'*' { star = Some(pi); mi = si; pi += 1; }
-        else if let Some(st) = star { pi = st + 1; mi += 1; si = mi; }
-        else { return false; }
-    }
-    while pi < p.len() && p[pi] == b'*' { pi += 1; }
-    pi == p.len()
 }
 
 fn load_known_hosts_index(ssh_dir: &Path) -> KnownHostsIndex {
@@ -410,14 +377,6 @@ fn read_bounded_text(path: &Path, limit: usize) -> std::io::Result<String> {
     let meta = std::fs::metadata(path)?;
     if !meta.is_file() || meta.len() > limit as u64 { return Err(std::io::Error::other("skipped")); }
     std::fs::read_to_string(path)
-}
-
-fn is_unsafe_path_char(c: char) -> bool {
-    c.is_control()
-        || matches!(
-            c,
-            '"' | '\'' | '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'
-        )
 }
 
 #[cfg(test)]

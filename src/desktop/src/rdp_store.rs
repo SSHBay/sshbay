@@ -236,18 +236,29 @@ impl RdpStore {
 
     pub fn list_profiles(&self, bastion_server_id: Option<&str>) -> AppResult<Vec<RdpProfile>> {
         let conn = self.conn()?;
-        let mut stmt = conn.prepare(
-            "SELECT id, name, bastion_server_id, target_host, target_port, local_port,
-                    username, domain, screen_mode, width, height, admin_session, clipboard,
-                    created_at, updated_at
-             FROM rdp_profiles
-             WHERE (?1 IS NULL OR bastion_server_id = ?1)
-             ORDER BY name COLLATE NOCASE ASC, created_at ASC",
-        )?;
-        let rows = stmt.query_map(params![bastion_server_id], map_rdp_row)?;
         let mut out = Vec::new();
-        for row in rows {
-            out.push(row?);
+        if let Some(bid) = bastion_server_id {
+            let mut stmt = conn.prepare(
+                "SELECT id, name, bastion_server_id, target_host, target_port, local_port,
+                        username, domain, screen_mode, width, height, admin_session, clipboard,
+                        created_at, updated_at
+                 FROM rdp_profiles WHERE bastion_server_id = ?1
+                 ORDER BY name COLLATE NOCASE ASC, created_at ASC",
+            )?;
+            for row in stmt.query_map(params![bid], map_rdp_row)? {
+                out.push(row?);
+            }
+        } else {
+            let mut stmt = conn.prepare(
+                "SELECT id, name, bastion_server_id, target_host, target_port, local_port,
+                        username, domain, screen_mode, width, height, admin_session, clipboard,
+                        created_at, updated_at
+                 FROM rdp_profiles
+                 ORDER BY name COLLATE NOCASE ASC, created_at ASC",
+            )?;
+            for row in stmt.query_map([], map_rdp_row)? {
+                out.push(row?);
+            }
         }
         Ok(out)
     }

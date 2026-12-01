@@ -70,9 +70,8 @@ pub async fn list_remote_dir(
     let lease = acquire_pinned_known_hosts(data_dir, &binding, &target.host_key)?;
 
     let path_json = serde_json::to_string(&path).map_err(|e| AppError::internal(e.to_string()))?;
-    let py = format!(
-        r#"import json, os, stat
-target = os.path.realpath(json.loads({path_json:?}))
+    let py = r#"import json, os, stat, sys
+target = os.path.realpath(json.loads(sys.stdin.read()))
 entries = []
 truncated = False
 with os.scandir(target) as it:
@@ -84,15 +83,14 @@ with os.scandir(target) as it:
             st = entry.stat(follow_symlinks=False)
             is_dir = stat.S_ISDIR(st.st_mode) or (stat.S_ISLNK(st.st_mode) and entry.is_dir(follow_symlinks=True))
             kind = 'dir' if is_dir else ('link' if stat.S_ISLNK(st.st_mode) else 'file')
-            entries.append({{'name': entry.name, 'path': os.path.join(target, entry.name), 'kind': kind, 'size': int(st.st_size), 'mode': stat.filemode(st.st_mode), 'mtime': int(st.st_mtime)}})
+            entries.append({'name': entry.name, 'path': os.path.join(target, entry.name), 'kind': kind, 'size': int(st.st_size), 'mode': stat.filemode(st.st_mode), 'mtime': int(st.st_mtime)})
         except OSError:
             pass
 entries.sort(key=lambda e: (0 if e['kind']=='dir' else 1, e['name'].lower()))
 parent = os.path.dirname(target) if target != '/' else None
-print(json.dumps({{'path': target, 'parent': parent, 'truncated': truncated, 'entries': entries}}, separators=(',',':')))
-"#
-    );
-    let out = run_ssh(&binding, Some(&lease.path), &wrap_python(&py), None, Duration::from_secs(12), 256 * 1024).await?;
+print(json.dumps({'path': target, 'parent': parent, 'truncated': truncated, 'entries': entries}, separators=(',',':')))
+"#;
+    let out = run_ssh(&binding, Some(&lease.path), &wrap_python(py), Some(path_json.as_bytes()), Duration::from_secs(12), 256 * 1024).await?;
     if out.host_key.as_deref() != Some(target.host_key.as_str()) {
         return Err(AppError::conflict("remoteIdentityChanged", "SSH host key verification mismatch."));
     }
@@ -148,9 +146,8 @@ pub async fn preview_remote_file(
     let lease = acquire_pinned_known_hosts(data_dir, &binding, &target.host_key)?;
 
     let path_json = serde_json::to_string(&path).map_err(|e| AppError::internal(e.to_string()))?;
-    let py = format!(
-        r#"import json, os, stat
-target = os.path.realpath(json.loads({path_json:?}))
+    let py = r#"import json, os, stat, sys
+target = os.path.realpath(json.loads(sys.stdin.read()))
 st = os.stat(target)
 if not stat.S_ISREG(st.st_mode):
     raise ValueError('not a regular file')
@@ -161,10 +158,9 @@ truncated = len(raw) > cap
 data = raw[:cap]
 binary = b'\x00' in data
 text = '' if binary else data.decode('utf-8', errors='replace')
-print(json.dumps({{'path': target, 'size': int(st.st_size), 'truncated': truncated, 'binary': binary, 'content': text}}, separators=(',',':')))
-"#
-    );
-    let out = run_ssh(&binding, Some(&lease.path), &wrap_python(&py), None, Duration::from_secs(12), 256 * 1024).await?;
+print(json.dumps({'path': target, 'size': int(st.st_size), 'truncated': truncated, 'binary': binary, 'content': text}, separators=(',',':')))
+"#;
+    let out = run_ssh(&binding, Some(&lease.path), &wrap_python(py), Some(path_json.as_bytes()), Duration::from_secs(12), 256 * 1024).await?;
     if out.host_key.as_deref() != Some(target.host_key.as_str()) {
         return Err(AppError::conflict("remoteIdentityChanged", "SSH host key verification mismatch."));
     }

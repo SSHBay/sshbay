@@ -136,6 +136,10 @@ TRAVERSAL_SUMS = (
     'a' * 64 + '  ../../evil.AppImage\n'
     + 'a' * 64 + '  ../../evil_x64.dmg\n'
 ).encode('ascii')
+CONFLICT_SUMS = (
+    '$exeHash  SSHBay_0.1.0-conflict_x64-setup.exe\n'
+    + 'f' * 64 + '  SSHBay_0.1.0-conflict_x64-setup.exe\n'
+).encode('ascii')
 
 ROUTES = {
     '/api/releases/latest': (200, 'application/json', json.dumps({'tag_name': 'v0.1.0'}).encode('utf-8')),
@@ -151,6 +155,8 @@ ROUTES = {
     '/releases/download/v0.1.0-tampered/SHA256SUMS.txt': (200, 'text/plain', BAD_SUMS),
     '/releases/download/v0.1.0-empty/SHA256SUMS.txt': (200, 'text/plain', EMPTY_SUMS),
     '/releases/download/v0.1.0-traversal/SHA256SUMS.txt': (200, 'text/plain', TRAVERSAL_SUMS),
+    '/releases/download/v0.1.0-conflict/SSHBay_0.1.0-conflict_x64-setup.exe': (200, 'application/octet-stream', EXE_BYTES),
+    '/releases/download/v0.1.0-conflict/SHA256SUMS.txt': (200, 'text/plain', CONFLICT_SUMS),
 }
 
 class Handler(http.server.BaseHTTPRequestHandler):
@@ -465,6 +471,28 @@ srv.serve_forever()
     }
     if ($psEmptySumsRes.ExitCode -eq 0) {
         throw 'install.ps1 accepted empty SHA256SUMS.txt.'
+    }
+
+    $psConflictRes = Invoke-ShellCommand -Exe (Get-Command pwsh).Source -Arguments @(
+        '-NoProfile', '-File', $psInstaller,
+        '-Version', 'v0.1.0-conflict', '-DownloadOnly', '-OutDir', $tamperOut
+    ) -EnvMap @{
+        SSHBAY_API_URL      = $baseApi
+        SSHBAY_RELEASES_URL = $baseReleases
+    }
+    if ($psConflictRes.ExitCode -eq 0) {
+        throw 'install.ps1 accepted duplicate conflicting SHA256SUMS.txt entries.'
+    }
+
+    $shConflictRes = Invoke-ShellCommand -Exe $gitBash -Arguments @(
+        $shUnixPath, '--version', 'v0.1.0-conflict', '--download-only', '--out-dir', ($shTamperOut -replace '\\', '/')
+    ) -EnvMap @{
+        SSHBAY_API_URL      = $baseApi
+        SSHBAY_RELEASES_URL = $baseReleases
+        SSHBAY_OS_OVERRIDE  = 'wsl'
+    }
+    if ($shConflictRes.ExitCode -eq 0) {
+        throw 'install.sh accepted duplicate conflicting SHA256SUMS.txt entries.'
     }
 
     $psScopeRes = Invoke-ShellCommand -Exe (Get-Command pwsh).Source -Arguments @(

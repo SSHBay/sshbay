@@ -32,7 +32,12 @@ pub async fn dispatch_command(state: Arc<AppState>, cmd: &str, args: Value) -> A
         return res;
     }
     match cmd {
-        "list_ssh_aliases" => Ok(json!(list_ssh_config_aliases())),
+        "list_ssh_aliases" => {
+            let list = tokio::task::spawn_blocking(list_ssh_config_aliases)
+                .await
+                .map_err(|e| AppError::internal(format!("SSH alias discovery task failed: {e}")))?;
+            Ok(json!(list))
+        }
         "discover_ssh_hosts" => {
             let registered: HashSet<String> = state
                 .store
@@ -40,7 +45,10 @@ pub async fn dispatch_command(state: Arc<AppState>, cmd: &str, args: Value) -> A
                 .into_iter()
                 .map(|p| p.alias.to_ascii_lowercase())
                 .collect();
-            Ok(json!(discover_ssh_config_hosts(&registered)))
+            let list = tokio::task::spawn_blocking(move || discover_ssh_config_hosts(&registered))
+                .await
+                .map_err(|e| AppError::internal(format!("SSH host discovery task failed: {e}")))?;
+            Ok(json!(list))
         }
         "list_fleet" => {
             let profiles = state.store.list_servers()?;
@@ -190,6 +198,9 @@ pub async fn dispatch_command(state: Arc<AppState>, cmd: &str, args: Value) -> A
             let input: Input = parse_args(args)?;
             state.store.delete_server(&input.server_id, input.generation)?;
             state.teardown_server_sessions(&input.server_id);
+            if let Some(app) = state.app_handle.get() {
+                state.windows.close_for_server(app, &input.server_id);
+            }
             state.emit("fleet-changed", json!({ "serverId": input.server_id }));
             state.emit("rdp-profiles-changed", json!({ "serverId": input.server_id }));
             Ok(json!({ "deleted": true }))

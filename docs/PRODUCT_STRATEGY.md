@@ -28,13 +28,13 @@ Rules that bind both editions:
 
 | Persona | Servers | Likely edition |
 | --- | --- | --- |
-| Solo developer / homelabber | 1–5 | Open Source; advocate and contributor |
-| Freelancer, consultant, small agency | 5–40 client servers | Pro (main buyer: bulk work, reports, alerts) |
-| Small SaaS / DevOps team | 10–100+ | Pro / team (later) |
+| Solo developer / homelabber | 1-5 | Open Source; advocate and contributor |
+| Freelancer, consultant, small agency | 5-40 client servers | Pro (main buyer: bulk work, reports, alerts) |
+| Small SaaS / DevOps team | 10-100+ | Pro / team (later) |
 
 ## 3. Positioning (Approved)
 
-SSHBay is a calm, native Windows workspace that manages Linux (Ubuntu) servers over the OpenSSH setup users already have — whether cloud VPS, bare-metal, or homelab. Differentiators: no agent or daemon on the server, no credential capture, pinned host keys, and every server change goes through dry-run preview, SHA-256 manifest, approval and verified outcome via a root-owned allowlisted helper (`/usr/local/libexec/sshbay-action`). Competitors are mostly SSH clients with cloud vaults (Termius, Royal TS, MobaXterm), Apple-only monitors (ServerCat), or server-side dashboards (Cockpit, Netdata).
+SSHBay is a calm, native Windows workspace that manages Linux (Ubuntu) servers over the OpenSSH setup users already have - whether cloud VPS, bare-metal, or homelab. Differentiators: no agent or daemon on the server, no credential capture, pinned host keys, and every server change goes through dry-run preview, SHA-256 manifest, approval and verified outcome via a root-owned allowlisted helper (`/usr/local/libexec/sshbay-action`). Competitors are mostly SSH clients with cloud vaults (Termius, Royal TS, MobaXterm), Apple-only monitors (ServerCat), or server-side dashboards (Cockpit, Netdata).
 
 ## 4. In-app SSHBay Pro presentation (Implemented in Milestone 1)
 

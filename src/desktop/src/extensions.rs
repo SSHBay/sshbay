@@ -90,6 +90,10 @@ pub trait SshbayExtension: Send + Sync {
         None
     }
 
+    fn supports_core_updater(&self) -> bool {
+        true
+    }
+
     fn dispatch(&self, _ctx: ExtensionContext, _cmd: &str, _args: Value) -> Option<ExtFuture> {
         None
     }
@@ -131,6 +135,10 @@ impl ExtensionRegistry {
             .max()
             .unwrap_or(7);
         7_i64.max(max_ext).clamp(7, 3650)
+    }
+
+    pub fn supports_core_updater(&self) -> bool {
+        self.items.iter().all(|ext| ext.supports_core_updater())
     }
 
     pub async fn dispatch(&self, ctx: ExtensionContext, cmd: &str, args: Value) -> Option<AppResult<Value>> {

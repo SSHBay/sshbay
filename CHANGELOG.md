@@ -4,6 +4,14 @@ All notable changes to **SSHBay Open Source** will be documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.2] - 2026-12-01
+
+### Fixed
+- **Windows ConPTY natural exit on `exit` (`src/desktop/src/terminal.rs`):** Added a child waiter thread that flushes final output bytes (`logout`) and releases `MasterPty` (`ClosePseudoConsole`) and the writer channel outside the session mutex once `ssh.exe` exits, so typing `exit` or `Ctrl+D` closes the terminal session cleanly instead of leaving the PTY reader blocked.
+- **Terminal scrollback search shortcut (`Ctrl+Shift+F`):** Attached `xterm.js` `attachCustomKeyEventHandler` in `src/ui/src/views/terminal.ts` and moved `window` shortcut listeners in `src/ui/src/app.ts` and `src/ui/src/detached-app.ts` to the capture phase with `KeyF` / `!altKey` checks so `Ctrl+Shift+F` opens and closes terminal search reliably even when the terminal input has focus.
+- **Saved command snippets category UX & single-line guard:** Changed the category field to start empty with a clear placeholder (`Category (opt., e.g. Logs)`), `maxLength: 32`, and a `<datalist>` of existing categories (defaulting to `Custom` when left blank). Rejected embedded newlines (`\r`/`\n`) and control characters in `src/desktop/src/snippets.rs` (capped at 200 custom snippets) and sanitized `Insert` so inspecting a snippet never executes commands prematurely.
+- **Security & reliability hardening across Core, Helper, Installers, and CI:** Hardened nested `ProxyJump` escaping and `Include`/`IdentityFile` UNC/traversal checks, local/remote Commander symlink and protected-path guards, loopback Web Access HTTP parsing, Python remote helper contract validation, duplicate-checksum and HTTPS downgrade checks in `scripts/install.ps1` and `scripts/install.sh`, WiX `MsiChannel` isolation, `SshbayExtension::supports_core_updater`, and GitHub Actions release workflow script-injection/test gates.
+
 ## [0.1.1] - 2026-12-01
 
 ### Fixed
@@ -45,7 +53,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Changed
 - SQLite schema version bumped to `user_version = 3` with automatic, data-preserving migrations adding optional `direct_*` columns and RDP profiles.
-- Deferred Authenticode code signing (`COM-03`) to Milestone 4; `v0.1.0` will publish unsigned NSIS (`.exe`) and WiX (`.msi`) installers alongside `SHA256SUMS.txt` checksums.
+- Deferred Authenticode code signing (`COM-03`) to Milestone 5; `v0.1.0` published unsigned NSIS (`.exe`) and WiX (`.msi`) installers alongside `SHA256SUMS.txt` checksums.
 
 ## [0.1.0-baseline] - 2026-11-27
 

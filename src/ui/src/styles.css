@@ -347,8 +347,16 @@ dialog.modal::backdrop { background: rgba(4, 7, 12, 0.65); backdrop-filter: blur
 }
 @media (max-width: 720px) {
   .shell { grid-template-columns: 1fr; height: auto; overflow: visible; }
-  .sidebar { border-right: 0; border-bottom: 1px solid var(--border); }
+  .sidebar { border-inline-end: 0; border-bottom: 1px solid var(--border); }
   .workspace { height: auto; overflow: visible; }
   .workload-row > summary { grid-template-columns: 1fr auto; }
   .form-grid { grid-template-columns: 1fr; }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
 }

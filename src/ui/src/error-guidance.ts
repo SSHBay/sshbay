@@ -255,6 +255,10 @@ export function runErrorGuidanceAction(
   },
 ): void {
   if (kind === "open-helper") {
+    if (!host.currentTarget()) {
+      host.navigate("fleet");
+      return;
+    }
     host.navigate("access");
     window.setTimeout(() => {
       const card = document.getElementById("helper-setup-card");
@@ -268,7 +272,7 @@ export function runErrorGuidanceAction(
     return;
   }
   if (kind === "open-access") {
-    host.navigate("access");
+    host.navigate(host.currentTarget() ? "access" : "fleet");
     return;
   }
   if (kind === "guide-ssh") {

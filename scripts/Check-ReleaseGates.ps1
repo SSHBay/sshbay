@@ -114,6 +114,55 @@ if (-not (Test-Path -LiteralPath $installPs1) -or -not (Test-Path -LiteralPath $
     }
 }
 
+# 4c. Version parity across Cargo.toml, tauri.conf.json, and pro-catalog.ts
+$cargoVerMatch = [regex]::Match((Get-Content (Join-Path $repoRoot "src/desktop/Cargo.toml") -Raw), '(?m)^version\s*=\s*"([^"]+)"')
+$tauriVer = (Get-Content (Join-Path $repoRoot "src/desktop/tauri.conf.json") -Raw | ConvertFrom-Json).version
+$catalogVerMatch = [regex]::Match((Get-Content (Join-Path $repoRoot "src/ui/src/pro-catalog.ts") -Raw), 'version:\s*"([^"]+)"')
+$cargoVer = if ($cargoVerMatch.Success) { $cargoVerMatch.Groups[1].Value } else { "" }
+$catalogVer = if ($catalogVerMatch.Success) { $catalogVerMatch.Groups[1].Value } else { "" }
+if ($cargoVer -and $cargoVer -eq $tauriVer -and $cargoVer -eq $catalogVer) {
+    Pass "Version parity verified across Cargo.toml, tauri.conf.json, and pro-catalog.ts ($cargoVer)."
+} else {
+    Fail "Version mismatch: Cargo.toml=$cargoVer, tauri.conf.json=$tauriVer, pro-catalog.ts=$catalogVer"
+}
+
+# 4d. GitHub Actions workflow script-injection guard (no untrusted ${{ github.* }} directly inside run: blocks)
+$workflowDir = Join-Path $repoRoot ".github/workflows"
+if (Test-Path -LiteralPath $workflowDir) {
+    $wfHits = @()
+    foreach ($wf in @(Get-ChildItem $workflowDir -Filter "*.yml" -File)) {
+        $inRun = $false
+        $runIndent = 0
+        $lineNo = 0
+        foreach ($line in @(Get-Content $wf.FullName)) {
+            $lineNo++
+            if ($line -match '^(\s*)(?:-\s+)?run:\s*(.*)$') {
+                $runIndent = $Matches[1].Length
+                $rest = $Matches[2].Trim()
+                if ($rest -match '\$\{\{\s*github\.(ref_name|head_ref|event\.)') {
+                    $wfHits += "$($wf.Name):$lineNo"
+                }
+                $inRun = ($rest -eq '|' -or $rest -eq '>' -or $rest -eq '|-' -or $rest -eq '>-')
+                continue
+            }
+            if ($inRun) {
+                if ($line.Trim() -eq '') { continue }
+                $curIndent = ($line -replace '^(\s*).*$', '$1').Length
+                if ($curIndent -le $runIndent) {
+                    $inRun = $false
+                } elseif ($line -match '\$\{\{\s*github\.(ref_name|head_ref|event\.)') {
+                    $wfHits += "$($wf.Name):$lineNo"
+                }
+            }
+        }
+    }
+    if ($wfHits.Count -gt 0) {
+        Fail "Untrusted GitHub Actions expression interpolation inside run: block ($($wfHits -join ', ')). Pass via env: instead."
+    } else {
+        Pass "GitHub Actions workflows pass script-injection check (no direct github.* interpolation in run: blocks)."
+    }
+}
+
 # 5. Offline Apache-2.0 & third-party license audit (Rust Windows target + npm lockfile)
 $pythonCmd = Get-Command python -ErrorAction SilentlyContinue
 $cargoCmd = Get-Command cargo -ErrorAction SilentlyContinue

@@ -39,7 +39,7 @@ FAILURE_CODES = {"unexpectedFailure", "approvalExpired", "invalidRequest", "evid
                  "unqualifiedPackageScripts", "unqualifiedFileTrigger", "pendingTriggers", "invalidTriggerState",
                  "installedControlsChanged", "installedPayloadChanged", "unqualifiedAutoMarks", "ubuntuProfileExpired",
                  "ubuntuProfileUnavailable", "ubuntuProvenanceChanged", "invalidUbuntuPolicy", "invalidUbuntuProvenance",
-                 "unqualifiedPlatform", "invalidIndexState", "unsafeIndexLink", "unsafePath", "fileTooLarge",
+                 "unqualifiedPlatform", "invalidIndexState", "unsafeIndexLink", "unsafePath", "unsafePayloadPath", "invalidAptHooks", "fileTooLarge",
                  "serviceIdentityUnavailable", "unitPolicyChanged", "unitNotRunning", "unitIdentityUnavailable",
                  "commandFailed", "commandTimeout", "commandOutputLimit", "packageOutcomeUnknown", "preconditionsUnavailable"}
 

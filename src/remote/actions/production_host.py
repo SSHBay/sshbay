@@ -100,7 +100,7 @@ class ProductionHost:
                 "latencyMs": elapsed_ms,
                 "detail": f"HTTP {resp.status} {resp.reason}".strip(),
             }
-        except OSError as error:
+        except (OSError, http.client.HTTPException) as error:
             elapsed_ms = int((time.monotonic() - started) * 1000)
             return {
                 "url": url,

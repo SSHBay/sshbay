@@ -260,7 +260,7 @@ async fn probe_distro(
     observations: &ObservationManager,
     server_id: &str,
 ) -> (Option<String>, Option<String>) {
-    let Ok((binding, target, _)) = observations.verified_binding(server_id) else {
+    let Ok((binding, target)) = crate::commander_types::verified_fresh_binding(observations, server_id).await else {
         return (None, None);
     };
     let Ok(lease) = acquire_pinned_known_hosts(data_dir, &binding, &target.host_key) else {

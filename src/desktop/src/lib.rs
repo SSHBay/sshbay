@@ -40,6 +40,7 @@ pub mod snippets;
 pub mod ssh;
 pub mod ssh_diagnostics;
 pub mod ssh_discovery;
+pub mod ssh_discovery_include;
 pub mod ssh_hostkey;
 pub mod ssh_proxyjump;
 pub mod ssh_proxyjump_cmd;

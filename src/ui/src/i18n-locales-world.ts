@@ -63,7 +63,7 @@ export const WORLD_LOCALES: LocalePack[] = [
       "workloads.tabAll": "جميع الخدمات", "workloads.tabContainers": "الحاويات والمكدسات", "workloads.allowlisted": "مسموح", "workloads.readOnly": "للقراءة فقط",
       "workloads.healthy": "سليم", "workloads.unhealthy": "غير سليم", "workloads.starting": "يبدأ", "workloads.noHealthcheck": "بدون فحص صحة",
       "workloads.searchPlaceholder": "البحث عن الوحدات أو الحاويات...", "network.tunnels": "أنفاق SSH", "network.processes": "العمليات ومراقبة الموارد",
-      "files.title": "الملفات البعيدة (للقراءة فقط)", "review.prodBanner": "خادم إنتاج - راجع كل هدف وخطة استرداد قبل الموافقة.",
+      "files.title": "SSHBay Commander", "review.prodBanner": "خادم إنتاج - راجع كل هدف وخطة استرداد قبل الموافقة.",
       "settings.appearance": "المظهر", "settings.theme": "السمة", "settings.language": "اللغة",
       "settings.languageDesc": "اختر لغة مدمجة أو استورد ملف ترجمة JSON لأي لغة.",
       "settings.exportLang": "تصدير قالب الإنجليزية", "settings.importLang": "استيراد ملف لغة JSON", "settings.timezone": "عرض الطوابع الزمنية",

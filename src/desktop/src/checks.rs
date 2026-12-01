@@ -167,13 +167,13 @@ pub async fn run_all_checks(store: &Store, server_id: &str) -> AppResult<ServerC
                 .timeout(Duration::from_millis(ep.timeout_ms))
                 .send()
                 .await
-                .map_err(|e| AppError::unavailable("probeFailed", format!("Probe error: {e}")))?;
+                .map_err(|e| AppError::unavailable("probeFailed", format!("Probe error: {}", e.without_url())))?;
             Ok::<u16, AppError>(resp.status().as_u16())
         }
         .await;
         let elapsed = started.elapsed().as_millis() as u64;
         ep.last_duration_ms = Some(elapsed);
-        ep.last_checked_at = Some(Utc::now().to_rfc3339());
+        ep.last_checked_at = Some(Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true));
         match check_res {
             Ok(code) => {
                 ep.last_status_code = Some(code);
@@ -192,9 +192,21 @@ pub async fn run_all_checks(store: &Store, server_id: &str) -> AppResult<ServerC
             }
         }
     }
-    let payload = serde_json::to_string(&doc).map_err(|e| AppError::internal(e.to_string()))?;
+    // Re-read latest document before persisting so concurrent endpoint or recovery edits are never overwritten.
+    let mut latest = read_checks(store, server_id)?;
+    for ep in &mut latest.endpoints {
+        if let Some(probed) = doc.endpoints.iter().find(|p| p.id == ep.id && p.url == ep.url) {
+            ep.last_duration_ms = probed.last_duration_ms;
+            ep.last_checked_at = probed.last_checked_at.clone();
+            ep.last_status_code = probed.last_status_code;
+            ep.last_outcome = probed.last_outcome.clone();
+            ep.last_detail = probed.last_detail.clone();
+        }
+    }
+    latest.revision += 1;
+    let payload = serde_json::to_string(&latest).map_err(|e| AppError::internal(e.to_string()))?;
     store.save_checks_json(server_id, &payload)?;
-    Ok(doc)
+    Ok(latest)
 }
 
 pub fn validate_public_https_url(raw: &str) -> AppResult<()> {

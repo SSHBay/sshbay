@@ -74,9 +74,13 @@ pub fn validate_remote_segment(raw: &str) -> AppResult<String> {
     Ok(trimmed.to_string())
 }
 
+pub(crate) fn is_protected_remote_path(path: &str) -> bool {
+    PROTECTED_REMOTE_ROOTS.contains(&path)
+}
+
 pub fn ensure_safe_remote_delete_path(path: &str, home_dir: Option<&str>) -> AppResult<()> {
     let clean = validate_remote_commander_path(path)?;
-    if PROTECTED_REMOTE_ROOTS.contains(&clean.as_str()) {
+    if is_protected_remote_path(&clean) {
         return Err(AppError::forbidden("protectedPath", "Refusing to modify or delete a protected root or system directory."));
     }
     if let Some(home) = home_dir {

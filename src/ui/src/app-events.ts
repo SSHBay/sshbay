@@ -20,10 +20,12 @@ export interface EventBridge {
   navigate: (view: ViewId, serverId?: string) => void;
   openAddModal: () => void;
   setTheme: (theme: ThemePref) => void;
-  loadFleet: (fromBackground?: boolean) => Promise<void>;
+  isGlobalView?: (view: ViewId) => boolean;
+  loadFleet: (fromBackground?: boolean, refreshDiscovery?: boolean, skipRender?: boolean) => Promise<void>;
   loadDetail: (id: string, fromBackground?: boolean) => Promise<void>;
   loadTunnels: () => Promise<void>;
   loadSettings: () => Promise<void>;
+  reloadSnippets?: () => Promise<void>;
   hydrateTerminals?: () => Promise<void>;
   extHost?: () => UiExtensionHost;
 }
@@ -55,10 +57,14 @@ export function handleBackendEvent(bridge: EventBridge, event: string, payload: 
     void bridge.loadTunnels();
     return;
   }
-  if (event === "rdp-sessions-changed") {
+  if (event === "rdp-sessions-changed" || event === "rdp-profiles-changed") {
     void loadRdpStateOp(bridge.ctx).then(() => {
       if (bridge.ctx.view === "fleet" || bridge.ctx.view === "network") bridge.renderBody();
     });
+    return;
+  }
+  if (event === "snippets-changed") {
+    if (bridge.reloadSnippets) void bridge.reloadSnippets();
     return;
   }
   if (event === "transfer-progress" && payload && typeof payload === "object") {
@@ -105,6 +111,9 @@ export function handleBackendEvent(bridge: EventBridge, event: string, payload: 
   }
   if (event === "pro-status-changed" && payload) {
     bridge.ctx.proStatus = payload as ProStatus;
+    if (bridge.extHost) {
+      bridge.ctx.uiExtensions.notifyEvent(bridge.extHost(), event, payload);
+    }
     void Promise.all([bridge.loadSettings(), loadProExtras(bridge.ctx, () => bridge.renderBody())]).then(() =>
       bridge.renderBody(),
     );
@@ -114,7 +123,7 @@ export function handleBackendEvent(bridge: EventBridge, event: string, payload: 
     bridge.terminalCtrl.resetBroadcast();
     bridge.ctx.rdpSessions = [];
     bridge.flash("warn", "Active SSH and RDP sessions were closed because Windows locked or suspended.");
-    void bridge.loadFleet(true);
+    void bridge.loadFleet(false, false);
     void bridge.loadTunnels();
     void loadRdpStateOp(bridge.ctx);
     return;
@@ -124,8 +133,17 @@ export function handleBackendEvent(bridge: EventBridge, event: string, payload: 
   }
   if (bridge.isPaused()) return;
   if (event === "fleet-changed" || event === "snapshot-changed" || event === "operation-changed") {
-    void bridge.loadFleet(true).then(() => {
-      if (bridge.ctx.serverId) void bridge.loadDetail(bridge.ctx.serverId, true);
+    const payloadServerId =
+      payload && typeof payload === "object" && typeof (payload as { serverId?: unknown }).serverId === "string"
+        ? (payload as { serverId: string }).serverId
+        : null;
+    const refreshDiscovery = event === "fleet-changed";
+    const isGlobal = bridge.isGlobalView ? bridge.isGlobalView(bridge.ctx.view) : false;
+    const needsDetail = Boolean(
+      bridge.ctx.serverId && !isGlobal && (!payloadServerId || payloadServerId === bridge.ctx.serverId),
+    );
+    void bridge.loadFleet(true, refreshDiscovery, needsDetail).then(() => {
+      if (needsDetail && bridge.ctx.serverId) void bridge.loadDetail(bridge.ctx.serverId, true);
     });
   }
 }

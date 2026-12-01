@@ -748,12 +748,27 @@ test("REM-03: terminal hydration orders replay before newer live chunks and drop
 
   await page.getByRole("button", { name: "Open", exact: true }).click();
   await page.getByRole("button", { name: "Terminal", exact: true }).click();
-  await page.getByRole("button", { name: "Search (Ctrl+Shift+F)", exact: true }).click();
+
+  // Verify Ctrl+Shift+F opens and closes terminal search even while xterm.js textarea has focus
+  const xtermInput = page.locator(".xterm-helper-textarea").first();
+  await xtermInput.focus();
+  await page.keyboard.press("Control+Shift+KeyF");
   const searchIn = page.getByLabel("Find in terminal scrollback");
+  await expect(page.locator(".terminal-search-bar")).toBeVisible();
+  await expect(searchIn).toBeFocused();
   await searchIn.fill("ALPHA_HISTORY");
   await expect(page.locator(".terminal-search-bar")).toContainText("1 / 1");
   await searchIn.fill("BETA_LIVE");
   await expect(page.locator(".terminal-search-bar")).toContainText("1 / 1");
+  await page.keyboard.press("Control+Shift+KeyF");
+  await expect(page.locator(".terminal-search-bar")).toBeHidden();
+
+  // Verify Saved command snippets category input uses clear placeholder + datalist instead of prefilled "Custom"
+  const catInput = page.getByLabel("Snippet category (optional, defaults to Custom)");
+  await expect(catInput).toHaveValue("");
+  await expect(catInput).toHaveAttribute("placeholder", "Category (opt., e.g. Logs)");
+  await expect(page.locator("#snippet-category-options option[value='Logs']")).toHaveCount(1);
+
   const rowsText = await page.locator(".xterm-rows").innerText();
   expect(rowsText.indexOf("ALPHA_HISTORY")).toBeGreaterThanOrEqual(0);
   expect(rowsText.indexOf("BETA_LIVE")).toBeGreaterThan(rowsText.indexOf("ALPHA_HISTORY"));

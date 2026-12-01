@@ -10,6 +10,14 @@ export interface SearchStripHandle {
   close: () => void;
 }
 
+export function isTerminalSearchShortcut(ev: KeyboardEvent): boolean {
+  return (ev.ctrlKey || ev.metaKey) && ev.shiftKey && !ev.altKey && (ev.code === "KeyF" || ev.key.toLowerCase() === "f");
+}
+
+export function isPaletteShortcut(ev: KeyboardEvent): boolean {
+  return (ev.ctrlKey || ev.metaKey) && !ev.shiftKey && !ev.altKey && (ev.code === "KeyK" || ev.key.toLowerCase() === "k");
+}
+
 interface TermMatch {
   line: number;
   col: number;

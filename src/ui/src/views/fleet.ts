@@ -247,6 +247,27 @@ export function renderFleetView(
 
 function renderEmptyOnboarding(discovered: DiscoveredSshHost[], cb: FleetCallbacks): HTMLElement {
   const unregistered = discovered.filter((d) => !d.alreadyRegistered);
+  const importButtons: HTMLButtonElement[] = [];
+  let importing = false;
+  const runImport = (job: () => Promise<void>) => {
+    if (importing) return;
+    importing = true;
+    for (const b of importButtons) b.disabled = true;
+    void job().finally(() => {
+      importing = false;
+      for (const b of importButtons) b.disabled = false;
+    });
+  };
+  const importAllBtn = el(
+    "button",
+    {
+      type: "button",
+      className: "btn sm",
+      onClick: () => runImport(() => cb.onImportAllDiscovered(unregistered)),
+    },
+    `Import all (${unregistered.length})`,
+  );
+  importButtons.push(importAllBtn);
 
   const discoveryBlock = unregistered.length > 0
     ? el(
@@ -256,21 +277,23 @@ function renderEmptyOnboarding(discovered: DiscoveredSshHost[], cb: FleetCallbac
           "div",
           { className: "card-head" },
           el("strong", null, `Found ${unregistered.length} server(s) in your OpenSSH config`),
-          el(
-            "button",
-            {
-              type: "button",
-              className: "btn sm",
-              onClick: () => { void cb.onImportAllDiscovered(unregistered); },
-            },
-            `Import all (${unregistered.length})`,
-          ),
+          importAllBtn,
         ),
         el(
           "div",
           { className: "discovery-list" },
-          ...unregistered.slice(0, 6).map((h) =>
-            el(
+          ...unregistered.slice(0, 6).map((h) => {
+            const addBtn = el(
+              "button",
+              {
+                type: "button",
+                className: "btn primary sm",
+                onClick: () => runImport(() => cb.onQuickImport({ displayName: humanizeAlias(h.alias), alias: h.alias })),
+              },
+              "Add",
+            );
+            importButtons.push(addBtn);
+            return el(
               "div",
               { className: "discovery-row" },
               el("div", null,
@@ -285,18 +308,10 @@ function renderEmptyOnboarding(discovered: DiscoveredSshHost[], cb: FleetCallbac
                   : h.hostKeyStatus === "hashed"
                     ? statusPill("accent", "Hashed key")
                     : statusPill("warn", "Key not pinned"),
-                el(
-                  "button",
-                  {
-                    type: "button",
-                    className: "btn primary sm",
-                    onClick: () => { void cb.onQuickImport({ displayName: humanizeAlias(h.alias), alias: h.alias }); },
-                  },
-                  "Add",
-                ),
+                addBtn,
               ),
-            ),
-          ),
+            );
+          }),
         ),
       )
     : null;

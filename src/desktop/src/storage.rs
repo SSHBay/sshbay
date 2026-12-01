@@ -280,14 +280,13 @@ impl Store {
     pub fn list_all_operations(&self, server_id: Option<&str>, limit: usize) -> AppResult<Vec<String>> {
         let conn = self.conn()?;
         let cap = (limit.clamp(1, 2000)) as i64;
-        let mut stmt = conn.prepare(
-            "SELECT payload FROM operations WHERE (?1 IS NULL OR server_id = ?1)
-             ORDER BY updated_at DESC LIMIT ?2",
-        )?;
-        let rows = stmt.query_map(params![server_id, cap], |r| r.get::<_, String>(0))?;
         let mut out = Vec::new();
-        for r in rows {
-            out.push(r?);
+        if let Some(sid) = server_id {
+            let mut stmt = conn.prepare("SELECT payload FROM operations WHERE server_id = ?1 ORDER BY updated_at DESC LIMIT ?2")?;
+            for r in stmt.query_map(params![sid, cap], |r| r.get::<_, String>(0))? { out.push(r?); }
+        } else {
+            let mut stmt = conn.prepare("SELECT payload FROM operations ORDER BY updated_at DESC LIMIT ?1")?;
+            for r in stmt.query_map(params![cap], |r| r.get::<_, String>(0))? { out.push(r?); }
         }
         Ok(out)
     }
@@ -349,7 +348,7 @@ impl Store {
             "SELECT boot_id, bucket_at, samples, cpu, cpu_samples, memory, memory_samples,
                     disk, disk_samples, uptime, uptime_samples
              FROM metric_rollups WHERE server_id = ?1 AND generation = ?2 AND bucket_at >= ?3
-             ORDER BY bucket_at ASC LIMIT 12000",
+             ORDER BY bucket_at ASC LIMIT 150000",
         )?;
         let rows = stmt.query_map(params![server_id, generation, since_prefix], map_minute)?;
         let mut out = Vec::new();
@@ -384,10 +383,10 @@ impl Store {
     pub fn run_retention_cleanup_days(&self, metric_days: i64) -> AppResult<RetentionStatus> {
         let days = metric_days.clamp(7, 3650);
         let conn = self.conn()?;
-        let cutoff_metrics = (Utc::now() - chrono::Duration::days(days)).to_rfc3339();
-        let cutoff_ops = (Utc::now() - chrono::Duration::days(90)).to_rfc3339();
+        let cutoff_metrics = (Utc::now() - chrono::Duration::days(days)).to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+        let cutoff_ops = (Utc::now() - chrono::Duration::days(90)).to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
         conn.execute("DELETE FROM metric_rollups WHERE bucket_at < ?1", params![cutoff_metrics])?;
-        let now = Utc::now().to_rfc3339();
+        let now = Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
         conn.execute(
             "INSERT OR IGNORE INTO retired_changes (plan_id, operation_id, manifest_hash, binding_hash, retired_at)
              SELECT plan_id, id, '', '', ?2 FROM operations

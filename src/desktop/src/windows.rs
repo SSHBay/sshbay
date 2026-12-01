@@ -5,6 +5,7 @@
 use crate::error::{AppError, AppResult};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder};
@@ -52,10 +53,11 @@ pub fn build_pane_label(pane: &str, server_id: &str, target_id: Option<&str>) ->
             let clean: String = t
                 .chars()
                 .filter(|c| c.is_ascii_alphanumeric() || *c == '-')
-                .take(16)
+                .take(10)
                 .collect::<String>()
                 .to_ascii_lowercase();
-            if clean.is_empty() { String::new() } else { format!("-{clean}") }
+            let hash = hex::encode(&Sha256::digest(t.as_bytes())[..4]);
+            if clean.is_empty() { format!("-{hash}") } else { format!("-{clean}-{hash}") }
         }
         None => String::new(),
     };
@@ -240,6 +242,29 @@ impl WindowManager {
         Ok(json!({ "docked": true }))
     }
 
+    pub fn close_for_server(&self, app: &AppHandle, server_id: &str) {
+        let labels: Vec<String> = {
+            let mut guard = self.panes.lock().unwrap();
+            let matching: Vec<String> = guard
+                .iter()
+                .filter(|(_, info)| info.server_id == server_id)
+                .map(|(k, _)| k.clone())
+                .collect();
+            for k in &matching {
+                guard.remove(k);
+            }
+            matching
+        };
+        for label in &labels {
+            if let Some(win) = app.get_webview_window(label) {
+                let _ = win.close();
+            }
+        }
+        if !labels.is_empty() {
+            self.emit_changed();
+        }
+    }
+
     pub fn close_all(&self, app: &AppHandle) {
         let labels: Vec<String> = self.panes.lock().unwrap().drain().map(|(k, _)| k).collect();
         for label in labels {
@@ -265,6 +290,10 @@ mod tests {
         let lbl = build_pane_label("terminal", "10000000-0000-4000-8000-000000000001", None);
         assert!(lbl.starts_with("pane-terminal-"));
         assert!(is_valid_pane_label(&lbl));
+        let lbl_a = build_pane_label("logs", "srv-1", Some("myapp-production-web-1"));
+        let lbl_b = build_pane_label("logs", "srv-1", Some("myapp-production-worker-1"));
+        assert_ne!(lbl_a, lbl_b);
+        assert!(is_valid_pane_label(&lbl_a) && is_valid_pane_label(&lbl_b));
         assert!(!is_valid_pane_label("main"));
         assert!(!is_valid_pane_label("pane-../evil"));
 

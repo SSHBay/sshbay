@@ -1,4 +1,4 @@
-import { el, icon } from "../dom";
+import { el, icon, showManagedModal } from "../dom";
 import { t } from "../i18n";
 
 export type HelpTopic = "network" | "workloads" | "terminal" | "files" | "access" | "fleet" | "settings";
@@ -189,6 +189,7 @@ export function openHelpModal(initialTopic: HelpTopic = "network"): void {
   const tabHost = el("div", { className: "tabs" });
   const bodyHost = el("div", { style: "display:flex;flex-direction:column;gap:12px;max-height:58vh;overflow-y:auto;" });
 
+  let closeManaged = () => {};
   const dialog = el(
     "dialog",
     { className: "modal modal-wide", "aria-label": t("help.title") },
@@ -196,16 +197,11 @@ export function openHelpModal(initialTopic: HelpTopic = "network"): void {
       "div",
       { className: "modal-head" },
       el("div", { className: "row-actions" }, icon("help", 16), el("h3", null, t("help.title"))),
-      el("button", { type: "button", className: "icon-btn", "aria-label": t("common.close"), onClick: close }, icon("close", 16)),
+      el("button", { type: "button", className: "icon-btn", "aria-label": t("common.close"), onClick: () => closeManaged() }, icon("close", 16)),
     ),
     el("div", { className: "modal-body" }, searchIn, tabHost, bodyHost),
-    el("div", { className: "modal-foot" }, el("button", { type: "button", className: "btn", onClick: close }, t("common.close"))),
+    el("div", { className: "modal-foot" }, el("button", { type: "button", className: "btn", onClick: () => closeManaged() }, t("common.close"))),
   );
-
-  function close(): void {
-    dialog.close();
-    dialog.remove();
-  }
 
   function renderContent(): void {
     tabHost.replaceChildren(
@@ -266,9 +262,7 @@ export function openHelpModal(initialTopic: HelpTopic = "network"): void {
     );
   }
 
-  dialog.addEventListener("cancel", () => dialog.remove());
-  document.body.appendChild(dialog);
   renderContent();
-  dialog.showModal();
+  closeManaged = showManagedModal(dialog);
   searchIn.focus();
 }

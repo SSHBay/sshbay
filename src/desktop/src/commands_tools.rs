@@ -117,7 +117,8 @@ pub async fn dispatch_tools(state: Arc<AppState>, cmd: &str, args: Value) -> Opt
         }
         "get_update_settings" => {
             let db_path = state.data_dir.join("control.sqlite3");
-            Some(updater::get_settings(&db_path).map(|s| serde_json::to_value(s).unwrap_or(Value::Null)))
+            let supported = state.extensions.supports_core_updater();
+            Some(updater::get_settings_for_edition(&db_path, supported).map(|s| serde_json::to_value(s).unwrap_or(Value::Null)))
         }
         "set_update_settings" => {
             #[derive(Deserialize)]
@@ -125,7 +126,11 @@ pub async fn dispatch_tools(state: Arc<AppState>, cmd: &str, args: Value) -> Opt
             struct Input { auto_check_updates: bool }
             let input: Input = match parse(args) { Ok(v) => v, Err(e) => return Some(Err(e)) };
             let db_path = state.data_dir.join("control.sqlite3");
-            Some(updater::set_auto_check(&db_path, input.auto_check_updates).map(|s| serde_json::to_value(s).unwrap_or(Value::Null)))
+            let supported = state.extensions.supports_core_updater();
+            let res = updater::set_auto_check(&db_path, supported && input.auto_check_updates)
+                .and_then(|_| updater::get_settings_for_edition(&db_path, supported))
+                .map(|s| serde_json::to_value(s).unwrap_or(Value::Null));
+            Some(res)
         }
         "check_app_update" => Some(updater::check_for_update(&state).await.map(|r| serde_json::to_value(r).unwrap_or(Value::Null))),
         "install_app_update" => Some(updater::install_update(&state).await),

@@ -21,6 +21,12 @@ export interface HelperWizardCallbacks {
 
 function buildDynamicSetupCommand(baseCmd: string, selectedUnits: string[]): string {
   const unitsArg = selectedUnits.join(",");
+  if (selectedUnits.length === 0) {
+    const psStripped = baseCmd.replace(/\s+-AllowedServices\s+'[^']*'/, "");
+    if (psStripped !== baseCmd) return psStripped;
+    const shStripped = baseCmd.replace(/\s+--allowed-services\s+'[^']*'/, "");
+    return shStripped !== baseCmd ? shStripped : baseCmd;
+  }
   const psReplaced = baseCmd.replace(/-AllowedServices\s+'[^']*'/, `-AllowedServices '${unitsArg}'`);
   if (psReplaced !== baseCmd) return psReplaced;
   const shReplaced = baseCmd.replace(/--allowed-services\s+'[^']*'/, `--allowed-services '${unitsArg}'`);
@@ -121,7 +127,7 @@ export function renderHelperWizardCard(data: HelperWizardData, cb: HelperWizardC
           {
             type: "button",
             className: "btn primary",
-            disabled: !profile.access.guidedActions || data.helperBusy || data.helperSelected.length === 0,
+            disabled: !profile.access.guidedActions || data.helperBusy,
             onClick: cb.onHelperInstall,
           },
           data.helperBusy ? "Installing..." : h.installed ? "Update helper allowlist" : "Install action helper",

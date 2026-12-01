@@ -6,12 +6,13 @@ use crate::observations::ObservationManager;
 use crate::ssh::{acquire_pinned_known_hosts, resolve_binding, ssh_executable, PinnedKnownHostsLease, REQUIRED_OPTIONS};
 use crate::storage::Store;
 use base64::Engine;
-use portable_pty::{native_pty_system, Child, CommandBuilder, MasterPty, PtySize};
+use portable_pty::{native_pty_system, ChildKiller, CommandBuilder, MasterPty, PtySize};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{HashMap, VecDeque};
 use std::io::{Read, Write};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use tokio::sync::broadcast;
 use uuid::Uuid;
@@ -32,9 +33,9 @@ pub struct TerminalSessionInfo {
 
 struct ActiveTerminal {
     info: TerminalSessionInfo,
-    master: Box<dyn MasterPty + Send>,
-    writer_tx: std::sync::mpsc::SyncSender<Vec<u8>>,
-    child: Box<dyn Child + Send + Sync>,
+    master: Option<Box<dyn MasterPty + Send>>,
+    writer_tx: Option<std::sync::mpsc::SyncSender<Vec<u8>>>,
+    killer: Box<dyn ChildKiller + Send + Sync>,
     replay: Arc<Mutex<(u64, VecDeque<u8>)>>,
     _lease: PinnedKnownHostsLease,
 }
@@ -58,6 +59,7 @@ pub struct TerminalManager {
     observations: Arc<ObservationManager>,
     events_tx: broadcast::Sender<(String, Value)>,
     sessions: Arc<Mutex<HashMap<String, ActiveTerminal>>>,
+    teardown_epoch: Mutex<Arc<AtomicU64>>,
 }
 
 impl TerminalManager {
@@ -73,7 +75,16 @@ impl TerminalManager {
             observations,
             events_tx,
             sessions: Arc::new(Mutex::new(HashMap::new())),
+            teardown_epoch: Mutex::new(Arc::new(AtomicU64::new(0))),
         }
+    }
+
+    pub fn set_teardown_epoch(&self, epoch: Arc<AtomicU64>) {
+        *self.teardown_epoch.lock().unwrap() = epoch;
+    }
+
+    fn current_epoch(&self) -> u64 {
+        self.teardown_epoch.lock().unwrap().load(Ordering::SeqCst)
     }
 
     pub fn list(&self) -> Vec<TerminalSessionInfo> {
@@ -105,6 +116,7 @@ impl TerminalManager {
         remote_cmd: Option<&str>,
         label_suffix: Option<&str>,
     ) -> AppResult<TerminalSessionInfo> {
+        let start_epoch = self.current_epoch();
         let profile = self.store.get_server(server_id)?;
         if profile.generation != generation {
             return Err(AppError::conflict("staleGeneration", "The server profile has changed."));
@@ -202,10 +214,23 @@ impl TerminalManager {
             endpoint: target.endpoint,
         };
 
+        let killer = child.clone_killer();
         let (writer_tx, writer_rx) = std::sync::mpsc::sync_channel::<Vec<u8>>(64);
         let replay = Arc::new(Mutex::new((0u64, VecDeque::with_capacity(4096))));
         {
             let mut guard = self.sessions.lock().unwrap();
+            let latest_ok = self.current_epoch() == start_epoch
+                && self
+                    .store
+                    .get_server(&info.server_id)
+                    .is_ok_and(|p| p.generation == generation && p.access.view && p.access.interactive_shell);
+            if !latest_ok {
+                let _ = child.kill();
+                return Err(AppError::conflict(
+                    "sessionInterrupted",
+                    "Terminal session cancelled because workspace locked or server permissions changed.",
+                ));
+            }
             if guard.len() >= MAX_TERMINALS {
                 let _ = child.kill();
                 return Err(AppError::conflict("terminalQuota", "Maximum concurrent terminal sessions reached."));
@@ -214,9 +239,9 @@ impl TerminalManager {
                 session_id.clone(),
                 ActiveTerminal {
                     info: info.clone(),
-                    master: pair.master,
-                    writer_tx,
-                    child,
+                    master: Some(pair.master),
+                    writer_tx: Some(writer_tx),
+                    killer,
                     replay: replay.clone(),
                     _lease: lease,
                 },
@@ -229,6 +254,20 @@ impl TerminalManager {
                     break;
                 }
             }
+        });
+
+        let sessions_wait = self.sessions.clone();
+        let sid_wait = session_id.clone();
+        std::thread::spawn(move || {
+            let _ = child.wait();
+            // Allow ConPTY to flush final output bytes ("logout\r\n") before closing HPCON.
+            std::thread::sleep(std::time::Duration::from_millis(40));
+            let pair_handles = sessions_wait
+                .lock()
+                .unwrap()
+                .get_mut(&sid_wait)
+                .map(|s| (s.writer_tx.take(), s.master.take()));
+            drop(pair_handles);
         });
 
         let sessions_ref = self.sessions.clone();
@@ -254,8 +293,10 @@ impl TerminalManager {
                     }
                 }
             }
-            if let Some(mut active) = sessions_ref.lock().unwrap().remove(&sid_thread) {
-                let _ = active.child.kill();
+            let removed = sessions_ref.lock().unwrap().remove(&sid_thread);
+            if let Some(mut active) = removed {
+                let _ = active.killer.kill();
+                drop(active.master.take());
                 let _ = events_tx.send((
                     "terminal-closed".into(),
                     json!({ "sessionId": sid_thread }),
@@ -274,7 +315,7 @@ impl TerminalManager {
             let guard = self.sessions.lock().unwrap();
             guard
                 .get(session_id)
-                .map(|s| s.writer_tx.clone())
+                .and_then(|s| s.writer_tx.clone())
                 .ok_or_else(|| AppError::not_found("terminalNotFound", "Terminal session is closed."))?
         };
         tx.try_send(data.as_bytes().to_vec())
@@ -287,7 +328,11 @@ impl TerminalManager {
         let sess = guard
             .get(session_id)
             .ok_or_else(|| AppError::not_found("terminalNotFound", "Terminal session is closed."))?;
-        sess.master
+        let master = sess
+            .master
+            .as_ref()
+            .ok_or_else(|| AppError::not_found("terminalNotFound", "Terminal session is closing."))?;
+        master
             .resize(PtySize {
                 rows: rows.clamp(10, 200),
                 cols: cols.clamp(40, 400),
@@ -299,8 +344,10 @@ impl TerminalManager {
     }
 
     pub fn close(&self, session_id: &str) -> AppResult<()> {
-        if let Some(mut sess) = self.sessions.lock().unwrap().remove(session_id) {
-            let _ = sess.child.kill();
+        let removed = self.sessions.lock().unwrap().remove(session_id);
+        if let Some(mut sess) = removed {
+            let _ = sess.killer.kill();
+            drop(sess.master.take());
             let _ = self.events_tx.send((
                 "terminal-closed".into(),
                 json!({ "sessionId": session_id }),
@@ -360,5 +407,48 @@ mod tests {
         let collected: Vec<u8> = ring.iter().copied().collect();
         assert_eq!(&collected[..25_536], &vec![b'A'; 25_536][..]);
         assert_eq!(&collected[25_536..], &vec![b'B'; 40_000][..]);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn conpty_natural_child_exit_flushes_output_and_reaches_eof_on_master_drop() {
+        let pty = native_pty_system();
+        let pair = pty
+            .openpty(PtySize { rows: 24, cols: 80, pixel_width: 0, pixel_height: 0 })
+            .unwrap();
+        let mut cmd = CommandBuilder::new("cmd.exe");
+        cmd.args(["/C", "echo logout"]);
+        let mut child = pair.slave.spawn_command(cmd).unwrap();
+        drop(pair.slave);
+        let mut reader = pair.master.try_clone_reader().unwrap();
+        let mut writer = pair.master.take_writer().unwrap();
+        // Reply to ConPTY's initial DSR cursor-position query (\x1b[6n]) just like xterm.js does.
+        let _ = writer.write_all(b"\x1b[1;1R");
+        let _ = writer.flush();
+        let master_slot = Arc::new(Mutex::new(Some(pair.master)));
+        let master_wait = master_slot.clone();
+        std::thread::spawn(move || {
+            let _ = child.wait();
+            std::thread::sleep(std::time::Duration::from_millis(40));
+            drop(writer);
+            let m = master_wait.lock().unwrap().take();
+            drop(m);
+        });
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut all = Vec::new();
+            let mut buf = [0u8; 1024];
+            loop {
+                match reader.read(&mut buf) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => all.extend_from_slice(&buf[..n]),
+                }
+            }
+            let _ = tx.send(String::from_utf8_lossy(&all).into_owned());
+        });
+        let output = rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("ConPTY reader must reach EOF automatically after child exits");
+        assert!(output.contains("logout"), "expected output to include logout, got: {output:?}");
     }
 }

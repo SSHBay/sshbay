@@ -86,12 +86,14 @@ impl AppState {
             observations.clone(),
             events_tx.clone(),
         ));
+        terminals.set_teardown_epoch(teardown_epoch.clone());
         let tunnels = Arc::new(TunnelManager::new(
             data_dir.clone(),
             store.clone(),
             observations.clone(),
             events_tx.clone(),
         ));
+        tunnels.set_teardown_epoch(teardown_epoch.clone());
         let rdp_store = Arc::new(RdpStore::open(&db_path)?);
         let rdp = Arc::new(RdpManager::new(
             data_dir.clone(),
@@ -108,12 +110,14 @@ impl AppState {
             observations.clone(),
             events_tx.clone(),
         ));
+        transfers.set_teardown_epoch(teardown_epoch.clone());
         let log_streams = Arc::new(LogStreamManager::new(
             data_dir.clone(),
             store.clone(),
             observations.clone(),
             events_tx.clone(),
         ));
+        log_streams.set_teardown_epoch(teardown_epoch.clone());
         let web_access = Arc::new(WebAccessManager::new(
             data_dir.clone(),
             web_root,

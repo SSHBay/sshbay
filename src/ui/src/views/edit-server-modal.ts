@@ -1,4 +1,4 @@
-import { el, icon } from "../dom";
+import { el, icon, showManagedModal } from "../dom";
 import type { DirectSshConfig, ServerProfile } from "../types";
 
 export function openEditProfileDialog(
@@ -24,6 +24,7 @@ export function openEditProfileDialog(
         } }, el("option", { value: "" }, "Keep or choose alias..."), ...sshAliases.map((a) => el("option", { value: a }, a))))
     : null;
 
+  let closeDialog = () => {};
   const dialog = el(
     "dialog",
     { className: "modal", "aria-label": "Edit server profile" },
@@ -40,8 +41,7 @@ export function openEditProfileDialog(
             nextDirect = { host: hostIn.value.trim(), user: userIn.value.trim(), port, identityFile: keyIn.value.trim() || null, proxyJump: jumpIn.value.trim() || null };
           }
           await onSave(nameIn.value.trim(), aliasIn.value.trim(), nextDirect);
-          dialog.close();
-          dialog.remove();
+          closeDialog();
         } catch (err) {
           errBox.textContent = err instanceof Error ? err.message : String(err);
           errBox.hidden = false;
@@ -50,7 +50,7 @@ export function openEditProfileDialog(
       },
     },
     el("div", { className: "modal-head" }, el("h3", null, "Edit server profile"),
-      el("button", { type: "button", className: "icon-btn", "aria-label": "Close", onClick: () => { dialog.close(); dialog.remove(); } }, icon("close", 16))),
+      el("button", { type: "button", className: "icon-btn", "aria-label": "Close", onClick: () => closeDialog() }, icon("close", 16))),
     el("div", { className: "modal-body" },
       picker,
       el("label", { className: "field" }, "Server name", nameIn),
@@ -67,12 +67,10 @@ export function openEditProfileDialog(
       errBox,
     ),
     el("div", { className: "modal-foot" },
-      el("button", { type: "button", className: "btn", onClick: () => { dialog.close(); dialog.remove(); } }, "Cancel"),
+      el("button", { type: "button", className: "btn", onClick: () => closeDialog() }, "Cancel"),
       saveBtn,
     )),
   );
-  dialog.addEventListener("cancel", () => dialog.remove());
-  document.body.appendChild(dialog);
-  dialog.showModal();
+  closeDialog = showManagedModal(dialog);
   nameIn.focus();
 }

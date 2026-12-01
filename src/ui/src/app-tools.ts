@@ -11,6 +11,7 @@ export interface ToolsHost {
   renderBody: () => void;
   loadFleet: () => Promise<void>;
   loadSettings: () => Promise<void>;
+  loadWorkspacePrefs?: () => Promise<void>;
 }
 
 export function triggerTextDownload(filename: string, content: string, mime: string): void {
@@ -85,8 +86,13 @@ export async function importWorkspaceBackupOp(host: ToolsHost, jsonText: string)
     const payload: unknown = JSON.parse(jsonText);
     const res = await api.importWorkspaceBackup(payload);
     host.ctx.lastBackupImport = res;
-    await Promise.all([host.loadFleet(), host.loadSettings()]);
-    host.flash("ok", `Backup imported (${res.serversImported} server(s), ${res.presetsImported} preset(s)).`);
+    await Promise.all([
+      host.loadFleet(),
+      host.loadSettings(),
+      host.loadWorkspacePrefs ? host.loadWorkspacePrefs() : Promise.resolve(),
+    ]);
+    const rdpPart = typeof res.rdpProfilesImported === "number" ? `, ${res.rdpProfilesImported} RDP profile(s)` : "";
+    host.flash("ok", `Backup imported (${res.serversImported} server(s), ${res.presetsImported} preset(s)${rdpPart}).`);
   } catch (err) {
     host.flash("err", errMsg(err), err);
   } finally {

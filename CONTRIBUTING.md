@@ -8,7 +8,7 @@ Thanks for helping build **SSHBay**. The Open Source core is licensed under **Ap
 
 | Path | Responsibility |
 | --- | --- |
-| `src/desktop/` | Tauri 2 shell, Rust backend, SQLite store (`user_version = 2`), OpenSSH process runner, `sshbay_lib::extensions::SshbayExtension` seam |
+| `src/desktop/` | Tauri 2 shell, Rust backend, SQLite store (`user_version = 3`), OpenSSH process runner, `sshbay_lib::extensions::SshbayExtension` seam |
 | `src/ui/` | Zero-framework plain TypeScript + Vite + `xterm.js` frontend |
 | `src/remote/` | Allowlisted Ubuntu production action helper (`actions/`) and probe scripts (`checks/`) |
 | `tests/` | Python helper/check `unittest` suites, PowerShell installer tests, Playwright + `axe-core` UI tests |

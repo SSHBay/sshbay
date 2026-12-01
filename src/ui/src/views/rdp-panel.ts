@@ -34,8 +34,7 @@ const DISPLAY_PRESETS: { value: string; label: string; screenMode: "windowed" | 
 function matchDisplayPreset(p: RdpProfile | null): string {
   if (!p) return "1600x900";
   if (p.screenMode === "fullscreen") return "fullscreen";
-  const key = `${p.width}x${p.height}`;
-  return DISPLAY_PRESETS.some((d) => d.value === key) ? key : "1600x900";
+  return `${p.width}x${p.height}`;
 }
 
 function renderRdpForm(props: RdpPanelProps): HTMLElement {
@@ -120,10 +119,25 @@ function renderRdpForm(props: RdpPanelProps): HTMLElement {
   });
 
   const curDisplay = matchDisplayPreset(editing);
+  const displayOptions =
+    editing &&
+    editing.screenMode !== "fullscreen" &&
+    !DISPLAY_PRESETS.some((d) => d.value === curDisplay)
+      ? [
+          {
+            value: curDisplay,
+            label: `Windowed (${editing.width}x${editing.height})`,
+            screenMode: "windowed" as const,
+            width: editing.width,
+            height: editing.height,
+          },
+          ...DISPLAY_PRESETS,
+        ]
+      : DISPLAY_PRESETS;
   const displaySel = el(
     "select",
     { className: "select", "aria-label": "RDP display mode", style: "min-width:175px;" },
-    ...DISPLAY_PRESETS.map((d) => el("option", { value: d.value, selected: curDisplay === d.value }, d.label)),
+    ...displayOptions.map((d) => el("option", { value: d.value, selected: curDisplay === d.value }, d.label)),
   );
 
   const clipChk = el("input", { type: "checkbox", checked: editing ? editing.clipboard : true });
@@ -150,7 +164,7 @@ function renderRdpForm(props: RdpPanelProps): HTMLElement {
       onSubmit: async (ev: Event) => {
         ev.preventDefault();
         errBox.hidden = true;
-        const chosen = DISPLAY_PRESETS.find((d) => d.value === displaySel.value) ?? DISPLAY_PRESETS[0]!;
+        const chosen = displayOptions.find((d) => d.value === displaySel.value) ?? DISPLAY_PRESETS[0]!;
         const bastionId = bastionSel.value.trim() || null;
         const input: RdpProfileInput = {
           name: nameIn.value.trim(),

@@ -75,6 +75,11 @@ export async function loadTab(host: CommanderHost, side: PaneSide, pathOverride?
     tab.selected = [];
     tab.cursorPath = tab.entries[0]?.path ?? null;
   } catch (err) {
+    if (tab.mode === "local" && err instanceof RpcError && err.code === "desktopOnlyCommand") {
+      tab.entries = [];
+      tab.error = "Local workstation browsing is only available in the SSHBay Desktop app. Switch this pane to Remote to browse server files.";
+      return;
+    }
     tab.error = errMsg(err);
     host.flash("err", errMsg(err), err);
   } finally {

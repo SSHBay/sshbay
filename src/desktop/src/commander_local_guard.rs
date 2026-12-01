@@ -21,12 +21,46 @@ pub fn is_local_link_or_reparse(meta: &fs::Metadata) -> bool {
 
 /// Canonicalizes the deepest existing ancestor so NTFS junctions or symlink parents
 /// pointing into `~/.ssh` or `%LOCALAPPDATA%\SSHBay` cannot bypass path comparisons.
+fn collapse_lexical_path(p: &Path) -> PathBuf {
+    use std::path::Component;
+    let mut out = PathBuf::new();
+    for comp in p.components() {
+        match comp {
+            Component::Prefix(pre) => out.push(pre.as_os_str()),
+            Component::RootDir => out.push(comp.as_os_str()),
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if !out.pop() {
+                    out.push(comp.as_os_str());
+                }
+            }
+            Component::Normal(seg) => {
+                #[cfg(windows)]
+                {
+                    let raw = seg.to_string_lossy();
+                    let no_ads = raw.split(':').next().unwrap_or(&raw);
+                    let trimmed = no_ads.trim_end_matches(['.', ' ']);
+                    if !trimmed.is_empty() {
+                        out.push(trimmed);
+                    }
+                }
+                #[cfg(not(windows))]
+                {
+                    out.push(seg);
+                }
+            }
+        }
+    }
+    out
+}
+
 pub fn normalize_for_compare(p: &Path) -> String {
-    let raw = if let Ok(c) = fs::canonicalize(p) {
+    let lex = collapse_lexical_path(p);
+    let raw = if let Ok(c) = fs::canonicalize(&lex) {
         c
     } else {
         let mut tail = Vec::new();
-        let mut cur = p.to_path_buf();
+        let mut cur = lex;
         while !cur.exists() {
             let Some(name) = cur.file_name() else { break };
             tail.push(name.to_os_string());
@@ -37,7 +71,7 @@ pub fn normalize_for_compare(p: &Path) -> String {
         for seg in tail.into_iter().rev() {
             base.push(seg);
         }
-        base
+        collapse_lexical_path(&base)
     };
     let s = raw.to_string_lossy();
     let stripped = s.strip_prefix(r"\\?\").unwrap_or(&s);
@@ -68,6 +102,8 @@ fn collect_blocked_commander_roots() -> Vec<PathBuf> {
     }
     if let Some(local_app) = dirs::data_local_dir() {
         roots.push(local_app.join("SSHBay"));
+        roots.push(local_app.join("Hostward"));
+        roots.push(local_app.join("VpsControl"));
     }
     if let Some(roaming) = dirs::data_dir() {
         roots.push(roaming.join("SSHBay"));
@@ -84,6 +120,8 @@ fn collect_blocked_commander_roots() -> Vec<PathBuf> {
             let p = PathBuf::from(&la);
             if p.is_absolute() {
                 roots.push(p.join("SSHBay"));
+                roots.push(p.join("Hostward"));
+                roots.push(p.join("VpsControl"));
             }
         }
     }
@@ -148,7 +186,7 @@ pub fn ensure_safe_local_delete(target: &Path) -> AppResult<()> {
     }
     for protected in collect_protected_local_paths() {
         let pnorm = normalize_for_compare(&protected);
-        if !pnorm.is_empty() && norm == pnorm {
+        if !pnorm.is_empty() && (norm == pnorm || is_same_or_subpath_local(&pnorm, &norm)) {
             return Err(AppError::forbidden("protectedPath", "Refusing to modify or delete a protected system or user directory."));
         }
     }
@@ -174,10 +212,21 @@ mod tests {
                 ensure_allowed_local_commander_path(&home.join(".ssh").join("id_ed25519")).unwrap_err().code,
                 "protectedPath"
             );
+            // Non-existent path with trailing .. or Windows ADS/dots cannot escape blocked roots.
+            let escaped = home.join(".ssh").join("nonexistent").join("..");
+            assert_eq!(
+                ensure_allowed_local_commander_path(&escaped).unwrap_err().code,
+                "protectedPath"
+            );
         }
         if let Some(local_app) = dirs::data_local_dir() {
             assert_eq!(
                 ensure_allowed_local_commander_path(&local_app.join("SSHBay").join("control.sqlite3")).unwrap_err().code,
+                "protectedPath"
+            );
+            // Ancestor directory containing SSHBay must be blocked from delete/move.
+            assert_eq!(
+                ensure_safe_local_delete(&local_app).unwrap_err().code,
                 "protectedPath"
             );
         }

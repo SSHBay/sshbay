@@ -11,6 +11,17 @@ use std::path::Path;
 use tauri_plugin_updater::UpdaterExt;
 
 pub const UPDATER_ENDPOINT: &str = "https://github.com/SSHBay/sshbay/releases/latest/download/latest.json";
+const PRO_UPDATER_LABEL: &str = "Managed via SSHBay Pro releases";
+
+fn is_allowed_update_download_url(url: &reqwest::Url) -> bool {
+    if url.scheme() != "https" || !url.username().is_empty() || url.password().is_some() {
+        return false;
+    }
+    matches!(
+        url.host_str().map(|h| h.to_ascii_lowercase()).as_deref(),
+        Some("github.com" | "api.github.com" | "objects.githubusercontent.com" | "release-assets.githubusercontent.com")
+    )
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -34,13 +45,17 @@ pub struct AppUpdateCheckResult {
 }
 
 pub fn get_settings(db_path: &Path) -> AppResult<AppUpdateSettings> {
+    get_settings_for_edition(db_path, true)
+}
+
+pub fn get_settings_for_edition(db_path: &Path, core_updater_supported: bool) -> AppResult<AppUpdateSettings> {
     let auto_raw = get_meta_string(db_path, "auto_check_updates")?;
     let last_checked_at = get_meta_string(db_path, "last_update_check_at")?;
     Ok(AppUpdateSettings {
-        auto_check_updates: matches!(auto_raw.as_deref(), Some("true" | "1")),
+        auto_check_updates: core_updater_supported && matches!(auto_raw.as_deref(), Some("true" | "1")),
         current_version: env!("CARGO_PKG_VERSION").to_string(),
         last_checked_at,
-        endpoint: UPDATER_ENDPOINT.to_string(),
+        endpoint: if core_updater_supported { UPDATER_ENDPOINT } else { PRO_UPDATER_LABEL }.to_string(),
     })
 }
 
@@ -52,6 +67,17 @@ pub fn set_auto_check(db_path: &Path, enabled: bool) -> AppResult<AppUpdateSetti
 pub async fn check_for_update(state: &AppState) -> AppResult<AppUpdateCheckResult> {
     let db_path = state.data_dir.join("control.sqlite3");
     let current = env!("CARGO_PKG_VERSION").to_string();
+    if !state.extensions.supports_core_updater() {
+        return Ok(AppUpdateCheckResult {
+            status: "unavailable".into(),
+            available: false,
+            current_version: current,
+            latest_version: None,
+            published_at: None,
+            notes: None,
+            detail: "SSHBay Pro updates are distributed via the Pro release channel (Open Source GitHub feed is disabled).".into(),
+        });
+    }
     let Some(handle) = state.app_handle.get() else {
         return Ok(AppUpdateCheckResult {
             status: "unavailable".into(),
@@ -65,12 +91,20 @@ pub async fn check_for_update(state: &AppState) -> AppResult<AppUpdateCheckResul
     };
 
     let updater = handle
-        .updater()
+        .updater_builder()
+        .timeout(std::time::Duration::from_secs(20))
+        .build()
         .map_err(|e| AppError::unavailable("updaterInitFailed", format!("Could not initialize updater: {e}")))?;
 
-    let checked_at = Utc::now().to_rfc3339();
+    let checked_at = Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
     match updater.check().await {
         Ok(Some(update)) => {
+            if !is_allowed_update_download_url(&update.download_url) {
+                return Err(AppError::forbidden(
+                    "unsafeUpdateUrl",
+                    "Refusing update whose download URL is not an allowlisted HTTPS GitHub host.",
+                ));
+            }
             let _ = set_meta_string(&db_path, "last_update_check_at", &checked_at);
             Ok(AppUpdateCheckResult {
                 status: "available".into(),
@@ -107,6 +141,12 @@ pub async fn check_for_update(state: &AppState) -> AppResult<AppUpdateCheckResul
 }
 
 pub async fn install_update(state: &AppState) -> AppResult<Value> {
+    if !state.extensions.supports_core_updater() {
+        return Err(AppError::forbidden(
+            "updaterDisabledForEdition",
+            "Open Source auto-updater is disabled in SSHBay Pro builds.",
+        ));
+    }
     let Some(handle) = state.app_handle.get().cloned() else {
         return Err(AppError::unavailable(
             "updaterUnavailable",
@@ -114,7 +154,9 @@ pub async fn install_update(state: &AppState) -> AppResult<Value> {
         ));
     };
     let updater = handle
-        .updater()
+        .updater_builder()
+        .timeout(std::time::Duration::from_secs(20))
+        .build()
         .map_err(|e| AppError::unavailable("updaterInitFailed", format!("Could not initialize updater: {e}")))?;
     let Some(update) = updater
         .check()
@@ -123,6 +165,16 @@ pub async fn install_update(state: &AppState) -> AppResult<Value> {
     else {
         return Ok(json!({ "installed": false, "detail": "SSHBay is already up to date." }));
     };
+    if !is_allowed_update_download_url(&update.download_url) {
+        return Err(AppError::forbidden(
+            "unsafeUpdateUrl",
+            "Refusing update whose download URL is not an allowlisted HTTPS GitHub host.",
+        ));
+    }
+
+    state.teardown_all_sessions("app-update");
+    state.windows.close_all(&handle);
+    state.web_access.stop();
 
     let events = state.events_tx.clone();
     update
@@ -138,8 +190,6 @@ pub async fn install_update(state: &AppState) -> AppResult<Value> {
         .await
         .map_err(|e| AppError::unavailable("updateInstallFailed", format!("Signed update verification/install failed: {e}")))?;
 
-    state.teardown_all_sessions("app-update");
-    state.web_access.stop();
     let restart_handle = handle.clone();
     tauri::async_runtime::spawn(async move {
         tokio::time::sleep(std::time::Duration::from_millis(250)).await;

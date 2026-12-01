@@ -40,7 +40,7 @@ function renderLicenseGroup(status: ProStatus, cb: ProSettingsCallbacks): HTMLEl
 
   const summary = status.licensed
     ? `${status.tier?.toUpperCase() ?? "PRO"} · ${status.email ?? "Licensed"} · ${status.retentionDays}-day rollup retention${status.expiresAt ? ` · Updates until ${status.expiresAt.slice(0, 10)}` : ""}`
-    : "Enter an offline signed SBPRO1 license key to unlock extended rollup retention, alert webhooks, and signed audit exports.";
+    : "Enter an offline signed SBPRO1 license key to enable extended rollup retention, alert webhooks, and signed audit exports.";
   const statusNoteBanner = !status.licensed && status.statusNote
     ? el("div", { className: "banner warn", role: "status", style: "margin:0 16px 12px;" }, status.statusNote)
     : null;

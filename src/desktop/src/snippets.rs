@@ -1,7 +1,7 @@
 //! SQLite-backed Saved Command Snippets, Server Environment Tags, and Local Alert Thresholds.
 
 use crate::error::{AppError, AppResult};
-use chrono::Utc;
+use chrono::{SecondsFormat, Utc};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -49,6 +49,7 @@ pub struct TunnelPreset {
 }
 
 const MAX_PRESETS_PER_SERVER: i64 = 32;
+const MAX_CUSTOM_SNIPPETS: i64 = 200;
 
 pub struct WorkspacePrefs {
     db_path: PathBuf,
@@ -103,7 +104,7 @@ impl WorkspacePrefs {
             ("builtin-mem", "Top 15 memory processes", "Resources", "ps -eo pid,user,%mem,%cpu,comm --sort=-%mem | head -n 16"),
             ("builtin-auth", "Recent SSH logins", "Security", "last -n 15"),
         ];
-        let now = Utc::now().to_rfc3339();
+        let now = Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true);
         for (id, title, cat, cmd) in defaults {
             let _ = conn.execute(
                 "INSERT OR IGNORE INTO snippets (id, title, category, command, builtin, created_at) VALUES (?1, ?2, ?3, ?4, 1, ?5)",
@@ -136,11 +137,17 @@ impl WorkspacePrefs {
         let title = title.trim();
         let category = category.trim();
         let command = command.trim();
-        if title.is_empty() || title.len() > 80 {
-            return Err(AppError::bad_request("invalidSnippet", "Enter a snippet title (1-80 characters)."));
+        if title.is_empty() || title.len() > 80 || title.chars().any(char::is_control) {
+            return Err(AppError::bad_request("invalidSnippet", "Enter a snippet title (1-80 characters, single line)."));
         }
-        if command.is_empty() || command.len() > 1024 {
-            return Err(AppError::bad_request("invalidSnippet", "Enter a command (1-1024 characters)."));
+        if command.is_empty()
+            || command.len() > 1024
+            || command.chars().any(|c| c.is_control() && c != '\t')
+        {
+            return Err(AppError::bad_request(
+                "invalidSnippet",
+                "Enter a single-line command (1-1024 characters) without newlines or control characters.",
+            ));
         }
         let cat_owned: String = if category.is_empty() {
             "Custom".into()
@@ -149,8 +156,19 @@ impl WorkspacePrefs {
         };
         let cat = if cat_owned.is_empty() { "Custom" } else { cat_owned.as_str() };
         let id = Uuid::new_v4().to_string();
-        let now = Utc::now().to_rfc3339();
+        let now = Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true);
         let conn = self.conn()?;
+        let custom_count: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM snippets WHERE builtin = 0",
+            [],
+            |r| r.get(0),
+        )?;
+        if custom_count >= MAX_CUSTOM_SNIPPETS {
+            return Err(AppError::conflict(
+                "snippetLimit",
+                "Up to 200 custom snippets are allowed.",
+            ));
+        }
         conn.execute(
             "INSERT INTO snippets (id, title, category, command, builtin, created_at) VALUES (?1, ?2, ?3, ?4, 0, ?5)",
             params![&id, title, cat, command, now],
@@ -222,11 +240,7 @@ impl WorkspacePrefs {
 
     pub fn list_tunnel_presets(&self, server_id: Option<&str>) -> AppResult<Vec<TunnelPreset>> {
         let conn = self.conn()?;
-        let mut stmt = conn.prepare(
-            "SELECT id, server_id, label, local_port, remote_host, remote_port, COALESCE(mode, 'local') FROM tunnel_presets
-             WHERE (?1 IS NULL OR server_id = ?1) ORDER BY created_at ASC, id ASC",
-        )?;
-        let rows = stmt.query_map(params![server_id], |r| {
+        let map_row = |r: &rusqlite::Row<'_>| -> rusqlite::Result<TunnelPreset> {
             Ok(TunnelPreset {
                 id: r.get(0)?,
                 server_id: r.get(1)?,
@@ -236,10 +250,24 @@ impl WorkspacePrefs {
                 remote_port: r.get(5)?,
                 mode: r.get(6)?,
             })
-        })?;
+        };
         let mut out = Vec::new();
-        for r in rows {
-            out.push(r?);
+        if let Some(sid) = server_id {
+            let mut stmt = conn.prepare(
+                "SELECT id, server_id, label, local_port, remote_host, remote_port, COALESCE(mode, 'local') FROM tunnel_presets
+                 WHERE server_id = ?1 ORDER BY created_at ASC, id ASC",
+            )?;
+            for r in stmt.query_map(params![sid], map_row)? {
+                out.push(r?);
+            }
+        } else {
+            let mut stmt = conn.prepare(
+                "SELECT id, server_id, label, local_port, remote_host, remote_port, COALESCE(mode, 'local') FROM tunnel_presets
+                 ORDER BY created_at ASC, id ASC",
+            )?;
+            for r in stmt.query_map([], map_row)? {
+                out.push(r?);
+            }
         }
         Ok(out)
     }
@@ -276,6 +304,12 @@ impl WorkspacePrefs {
             if trimmed.is_empty() || !crate::ssh::is_valid_host(trimmed) {
                 return Err(AppError::bad_request("invalidHost", "Enter a valid host (e.g. 127.0.0.1)."));
             }
+            if mode == "remote" && !matches!(trimmed, "127.0.0.1" | "localhost") {
+                return Err(AppError::bad_request(
+                    "unsafeRemoteTarget",
+                    "Remote (-R) tunnel presets may only forward to 127.0.0.1 or localhost.",
+                ));
+            }
             trimmed.to_string()
         };
         let clean_rport = if mode == "dynamic" { 0 } else { remote_port };
@@ -308,7 +342,7 @@ impl WorkspacePrefs {
         conn.execute(
             "INSERT INTO tunnel_presets (id, server_id, label, local_port, remote_host, remote_port, mode, created_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-            params![&id, server_id, &label, local_port, &clean_host, clean_rport, mode, Utc::now().to_rfc3339()],
+            params![&id, server_id, &label, local_port, &clean_host, clean_rport, mode, Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true)],
         )?;
         Ok(TunnelPreset {
             id,
@@ -340,8 +374,11 @@ mod tests {
         let _store = Store::open(&db).unwrap();
         let prefs = WorkspacePrefs::open(&db).unwrap();
         assert!(prefs.list_snippets().unwrap().len() >= 6);
-        let custom = prefs.save_snippet("Check uptime", "Custom", "uptime -p").unwrap();
+        let custom = prefs.save_snippet("Check uptime", "", "uptime -p").unwrap();
         assert_eq!(custom.title, "Check uptime");
+        assert_eq!(custom.category, "Custom");
+        assert!(prefs.save_snippet("Multiline", "Logs", "echo a\nrm -rf /").is_err());
+        assert!(prefs.save_snippet("CR inject", "Logs", "echo a\recho b").is_err());
         prefs.delete_snippet(&custom.id).unwrap();
 
         let th = prefs.set_thresholds(AlertThresholds { cpu_percent: 85, memory_percent: 80, disk_percent: 75 }).unwrap();
@@ -368,6 +405,10 @@ mod tests {
         assert!(prefs.save_tunnel_preset("srv-1", 80, "127.0.0.1", 80, "Low", "local").is_err());
         assert!(prefs.save_tunnel_preset("srv-1", 20000, "127.0.0.1", 0, "Zero", "local").is_err());
         assert!(prefs.save_tunnel_preset("srv-1", 20001, "bad host;rm", 22, "Bad", "local").is_err());
+        assert_eq!(
+            prefs.save_tunnel_preset("srv-1", 3000, "10.0.0.5", 19001, "LanRemote", "remote").unwrap_err().code,
+            "unsafeRemoteTarget"
+        );
         prefs.save_tunnel_preset("srv-2", 15432, "127.0.0.1", 5432, "Other server", "local").unwrap();
         assert_eq!(prefs.list_tunnel_presets(Some("srv-1")).unwrap().len(), 4);
         assert_eq!(prefs.list_tunnel_presets(None).unwrap().len(), 5);

@@ -17,6 +17,7 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::process::Stdio;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 use tokio::io::AsyncReadExt;
@@ -54,6 +55,7 @@ pub struct LogStreamManager {
     observations: Arc<ObservationManager>,
     events_tx: broadcast::Sender<(String, Value)>,
     streams: Arc<Mutex<HashMap<String, ActiveLogStream>>>,
+    teardown_epoch: Mutex<Arc<AtomicU64>>,
 }
 
 pub fn validate_systemd_unit(raw: &str) -> AppResult<String> {
@@ -176,8 +178,12 @@ impl LogStreamManager {
             observations,
             events_tx,
             streams: Arc::new(Mutex::new(HashMap::new())),
+            teardown_epoch: Mutex::new(Arc::new(AtomicU64::new(0))),
         }
     }
+
+    pub fn set_teardown_epoch(&self, epoch: Arc<AtomicU64>) { *self.teardown_epoch.lock().unwrap() = epoch; }
+    fn current_epoch(&self) -> u64 { self.teardown_epoch.lock().unwrap().load(Ordering::SeqCst) }
 
     pub fn list(&self) -> Vec<LogStreamInfo> {
         self.streams.lock().unwrap().values().map(|s| s.info.clone()).collect()
@@ -191,6 +197,7 @@ impl LogStreamManager {
         runtime: Option<&str>,
         tail: u16,
     ) -> AppResult<LogStreamInfo> {
+        let start_epoch = self.current_epoch();
         let profile = self.store.get_server(server_id)?;
         if !profile.access.view {
             return Err(AppError::forbidden("viewDenied", "View access is required to stream logs."));
@@ -251,6 +258,11 @@ impl LogStreamManager {
         let (stop_tx, mut stop_rx) = oneshot::channel();
         {
             let mut guard = self.streams.lock().unwrap();
+            let ok = self.current_epoch() == start_epoch && self.store.get_server(server_id).is_ok_and(|p| p.access.view);
+            if !ok {
+                let _ = child.start_kill();
+                return Err(AppError::conflict("sessionInterrupted", "Log stream cancelled because workspace locked or permissions changed."));
+            }
             if guard.len() >= MAX_LOG_STREAMS {
                 let _ = child.start_kill();
                 return Err(AppError::conflict("logStreamQuota", "Maximum concurrent live log streams reached (6)."));

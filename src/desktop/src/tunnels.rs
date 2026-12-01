@@ -10,6 +10,7 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::process::Stdio;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use tokio::process::Command;
 use tokio::sync::{broadcast, oneshot};
@@ -79,6 +80,7 @@ pub struct TunnelManager {
     observations: Arc<ObservationManager>,
     events_tx: broadcast::Sender<(String, Value)>,
     tunnels: Arc<Mutex<HashMap<String, ActiveTunnel>>>,
+    teardown_epoch: Mutex<Arc<AtomicU64>>,
 }
 
 impl TunnelManager {
@@ -94,7 +96,16 @@ impl TunnelManager {
             observations,
             events_tx,
             tunnels: Arc::new(Mutex::new(HashMap::new())),
+            teardown_epoch: Mutex::new(Arc::new(AtomicU64::new(0))),
         }
+    }
+
+    pub fn set_teardown_epoch(&self, epoch: Arc<AtomicU64>) {
+        *self.teardown_epoch.lock().unwrap() = epoch;
+    }
+
+    fn current_epoch(&self) -> u64 {
+        self.teardown_epoch.lock().unwrap().load(Ordering::SeqCst)
     }
 
     pub fn list(&self, server_id: Option<&str>) -> Vec<TunnelInfo> {
@@ -149,6 +160,7 @@ impl TunnelManager {
         };
         let clean_rport = if mode == "dynamic" { 0 } else { remote_port };
         let label = label.trim().chars().take(60).collect::<String>();
+        let start_epoch = self.current_epoch();
         let profile = self.store.get_server(server_id)?;
         if !profile.access.view {
             return Err(AppError::forbidden("viewDenied", "View access is required to create SSH tunnels."));
@@ -261,6 +273,19 @@ impl TunnelManager {
         let (kill_tx, kill_rx) = oneshot::channel();
         {
             let mut guard = self.tunnels.lock().unwrap();
+            let needs_shell = mode == "remote" || mode == "dynamic";
+            let latest_ok = self.current_epoch() == start_epoch
+                && self
+                    .store
+                    .get_server(server_id)
+                    .is_ok_and(|p| p.access.view && (!needs_shell || p.access.interactive_shell));
+            if !latest_ok {
+                let _ = child.start_kill();
+                return Err(AppError::conflict(
+                    "sessionInterrupted",
+                    "SSH tunnel cancelled because workspace locked or server permissions changed.",
+                ));
+            }
             if guard.len() >= MAX_TUNNELS {
                 let _ = child.start_kill();
                 return Err(AppError::conflict("tunnelQuota", "Maximum concurrent SSH tunnels reached (16)."));

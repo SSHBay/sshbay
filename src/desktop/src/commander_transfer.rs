@@ -5,7 +5,7 @@
 use crate::acl::ensure_private_dir;
 use crate::commander_local::validate_local_entry_name;
 use crate::commander_local_guard::{ensure_allowed_local_commander_path, is_local_link_or_reparse};
-use crate::commander_remote::{validate_remote_commander_path, validate_remote_segment};
+use crate::commander_remote::{is_protected_remote_path, validate_remote_commander_path, validate_remote_segment};
 use crate::commander_stream::{stream_download, stream_upload, MAX_STREAM_BYTES};
 pub use crate::commander_types::TransferInfo;
 use crate::commander_types::{validate_local_disk_path, verified_fresh_binding};
@@ -17,6 +17,7 @@ use base64::Engine;
 use serde_json::Value;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use tokio::sync::{broadcast, oneshot};
 use uuid::Uuid;
@@ -35,6 +36,7 @@ pub struct TransferManager {
     observations: Arc<ObservationManager>,
     events_tx: broadcast::Sender<(String, Value)>,
     active: Arc<Mutex<HashMap<String, ActiveTransfer>>>,
+    teardown_epoch: Mutex<Arc<AtomicU64>>,
 }
 
 fn cleanup_stale_upload_stage(data_dir: &Path) {
@@ -63,7 +65,16 @@ impl TransferManager {
             observations,
             events_tx,
             active: Arc::new(Mutex::new(HashMap::new())),
+            teardown_epoch: Mutex::new(Arc::new(AtomicU64::new(0))),
         }
+    }
+
+    pub fn set_teardown_epoch(&self, epoch: Arc<AtomicU64>) {
+        *self.teardown_epoch.lock().unwrap() = epoch;
+    }
+
+    fn current_epoch(&self) -> u64 {
+        self.teardown_epoch.lock().unwrap().load(Ordering::SeqCst)
     }
 
     pub fn list(&self) -> Vec<TransferInfo> {
@@ -74,8 +85,19 @@ impl TransferManager {
         let _ = self.events_tx.send(("transfer-progress".into(), serde_json::to_value(info).unwrap_or(Value::Null)));
     }
 
-    fn register(&self, info: TransferInfo) -> AppResult<oneshot::Receiver<()>> {
+    fn register(&self, info: TransferInfo, start_epoch: u64, require_shell: bool) -> AppResult<oneshot::Receiver<()>> {
         let mut guard = self.active.lock().unwrap();
+        let ok = self.current_epoch() == start_epoch
+            && self
+                .store
+                .get_server(&info.server_id)
+                .is_ok_and(|p| p.access.view && (!require_shell || p.access.interactive_shell));
+        if !ok {
+            return Err(AppError::conflict(
+                "sessionInterrupted",
+                "Transfer cancelled because workspace locked or server permissions changed.",
+            ));
+        }
         if guard.len() >= MAX_CONCURRENT_TRANSFERS {
             return Err(AppError::conflict("transferQuota", "Maximum concurrent file transfers reached (6)."));
         }
@@ -195,8 +217,20 @@ impl TransferManager {
         source_label: &str,
         overwrite: bool,
     ) -> AppResult<TransferInfo> {
+        let start_epoch = self.current_epoch();
         let dst_dir = validate_remote_commander_path(remote_dir)?;
         let safe_name = validate_remote_segment(remote_file_name)?;
+        let dest_path = if dst_dir == "/" {
+            format!("/{safe_name}")
+        } else {
+            format!("{}/{safe_name}", dst_dir.trim_end_matches('/'))
+        };
+        if is_protected_remote_path(&dest_path) {
+            return Err(AppError::forbidden(
+                "protectedPath",
+                "Refusing to upload over a protected root or system path.",
+            ));
+        }
         let meta = std::fs::metadata(src)
             .map_err(|e| AppError::not_found("notFound", format!("Local file not found: {e}")))?;
         if !meta.is_file() {
@@ -208,11 +242,6 @@ impl TransferManager {
         let (binding, expected_hk, lease) = self.resolve_verified(server_id, true).await?;
 
         let transfer_id = Uuid::new_v4().to_string();
-        let dest_path = if dst_dir == "/" {
-            format!("/{safe_name}")
-        } else {
-            format!("{}/{safe_name}", dst_dir.trim_end_matches('/'))
-        };
         let info = TransferInfo {
             transfer_id: transfer_id.clone(),
             server_id: server_id.into(),
@@ -225,7 +254,7 @@ impl TransferManager {
             sha256: None,
             error: None,
         };
-        let cancel_rx = self.register(info)?;
+        let cancel_rx = self.register(info, start_epoch, true)?;
         let res = stream_upload(
             &binding,
             &expected_hk,
@@ -298,6 +327,7 @@ impl TransferManager {
         local_dir: &str,
         overwrite: bool,
     ) -> AppResult<TransferInfo> {
+        let start_epoch = self.current_epoch();
         let rpath = validate_remote_commander_path(remote_path)?;
         let ldir = validate_local_disk_path(local_dir)?;
         ensure_allowed_local_commander_path(&ldir)?;
@@ -331,7 +361,7 @@ impl TransferManager {
             sha256: None,
             error: None,
         };
-        let cancel_rx = self.register(info)?;
+        let cancel_rx = self.register(info, start_epoch, false)?;
         let tmp_path = ldir.join(format!(".sshbay-dl-{}.tmp", Uuid::new_v4()));
         let res = stream_download(
             &binding,
@@ -383,26 +413,38 @@ mod tests {
         std::fs::write(&orphan, b"stale").unwrap();
 
         let store = Arc::new(Store::open(dir.path().join("control.sqlite3")).unwrap());
+        let p1 = store.add_server("S1", "s1").unwrap();
+        let p2 = store.add_server("S2", "s2").unwrap();
         let (tx, _rx) = broadcast::channel(32);
         let obs = Arc::new(ObservationManager::new(dir.path().to_path_buf(), store.clone(), tx.clone()));
         let tm = TransferManager::new(dir.path().to_path_buf(), store, obs, tx);
         assert!(!orphan.exists());
 
+        let ep = tm.current_epoch();
         let rx1 = tm.register(TransferInfo {
-            transfer_id: "t1".into(), server_id: "s1".into(), direction: "upload".into(),
+            transfer_id: "t1".into(), server_id: p1.id.clone(), direction: "upload".into(),
             source_path: "a".into(), dest_path: "b".into(), bytes_transferred: 0, total_bytes: 100,
             status: "running".into(), sha256: None, error: None,
-        }).unwrap();
+        }, ep, false).unwrap();
         let _rx2 = tm.register(TransferInfo {
-            transfer_id: "t2".into(), server_id: "s2".into(), direction: "download".into(),
+            transfer_id: "t2".into(), server_id: p2.id.clone(), direction: "download".into(),
             source_path: "c".into(), dest_path: "d".into(), bytes_transferred: 0, total_bytes: 200,
             status: "running".into(), sha256: None, error: None,
-        }).unwrap();
+        }, ep, false).unwrap();
         assert_eq!(tm.list().len(), 2);
-        tm.cancel_for_server("s1");
+        tm.cancel_for_server(&p1.id);
         assert_eq!(tm.list().len(), 1);
         assert!(rx1.blocking_recv().is_ok());
         tm.cancel_all();
         assert!(tm.list().is_empty());
+        // Stale teardown epoch must refuse registration.
+        assert_eq!(
+            tm.register(TransferInfo {
+                transfer_id: "t3".into(), server_id: p2.id, direction: "download".into(),
+                source_path: "c".into(), dest_path: "d".into(), bytes_transferred: 0, total_bytes: 10,
+                status: "running".into(), sha256: None, error: None,
+            }, ep.wrapping_add(1), false).unwrap_err().code,
+            "sessionInterrupted"
+        );
     }
 }

@@ -66,8 +66,9 @@ pub fn find_known_host_lines_for_endpoint(
         }
     }
 
-    if matched.is_empty() && !hashed_files.is_empty() {
+    if !hashed_files.is_empty() {
         if let Ok(keygen) = ssh_keygen_executable() {
+            let mut seen: HashSet<String> = matched.iter().cloned().collect();
             for kh_path in hashed_files {
                 let mut cmd = std::process::Command::new(&keygen);
                 cmd.arg("-F").arg(&lookup_target).arg("-f").arg(&kh_path)
@@ -80,15 +81,18 @@ pub fn find_known_host_lines_for_endpoint(
                     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
                     cmd.creation_flags(CREATE_NO_WINDOW);
                 }
-                if let Ok(out) = cmd.output() {
-                    if out.status.success() {
-                        for raw in String::from_utf8_lossy(&out.stdout).lines() {
-                            let line = raw.trim();
-                            if line.is_empty() || line.starts_with('#') || line.starts_with('@') {
-                                continue;
-                            }
-                            if known_host_line_fingerprint(line).is_some() {
-                                matched.push(line.to_string());
+                if let Ok(child) = cmd.spawn() {
+                    crate::job_object::assign_child_to_job(Some(child.id()));
+                    if let Ok(out) = child.wait_with_output() {
+                        if out.status.success() {
+                            for raw in String::from_utf8_lossy(&out.stdout).lines() {
+                                let line = raw.trim();
+                                if line.is_empty() || line.starts_with('#') || line.starts_with('@') {
+                                    continue;
+                                }
+                                if known_host_line_fingerprint(line).is_some() && seen.insert(line.to_string()) {
+                                    matched.push(line.to_string());
+                                }
                             }
                         }
                     }
@@ -114,9 +118,43 @@ pub fn find_known_host_lines_for_endpoint(
     Ok((matched, first_fp))
 }
 
-fn quote_ssh_cmd_arg(s: &str) -> String {
-    let clean = s.replace('\\', "/").replace('"', "\\\"");
+fn quote_ssh_path_arg(p: &Path) -> String {
+    let clean = p.to_string_lossy().replace('\\', "/").replace('"', "\\\"");
     format!("\"{clean}\"")
+}
+
+/// Escapes an OpenSSH `-o Option=...` argument so nested ProxyCommand invocations (1..=4 hops)
+/// preserve backslash escapes without rewriting `\"` into `/\"`.
+fn quote_nested_cmd_arg(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 8);
+    out.push('"');
+    for ch in s.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            _ => out.push(ch),
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// Formats `UserKnownHostsFile=...` as a single quoted argv token whose inner quotes survive
+/// Windows `CommandLineToArgvW` when paths contain spaces.
+fn format_known_hosts_option(paths: &[PathBuf]) -> String {
+    let mut inner = String::new();
+    for (idx, p) in paths.iter().enumerate() {
+        if idx > 0 {
+            inner.push(' ');
+        }
+        let fwd = p.to_string_lossy().replace('\\', "/");
+        if fwd.contains(' ') {
+            inner.push_str(&format!("\\\"{fwd}\\\""));
+        } else {
+            inner.push_str(&fwd);
+        }
+    }
+    format!("UserKnownHostsFile=\"{inner}\"")
 }
 
 /// Builds a hardened nested OpenSSH `ProxyCommand` for 1..=4 jump hops where EVERY hop
@@ -130,13 +168,12 @@ pub fn build_hardened_proxy_command(
     if hops.is_empty() {
         return Ok(None);
     }
-    let ssh_str = quote_ssh_cmd_arg(&ssh_exe.to_string_lossy());
+    let ssh_str = quote_ssh_path_arg(ssh_exe);
     let mut prev_cmd: Option<String> = None;
 
     for hop in hops {
         let kh_arg = if let Some(kh) = pinned_kh {
-            let kh_fwd = kh.to_string_lossy().replace('\\', "/");
-            format!("UserKnownHostsFile={}", quote_ssh_cmd_arg(&kh_fwd))
+            format_known_hosts_option(&[kh.to_path_buf()])
         } else {
             let (lines, _) = find_known_host_lines_for_endpoint(&hop.known_hosts, &hop.host, hop.port)?;
             if lines.is_empty() {
@@ -145,19 +182,14 @@ pub fn build_hardened_proxy_command(
                     format!("ProxyJump hop '{}' is not pinned in known_hosts yet.", hop.spec),
                 ));
             }
-            let kh_files: Vec<String> = hop
-                .known_hosts
-                .iter()
-                .filter(|p| p.is_file())
-                .map(|p| quote_ssh_cmd_arg(&p.to_string_lossy().replace('\\', "/")))
-                .collect();
+            let kh_files: Vec<PathBuf> = hop.known_hosts.iter().filter(|p| p.is_file()).cloned().collect();
             if kh_files.is_empty() {
                 return Err(AppError::forbidden(
                     "hostKeyMissing",
                     format!("ProxyJump hop '{}' has no readable known_hosts file.", hop.spec),
                 ));
             }
-            format!("UserKnownHostsFile={}", kh_files.join(" "))
+            format_known_hosts_option(&kh_files)
         };
         let mut parts: Vec<String> = vec![
             ssh_str.clone(),
@@ -198,7 +230,7 @@ pub fn build_hardened_proxy_command(
         ];
         if let Some(ref inner) = prev_cmd {
             parts.push("-o".into());
-            parts.push(format!("ProxyCommand={}", quote_ssh_cmd_arg(inner)));
+            parts.push(format!("ProxyCommand={}", quote_nested_cmd_arg(inner)));
         }
         if hop.identities_only && !hop.identity_files.is_empty() {
             parts.push("-o".into());
@@ -206,7 +238,7 @@ pub fn build_hardened_proxy_command(
         }
         for id in &hop.identity_files {
             parts.push("-i".into());
-            parts.push(quote_ssh_cmd_arg(&id.to_string_lossy()));
+            parts.push(quote_ssh_path_arg(id));
         }
         parts.push("-p".into());
         parts.push(hop.port.to_string());
@@ -262,5 +294,24 @@ mod tests {
         assert!(cmd.contains("198.51.100.2"));
         assert!(cmd.contains("10.0.0.5"));
         assert!(!cmd.contains(" -J "));
+    }
+
+    #[test]
+    fn hardened_proxy_command_preserves_escaping_for_three_hops_and_spaces_in_path() {
+        let hops = vec![
+            ResolvedJumpHop { spec: "h1".into(), host: "198.51.100.1".into(), user: "ops".into(), port: 22, identity_files: vec![], identities_only: false, known_hosts: vec![] },
+            ResolvedJumpHop { spec: "h2".into(), host: "198.51.100.2".into(), user: "ops".into(), port: 22, identity_files: vec![], identities_only: false, known_hosts: vec![] },
+            ResolvedJumpHop { spec: "h3".into(), host: "198.51.100.3".into(), user: "ops".into(), port: 22, identity_files: vec![], identities_only: false, known_hosts: vec![] },
+        ];
+        let cmd = build_hardened_proxy_command(
+            Path::new(r"C:\Windows\System32\OpenSSH\ssh.exe"),
+            &hops,
+            Some(Path::new(r"C:\Users\Jane Doe\AppData\Local\SSHBay\tmp\kh-1.hosts")),
+        )
+        .unwrap()
+        .unwrap();
+        assert!(!cmd.contains("/\\\""), "must not corrupt backslash escapes into forward slashes: {cmd}");
+        assert!(cmd.contains("Jane Doe"));
+        assert!(cmd.contains("198.51.100.1") && cmd.contains("198.51.100.2") && cmd.contains("198.51.100.3"));
     }
 }

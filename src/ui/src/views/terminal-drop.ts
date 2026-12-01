@@ -55,7 +55,8 @@ export function attachTerminalFileDrop(
     ev.stopPropagation();
     shell.classList.add("cmd-drop-target");
   });
-  shell.addEventListener("dragleave", () => {
+  shell.addEventListener("dragleave", (ev: DragEvent) => {
+    if (ev.relatedTarget instanceof Node && shell.contains(ev.relatedTarget)) return;
     shell.classList.remove("cmd-drop-target");
   });
   shell.addEventListener("drop", (ev) => {

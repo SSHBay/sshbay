@@ -1,4 +1,4 @@
-import { el, formatTimestamp, statusPill } from "../dom";
+import { el, formatTimestamp, showManagedModal, statusPill } from "../dom";
 import { t } from "../i18n";
 import type { ChangeOperation, ChangePlan } from "../types";
 
@@ -135,6 +135,7 @@ export function renderReviewView(
 }
 
 function openConfirmDialog(plan: ChangePlan, title: string, isProd: boolean, onConfirm: () => void): void {
+  let closeDialog = () => {};
   const dialog = el(
     "dialog",
     { className: "modal", "aria-label": "Confirm guided change" },
@@ -142,7 +143,7 @@ function openConfirmDialog(plan: ChangePlan, title: string, isProd: boolean, onC
       "div",
       { className: "modal-head" },
       el("h3", null, isProd ? t("review.approveProd") : "Confirm change"),
-      el("button", { type: "button", className: "btn ghost sm", onClick: () => { dialog.close(); dialog.remove(); } }, t("common.close")),
+      el("button", { type: "button", className: "btn ghost sm", onClick: () => closeDialog() }, t("common.close")),
     ),
     el(
       "div",
@@ -155,15 +156,14 @@ function openConfirmDialog(plan: ChangePlan, title: string, isProd: boolean, onC
     el(
       "div",
       { className: "modal-foot" },
-      el("button", { type: "button", className: "btn", onClick: () => { dialog.close(); dialog.remove(); } }, t("common.cancel")),
+      el("button", { type: "button", className: "btn", onClick: () => closeDialog() }, t("common.cancel")),
       el(
         "button",
         {
           type: "button",
           className: "btn primary",
           onClick: () => {
-            dialog.close();
-            dialog.remove();
+            closeDialog();
             onConfirm();
           },
         },
@@ -171,9 +171,7 @@ function openConfirmDialog(plan: ChangePlan, title: string, isProd: boolean, onC
       ),
     ),
   );
-  dialog.addEventListener("cancel", () => dialog.remove());
-  document.body.appendChild(dialog);
-  dialog.showModal();
+  closeDialog = showManagedModal(dialog);
 }
 
 export function renderActivityView(operations: ChangeOperation[]): HTMLElement {

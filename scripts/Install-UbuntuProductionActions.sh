@@ -60,13 +60,13 @@ for module in $modules; do
     install -o root -g root -m 644 "$stage/$module.py" "/usr/local/lib/sshbay-actions/$module.py"
 done
 
-cat > /usr/local/libexec/sshbay-action <<'WRAPPER'
+cat > "$stage/sshbay-action" <<'WRAPPER'
 #!/bin/sh
 test "$#" = 0 || exit 2
 exec /usr/bin/python3 -I -B /usr/local/lib/sshbay-actions/main.py
 WRAPPER
-chown root:root /usr/local/libexec/sshbay-action
-chmod 755 /usr/local/libexec/sshbay-action
+install -o root -g root -m 755 "$stage/sshbay-action" /usr/local/libexec/sshbay-action.tmp
+mv -f /usr/local/libexec/sshbay-action.tmp /usr/local/libexec/sshbay-action
 
 if [ ! -e /var/lib/sshbay-actions/state/helper.lock ]; then
     : > /var/lib/sshbay-actions/state/helper.lock

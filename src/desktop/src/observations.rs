@@ -342,7 +342,7 @@ impl ObservationManager {
         if !profile.access.view {
             return Err(AppError::forbidden("viewDenied", "View permission is required to read logs."));
         }
-        let (binding, target, _) = self.verified_binding(server_id)?;
+        let (binding, target) = crate::commander_types::verified_fresh_binding(self, server_id).await?;
         let lease = acquire_pinned_known_hosts(&self.data_dir, &binding, &target.host_key)?;
         collect_workload_logs(&binding, &lease.path, &target.host_key, kind, target_id, max_lines).await
     }
@@ -398,7 +398,7 @@ async fn poll_loop(
             };
             match collect_metrics(&binding, Some(&lease.path)).await {
                 Ok(sample) if sample.identity.machine_id == target.machine_id && sample.identity.host_key == target.host_key => {
-                    let bucket = Utc::now().with_second(0).and_then(|d| d.with_nanosecond(0)).unwrap_or_else(Utc::now).to_rfc3339();
+                    let bucket = Utc::now().with_second(0).and_then(|d| d.with_nanosecond(0)).unwrap_or_else(Utc::now).to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
                     let _ = mgr.store.record_metric_minute(&server_id, generation, &sample.identity.boot_id, &bucket,
                         sample.cpu_percent, sample.memory_percent, sample.disk_percent, sample.uptime_seconds.map(|u| u as f64));
                     if let Some(hook) = mgr.sample_hook.lock().unwrap().clone() {

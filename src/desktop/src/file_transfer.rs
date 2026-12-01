@@ -123,8 +123,8 @@ pub async fn download_remote_file(
 
     let path_json = serde_json::to_string(&path).map_err(|e| AppError::internal(e.to_string()))?;
     let py = format!(
-        r#"import base64, hashlib, json, os, stat
-target = os.path.realpath(json.loads({path_json:?}))
+        r#"import base64, hashlib, json, os, stat, sys
+target = os.path.realpath(json.loads(sys.stdin.read()))
 h = hashlib.sha256()
 chunks = []
 total = 0
@@ -148,7 +148,7 @@ print(json.dumps({{'path': target, 'size': len(raw), 'sha256': h.hexdigest(), 'b
 "#
     );
 
-    let out = run_ssh(&binding, Some(&lease.path), &wrap_python(&py), None, Duration::from_secs(30), 24 * 1024 * 1024).await?;
+    let out = run_ssh(&binding, Some(&lease.path), &wrap_python(&py), Some(path_json.as_bytes()), Duration::from_secs(30), 24 * 1024 * 1024).await?;
     if out.host_key.as_deref() != Some(target.host_key.as_str()) {
         return Err(AppError::conflict("remoteIdentityChanged", "SSH host key verification mismatch."));
     }

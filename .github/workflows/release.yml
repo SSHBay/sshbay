@@ -29,6 +29,18 @@ jobs:
       - name: Fetch Cargo dependencies for offline license audit
         run: cargo fetch --locked --manifest-path src/desktop/Cargo.toml
 
+      - name: Run Rust clippy & unit tests
+        run: |
+          cargo clippy --manifest-path src/desktop/Cargo.toml --all-targets -- -D warnings
+          cargo test --manifest-path src/desktop/Cargo.toml
+
+      - name: Run Python remote helper & installer tests
+        shell: pwsh
+        run: |
+          python -m unittest discover -s tests/remote/actions -p "test_*.py"
+          python -m unittest discover -s tests/remote/checks -p "test_*.py"
+          pwsh -NoProfile -File ./tests/scripts/Install-SSHBay.Tests.ps1
+
       - name: Verify release gates before packaging
         shell: pwsh
         run: pwsh -NoProfile -File ./scripts/Check-ReleaseGates.ps1 -Release
@@ -76,11 +88,12 @@ jobs:
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ github.ref_name }}
         run: |
           $sumsFile = "src/desktop/target/release/bundle/SHA256SUMS.txt"
           $uploaded = $false
           for ($attempt = 1; $attempt -le 3; $attempt++) {
-            gh release upload "${{ github.ref_name }}" $sumsFile --clobber
+            gh release upload "$env:RELEASE_TAG" $sumsFile --clobber
             if ($LASTEXITCODE -eq 0) {
               $uploaded = $true
               break
@@ -89,5 +102,5 @@ jobs:
             Start-Sleep -Seconds 5
           }
           if (-not $uploaded) {
-            throw "Failed to upload SHA256SUMS.txt to release ${{ github.ref_name }} after 3 attempts."
+            throw "Failed to upload SHA256SUMS.txt to release $env:RELEASE_TAG after 3 attempts."
           }

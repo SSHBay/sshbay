@@ -27,13 +27,32 @@ export function renderTerminalSnippets(
     style: "width:170px;",
     onInput: () => { draft.title = titleIn.value; },
   });
+  const categorySuggestions = Array.from(
+    new Set([
+      "Custom",
+      "Docker",
+      "Logs",
+      "Network",
+      "Resources",
+      "Security",
+      "Storage",
+      ...snippets.map((s) => s.category.trim()).filter(Boolean),
+    ]),
+  ).sort((a, b) => a.localeCompare(b));
+  const categoryList = el(
+    "datalist",
+    { id: "snippet-category-options" },
+    ...categorySuggestions.map((cat) => el("option", { value: cat })),
+  );
   const catIn = el("input", {
     className: "input",
-    placeholder: "Category",
-    "aria-label": "Snippet category",
-    value: draft.category || "Custom",
-    maxLength: 40,
-    style: "width:110px;",
+    placeholder: "Category (opt., e.g. Logs)",
+    title: "Optional category group (defaults to Custom when left empty)",
+    "aria-label": "Snippet category (optional, defaults to Custom)",
+    list: "snippet-category-options",
+    value: draft.category,
+    maxLength: 32,
+    style: "width:185px;",
     onInput: () => { draft.category = catIn.value; },
   });
   const cmdIn = el("input", {
@@ -41,7 +60,7 @@ export function renderTerminalSnippets(
     placeholder: "Command (e.g. tail -n 50 /var/log/nginx/error.log)",
     "aria-label": "Snippet command",
     value: draft.command,
-    maxLength: 1000,
+    maxLength: 1024,
     style: "flex:1;min-width:220px;font-family:var(--mono);",
     onInput: () => { draft.command = cmdIn.value; },
   });
@@ -141,8 +160,10 @@ export function renderTerminalSnippets(
           try {
             await cb.onSave(titleIn.value.trim(), catIn.value.trim(), cmdIn.value.trim());
             draft.title = "";
+            draft.category = "";
             draft.command = "";
             titleIn.value = "";
+            catIn.value = "";
             cmdIn.value = "";
           } catch (err) {
             errBox.textContent = err instanceof Error ? err.message : String(err);
@@ -152,6 +173,7 @@ export function renderTerminalSnippets(
       },
       titleIn,
       catIn,
+      categoryList,
       cmdIn,
       el("button", { type: "submit", className: "btn sm" }, icon("plus", 14), "Save snippet"),
     ),

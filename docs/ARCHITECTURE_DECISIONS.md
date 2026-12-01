@@ -4,10 +4,10 @@ Authoritative source for architecture and licensing mechanics.
 
 ## Current architecture (Milestone 4, 2026-12-01)
 
-- **Desktop shell and backend:** Tauri 2 + Rust in `src/desktop/` (`sshbay_lib`, v0.1.0, identifier `com.sshbay.desktop`, productName `SSHBay`). One IPC command `invoke_cmd` goes to `dispatch_command` in `commands.rs`, which delegates to `commands_extra.rs` and falls back to `extensions.rs`. The same dispatcher also serves the optional loopback web access (`web_server.rs`). `extensions.rs` + `run_with_context` in `lib.rs` define the Apache-2.0 `SshbayExtension` trait / `ExtensionRegistry` seam (command dispatch, edition metadata override, retention override, metric sample hook, background scheduler hook, and optional runtime manager handles).
+- **Desktop shell and backend:** Tauri 2 + Rust in `src/desktop/` (`sshbay_lib`, v0.1.2, identifier `com.sshbay.desktop`, productName `SSHBay`). One IPC command `invoke_cmd` goes to `dispatch_command` in `commands.rs`, which delegates to `commands_extra.rs` and falls back to `extensions.rs`. The same dispatcher also serves the optional loopback web access (`web_server.rs`). `extensions.rs` + `run_with_context` in `lib.rs` define the Apache-2.0 `SshbayExtension` trait / `ExtensionRegistry` seam (command dispatch, edition metadata override, retention override, metric sample hook, background scheduler hook, and optional runtime manager handles).
 - **Storage:** SQLite (`rusqlite`, bundled) in `%LOCALAPPDATA%\SSHBay\control.sqlite3`, user-only DACL (`acl.rs`, with automatic one-time migration from legacy `Hostward` and `VpsControl` directories). Schema is explicitly versioned via `PRAGMA user_version` (`CURRENT_SCHEMA_VERSION = 3`) in `storage_schema.rs` and fails closed on newer unsupported versions.
 - **UI:** plain TypeScript + Vite + xterm.js in `src/ui/` (`sshbay-ui`). Views are functions routed by `view-router.ts`, with `ui-extensions.ts` (`AR-02`) providing the Apache-2.0 `UiExtension` / `UiExtensionRegistry` seam (`startSshbayUi(mount, extensions)`) for sidebar navigation, `ext:*` views, command palette items, settings slots, and event hooks.
-- **Server side:** Python helper in `src/remote/actions/`, installed as `/usr/local/libexec/sshbay-action`, protocol version 1, verbs `capabilities`, `inspect`, `accept`, `status`.
+- **Server side:** Python helper in `src/remote/actions/`, installed as `/usr/local/libexec/sshbay-action`, protocol version 1, verbs `capabilities`, `inspect`, `accept`, `status`, `localProbe`.
 - **Tests and CI:** Rust tests + `cargo clippy --all-targets -- -D warnings`, Python `unittest`, Playwright + axe-core, plus `./scripts/Check-ReleaseGates.ps1 -Release`. CI fails any file in `src/desktop/src` or `src/ui/src` with 500 or more lines.
 
 ## ADR-001: Repository and code separation (Approved)
@@ -49,5 +49,5 @@ Do not implement licensing code in the public Apache-2.0 repo. When implementing
 ## ADR-005: Helper naming and protocol versioning (Approved & Implemented)
 
 - Cleaned legacy internal naming ahead of `v0.1.0` public release: `/usr/local/libexec/vps-control-action` → `/usr/local/libexec/sshbay-action`, `/usr/local/lib/sshbay-actions`, `/etc/sshbay-actions/policy.json`, `/var/lib/sshbay-actions`, `/etc/sudoers.d/sshbay-actions`, transient systemd unit prefix `sshbay-action-<operationId>`.
-- Wire protocol remains `1` with verbs `capabilities`, `inspect`, `accept`, `status`.
+- Wire protocol remains `1` with verbs `capabilities`, `inspect`, `accept`, `status`, `localProbe`.
 - Future Pro helper capabilities will be advertised additively via `capabilities` or a new protocol version while preserving backwards compatibility for existing OS deployments.

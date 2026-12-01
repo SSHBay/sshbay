@@ -313,7 +313,8 @@ export function renderCommanderPane(
         ev.preventDefault();
         paneSection.classList.add("cmd-drop-target");
       },
-      onDragleave: () => {
+      onDragleave: (ev: DragEvent) => {
+        if (ev.relatedTarget instanceof Node && paneSection.contains(ev.relatedTarget)) return;
         paneSection.classList.remove("cmd-drop-target");
       },
       onDrop: (ev: DragEvent) => {

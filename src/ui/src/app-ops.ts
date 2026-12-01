@@ -29,6 +29,7 @@ export interface OpsHost {
   loadAccessExtras: (id: string, refreshHelper?: boolean) => Promise<void>;
   loadDiagnostics: (id: string) => Promise<void>;
   openRemoteDir: (id: string, path: string) => Promise<void>;
+  initCommander?: (id: string) => Promise<void>;
   resetBroadcast?: () => void;
 }
 
@@ -56,7 +57,13 @@ export async function openAddServerModal(host: OpsHost, initialTab: AddServerTab
 
 export async function quickImportHostOp(host: OpsHost, draft: ServerImportDraft): Promise<void> {
   try {
-    const saved = await api.addServer(draft.displayName, draft.alias, draft.direct, draft.tag);
+    const saved = await api.addServer(
+      draft.displayName,
+      draft.alias,
+      draft.direct,
+      draft.tag,
+      draft.interactiveShell ?? true,
+    );
     host.flash("ok", `Imported ${saved.displayName} (${saved.alias}).`);
     await host.loadFleet();
     host.navigate("overview", saved.id);
@@ -68,7 +75,7 @@ export async function quickImportHostOp(host: OpsHost, draft: ServerImportDraft)
 export async function importAllDiscoveredOp(host: OpsHost, hosts: DiscoveredSshHost[]): Promise<void> {
   const items = hosts
     .filter((h) => !h.alreadyRegistered)
-    .map((h) => ({ displayName: humanizeAlias(h.alias), alias: h.alias }));
+    .map((h) => ({ displayName: humanizeAlias(h.alias), alias: h.alias, interactiveShell: true }));
   if (items.length === 0) return;
   try {
     await importBatchOp(host, items);
@@ -115,7 +122,7 @@ export async function connectServerOp(host: OpsHost, p: ServerProfile): Promise<
         void host.loadTunnels();
         void host.loadDiagnostics(p.id);
       } else if (host.ctx.view === "files") {
-        void host.openRemoteDir(p.id, "/etc");
+        void (host.initCommander ? host.initCommander(p.id) : host.openRemoteDir(p.id, "/etc"));
       }
     }
   } catch (err) {
@@ -243,9 +250,10 @@ export async function loadAccessExtrasOp(host: OpsHost, id: string, refreshHelpe
       if (host.ctx.serverId !== id) return;
       host.ctx.helperStatus = null;
     } finally {
-      if (host.ctx.serverId === id) host.ctx.helperLoading = false;
+      host.ctx.helperLoading = false;
     }
   } else {
+    host.ctx.helperLoading = false;
     host.ctx.helperStatus = null;
     host.ctx.helperSelected = [];
   }

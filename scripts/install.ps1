@@ -72,6 +72,42 @@ param(
         return $false
     }
 
+    function Invoke-CheckedWebRequest {
+        param(
+            [Parameter(Mandatory = $true)][string]$Uri,
+            [string]$OutFile = ''
+        )
+        $isHttpsRequest = $Uri.StartsWith('https://', [System.StringComparison]::OrdinalIgnoreCase)
+        $params = @{
+            Uri             = $Uri
+            UseBasicParsing = $true
+            Headers         = @{ 'User-Agent' = 'sshbay-installer' }
+        }
+        if (-not [string]::IsNullOrEmpty($OutFile)) {
+            $params['OutFile'] = $OutFile
+            $params['PassThru'] = $true
+        }
+        $resp = Invoke-WebRequest @params
+        $finalUri = $null
+        if ($null -ne $resp) {
+            if ($resp.PSObject.Properties['BaseResponse'] -and $null -ne $resp.BaseResponse) {
+                $br = $resp.BaseResponse
+                if ($br.PSObject.Properties['ResponseUri'] -and $null -ne $br.ResponseUri) {
+                    $finalUri = $br.ResponseUri
+                } elseif ($br.PSObject.Properties['RequestMessage'] -and $null -ne $br.RequestMessage -and $null -ne $br.RequestMessage.RequestUri) {
+                    $finalUri = $br.RequestMessage.RequestUri
+                }
+            }
+        }
+        if ($isHttpsRequest -and $null -ne $finalUri -and $finalUri.Scheme -cne 'https') {
+            if (-not [string]::IsNullOrEmpty($OutFile) -and (Test-Path -LiteralPath $OutFile)) {
+                Remove-Item -LiteralPath $OutFile -Force -ErrorAction SilentlyContinue
+            }
+            throw "Blocked insecure redirect from HTTPS to '$($finalUri.AbsoluteUri)'."
+        }
+        return $resp
+    }
+
     function Get-Sha256Hex {
         param([Parameter(Mandatory = $true)][string]$FilePath)
         $sha = [System.Security.Cryptography.SHA256]::Create()
@@ -126,7 +162,8 @@ param(
 
     if ([string]::IsNullOrWhiteSpace($verInput)) {
         Write-Host 'Resolving latest SSHBay release tag from GitHub...'
-        $release = Invoke-RestMethod -Uri $apiUrl -UseBasicParsing -Headers @{ 'User-Agent' = 'sshbay-installer' }
+        $apiResp = Invoke-CheckedWebRequest -Uri $apiUrl
+        $release = $apiResp.Content | ConvertFrom-Json
         $tagProp = if ($null -ne $release) { $release.PSObject.Properties['tag_name'] } else { $null }
         if ($null -eq $tagProp -or [string]::IsNullOrWhiteSpace([string]$tagProp.Value)) {
             throw "Could not determine latest SSHBay release tag from $apiUrl."
@@ -168,7 +205,7 @@ param(
     $onlyDownload = Resolve-BoolSetting -Flag $DownloadOnlyFlag -EnvValue $env:SSHBAY_DOWNLOAD_ONLY
 
     $tmpDir = Join-Path ([System.IO.Path]::GetTempPath()) ('sshbay-install-' + [guid]::NewGuid().ToString('N'))
-    New-Item -ItemType Directory -Path $tmpDir -Force | Out-Null
+    New-Item -ItemType Directory -Path $tmpDir | Out-Null
 
     try {
         $sumsUrl = "$releasesUrl/download/$tag/SHA256SUMS.txt"
@@ -177,7 +214,7 @@ param(
         $assetPath = Join-Path $tmpDir $assetName
 
         Write-Host "Downloading SHA256SUMS.txt ($tag)..."
-        Invoke-WebRequest -Uri $sumsUrl -OutFile $sumsPath -UseBasicParsing -Headers @{ 'User-Agent' = 'sshbay-installer' }
+        [void](Invoke-CheckedWebRequest -Uri $sumsUrl -OutFile $sumsPath)
 
         $expectedHash = ''
         foreach ($line in @(Get-Content -LiteralPath $sumsPath)) {
@@ -188,8 +225,10 @@ param(
                 $candidateHash = $Matches[1].ToLowerInvariant()
                 $candidateName = $Matches[2].Trim()
                 if ($candidateName -ceq $assetName) {
+                    if (-not [string]::IsNullOrWhiteSpace($expectedHash) -and $expectedHash -cne $candidateHash) {
+                        throw "SHA256SUMS.txt for $tag contains conflicting checksum entries for $assetName."
+                    }
                     $expectedHash = $candidateHash
-                    break
                 }
             }
         }
@@ -198,7 +237,7 @@ param(
         }
 
         Write-Host "Downloading $assetName..."
-        Invoke-WebRequest -Uri $assetUrl -OutFile $assetPath -UseBasicParsing -Headers @{ 'User-Agent' = 'sshbay-installer' }
+        [void](Invoke-CheckedWebRequest -Uri $assetUrl -OutFile $assetPath)
 
         $actualHash = Get-Sha256Hex -FilePath $assetPath
         if ($actualHash -cne $expectedHash) {
@@ -218,6 +257,12 @@ param(
                 New-Item -ItemType Directory -Path $targetDir -Force | Out-Null
             }
             $destPath = Join-Path $targetDir $assetName
+            if (Test-Path -LiteralPath $destPath) {
+                $existingItem = Get-Item -LiteralPath $destPath -Force
+                if ($existingItem.Attributes -band [System.IO.FileAttributes]::ReparsePoint) {
+                    Remove-Item -LiteralPath $destPath -Force
+                }
+            }
             Copy-Item -LiteralPath $assetPath -Destination $destPath -Force
             Write-Host "Saved verified installer to $destPath"
             return

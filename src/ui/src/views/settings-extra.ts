@@ -43,6 +43,7 @@ export function renderLanguageRow(
       ),
     ),
   );
+  const langErr = el("div", { className: "banner err", style: "margin:0 16px 12px;", role: "alert", hidden: true });
   const langFileIn = el("input", {
     type: "file",
     accept: "application/json,.json",
@@ -51,26 +52,40 @@ export function renderLanguageRow(
       const f = langFileIn.files?.[0];
       langFileIn.value = "";
       if (!f) return;
-      void f.text().then((txt) => onImportLocale(txt));
+      langErr.hidden = true;
+      if (f.size > 1_048_576) {
+        langErr.textContent = "Language pack JSON exceeds 1 MiB size limit.";
+        langErr.hidden = false;
+        return;
+      }
+      void f.text().then((txt) => onImportLocale(txt)).catch((e) => {
+        langErr.textContent = e instanceof Error ? e.message : String(e);
+        langErr.hidden = false;
+      });
     },
   });
   return el(
     "div",
-    { className: "settings-row" },
-    langFileIn,
+    null,
     el(
       "div",
-      { className: "settings-meta" },
-      el("strong", null, t("settings.language")),
-      el("small", null, t("settings.languageDesc")),
+      { className: "settings-row" },
+      langFileIn,
+      el(
+        "div",
+        { className: "settings-meta" },
+        el("strong", null, t("settings.language")),
+        el("small", null, t("settings.languageDesc")),
+      ),
+      el(
+        "div",
+        { className: "settings-ctrl" },
+        sel,
+        el("button", { type: "button", className: "btn sm", onClick: () => triggerTextDownload("sshbay-lang-template.json", exportEnglishTemplateJson(), "application/json") }, t("settings.exportLang")),
+        el("button", { type: "button", className: "btn sm", onClick: () => langFileIn.click() }, t("settings.importLang")),
+      ),
     ),
-    el(
-      "div",
-      { className: "settings-ctrl" },
-      sel,
-      el("button", { type: "button", className: "btn sm", onClick: () => triggerTextDownload("sshbay-lang-template.json", exportEnglishTemplateJson(), "application/json") }, t("settings.exportLang")),
-      el("button", { type: "button", className: "btn sm", onClick: () => langFileIn.click() }, t("settings.importLang")),
-    ),
+    langErr,
   );
 }
 
@@ -168,7 +183,7 @@ export function renderUpdaterGroup(
         "div",
         { className: "settings-meta" },
         el("strong", null, "Signed GitHub Releases"),
-        el("small", null, `Current v${settings?.currentVersion ?? "0.1.1"}${lastChecked} · Verified via Ed25519 signature`),
+        el("small", null, `Current v${settings?.currentVersion ?? "0.1.2"}${lastChecked} · Verified via Ed25519 signature`),
       ),
       el(
         "div",
@@ -216,6 +231,11 @@ export function renderWorkspaceBackupGroup(
       fileIn.value = "";
       if (!f) return;
       err.hidden = true;
+      if (f.size > 8_388_608) {
+        err.textContent = "Workspace backup JSON exceeds 8 MiB size limit.";
+        err.hidden = false;
+        return;
+      }
       void f.text().then((txt) => cb.onImportBackup(txt)).catch((e) => {
         err.textContent = e instanceof Error ? e.message : String(e);
         err.hidden = false;
@@ -231,6 +251,9 @@ export function renderWorkspaceBackupGroup(
           "div",
           null,
           `Imported ${lastImport.serversImported} server(s), ${lastImport.snippetsImported} snippet(s), ${lastImport.presetsImported} preset(s)` +
+            (typeof lastImport.rdpProfilesImported === "number" && lastImport.rdpProfilesImported > 0
+              ? `, ${lastImport.rdpProfilesImported} RDP profile(s)`
+              : "") +
             (lastImport.serversSkipped > 0 ? ` (${lastImport.serversSkipped} duplicate skipped)` : "") +
             (lastImport.strippedSecretFields > 0 ? ` · Stripped ${lastImport.strippedSecretFields} secret field(s)` : "."),
         ),
@@ -249,7 +272,7 @@ export function renderWorkspaceBackupGroup(
         "div",
         { className: "settings-meta" },
         el("strong", null, "Secret-free JSON configuration backup"),
-        el("small", null, "Exports servers, notes, tags, custom snippets, tunnel presets, thresholds, and timezone. Passwords and tokens are never exported or imported."),
+        el("small", null, "Exports servers, notes, tags, custom snippets, tunnel presets, RDP profiles, thresholds, language, and timezone. Passwords and tokens are never exported or imported."),
       ),
       el(
         "div",

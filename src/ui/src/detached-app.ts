@@ -20,6 +20,7 @@ import { renderNetworkView } from "./views/network";
 import { createInitialProcessState } from "./views/processes-panel";
 import { renderRdpWorkspaceCard } from "./views/rdp-panel";
 import { TerminalController } from "./views/terminal";
+import { isTerminalSearchShortcut } from "./views/terminal-toolbar";
 
 export async function startDetachedApp(root: HTMLElement): Promise<void> {
   const params = parseDetachedParams();
@@ -95,12 +96,17 @@ export async function startDetachedApp(root: HTMLElement): Promise<void> {
     onResize: (sid, c, r) => { void api.resizeTerminal(sid, c, r).catch(() => {}); },
     onClose: (sid) => { void api.closeTerminal(sid).finally(() => termCtrl.remove(sid)); },
     onSaveSnippet: async (title, cat, cmd) => { await api.saveSnippet(title, cat, cmd); termCtrl.updateSnippets(await api.listSnippets()); },
-    onDeleteSnippet: async (id) => { await api.deleteSnippet(id); termCtrl.updateSnippets(await api.listSnippets()); },
+    onDeleteSnippet: async (id) => {
+      try { await api.deleteSnippet(id); termCtrl.updateSnippets(await api.listSnippets()); }
+      catch (err) { flash("err", errMsg(err), err); }
+    },
     onEnableShell: async () => {
       const p = detail?.snapshot.profile;
       if (!p) return;
-      await api.setAccess(p, { ...p.access, interactiveShell: true });
-      await loadAll();
+      try {
+        await api.setAccess(p, { ...p.access, interactiveShell: true });
+        await loadAll();
+      } catch (err) { flash("err", errMsg(err), err); }
     },
     onOpenAccess: () => { void api.dockToolPane(params.label).catch(() => {}); },
     onFlash: flash,
@@ -109,6 +115,20 @@ export async function startDetachedApp(root: HTMLElement): Promise<void> {
 
   const bodyWrap = el("main", { className: "detached-body", id: "main" }, noticeSlot, bodySlot, params.pane === "terminal" ? termCtrl.element() : null);
   root.replaceChildren(el("div", { className: "detached-shell" }, topbar, bodyWrap));
+
+  if (params.pane === "terminal") {
+    window.addEventListener(
+      "keydown",
+      (ev) => {
+        if (isTerminalSearchShortcut(ev)) {
+          ev.preventDefault();
+          ev.stopPropagation();
+          termCtrl.toggleSearch();
+        }
+      },
+      true,
+    );
+  }
 
   const renderTopbar = () => {
     const snap = detail?.snapshot ?? null;
@@ -365,18 +385,40 @@ export async function startDetachedApp(root: HTMLElement): Promise<void> {
       if (params.pane === "files") renderBody();
     } else if (event === "tunnels-changed" && params.pane === "network") {
       void api.listTunnels().then((list) => { tunnels = list; renderBody(); }).catch(() => {});
-    } else if (event === "rdp-sessions-changed" && params.pane === "network") {
-      void api.listRdpSessions().then((list) => { rdpSessions = Array.isArray(list) ? list : []; renderBody(); }).catch(() => {});
+    } else if ((event === "rdp-sessions-changed" || event === "rdp-profiles-changed") && params.pane === "network") {
+      void Promise.all([
+        api.listRdpProfiles().then((r) => (Array.isArray(r) ? r : rdpProfiles)).catch(() => rdpProfiles),
+        api.listRdpSessions().then((r) => (Array.isArray(r) ? r : rdpSessions)).catch(() => rdpSessions),
+      ]).then(([profs, sess]) => {
+        rdpProfiles = profs;
+        rdpSessions = sess;
+        renderBody();
+      });
+    } else if (event === "snippets-changed" && params.pane === "terminal") {
+      void api.listSnippets().then((snips) => termCtrl.updateSnippets(snips)).catch(() => {});
     } else if (event === "power-locked") {
       termCtrl.closeAllLocal();
       if (liveLogState.active) liveLogState.closedReason = "power-locked";
       flash("warn", "Active SSH sessions were closed because Windows locked or suspended.");
       void loadAll();
     } else if (event === "snapshot-changed" || event === "fleet-changed") {
+      const payloadServerId =
+        payload && typeof payload === "object" && typeof (payload as { serverId?: unknown }).serverId === "string"
+          ? (payload as { serverId: string }).serverId
+          : null;
+      if (event === "snapshot-changed" && payloadServerId && payloadServerId !== params.serverId) return;
       void Promise.allSettled([api.getServerDetail(params.serverId), api.listTags()]).then(([d, tg]) => {
         if (d.status === "fulfilled") detail = d.value;
         if (tg.status === "fulfilled") serverTags = tg.value;
-        renderBody();
+        const active = document.activeElement;
+        const editingForm =
+          (params.pane === "files" || params.pane === "network") &&
+          ((active instanceof HTMLElement &&
+            bodySlot.contains(active) &&
+            (active.tagName === "INPUT" || active.tagName === "SELECT" || active.tagName === "TEXTAREA")) ||
+            document.querySelector("dialog[open]") !== null);
+        if (editingForm) renderTopbar();
+        else renderBody();
       });
     }
   });

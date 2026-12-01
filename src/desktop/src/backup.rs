@@ -51,6 +51,7 @@ pub fn export_workspace_backup(store: &Store, prefs: &WorkspacePrefs, db_path: &
     let presets = prefs.list_tunnel_presets(None)?;
     let thresholds = prefs.get_thresholds()?;
     let timezone = get_meta_string(db_path, "ui_timezone")?.unwrap_or_else(|| "local".into());
+    let locale = get_meta_string(db_path, "ui_locale")?.unwrap_or_else(|| "en".into());
     let rdp_store = RdpStore::open(db_path)?;
     let rdp_profiles = rdp_store.list_profiles(None)?;
     let id_to_alias: std::collections::HashMap<&str, &str> = servers
@@ -111,8 +112,9 @@ pub fn export_workspace_backup(store: &Store, prefs: &WorkspacePrefs, db_path: &
     Ok(json!({
         "format": BACKUP_FORMAT,
         "version": 1,
-        "exportedAt": Utc::now().to_rfc3339(),
+        "exportedAt": Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
         "timezone": timezone,
+        "locale": locale,
         "alertThresholds": thresholds,
         "servers": server_entries,
         "rdpProfiles": rdp_entries,
@@ -169,6 +171,12 @@ pub fn import_workspace_backup(
     if let Some(tz) = obj.get("timezone").and_then(Value::as_str) {
         if tz == "local" || tz == "utc" {
             let _ = set_meta_string(db_path, "ui_timezone", tz);
+        }
+    }
+    if let Some(loc) = obj.get("locale").and_then(Value::as_str) {
+        let clean = loc.trim();
+        if !clean.is_empty() && clean.len() <= 24 && clean.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+            let _ = set_meta_string(db_path, "ui_locale", clean);
         }
     }
     if let Some(th_val) = obj.get("alertThresholds") {

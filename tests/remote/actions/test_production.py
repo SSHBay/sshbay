@@ -286,6 +286,71 @@ class ProductionActionTests(unittest.TestCase):
                                     "revision": ev["revision"]})
             self.assertEqual("accepted", accepted3["status"])
 
+    def test_contract_codes_and_production_apt_auto_mark_and_refresh_failure(self):
+        from contract import FAILURE_CODES
+        from production_apt import ProductionAptBackend
+        from unittest import mock
+
+        self.assertIn("unsafePayloadPath", FAILURE_CODES)
+        self.assertIn("invalidAptHooks", FAILURE_CODES)
+
+        class _FakePkg:
+            def __init__(self, version, auto):
+                self.installed = type("V", (), {"version": version})()
+                self.is_auto_installed = auto
+                self._pkg = type("P", (), {"current_state": 6})()
+
+        backend = object.__new__(ProductionAptBackend)
+        backend.pkg = type("Pkg", (), {"CURSTATE_INSTALLED": 6})()
+        backend.apt_policy = sample_policy()["apt"]
+        backend.holds = lambda cache: []
+        backend.sources_hash = lambda: "d" * 64
+        backend.require_clean_dpkg = lambda: None
+
+        # Refresh failure after apt-get update runs must raise DefiniteFailure (not EffectNotStarted).
+        refresh_baseline = {"aptSourcesSha256": "d" * 64, "dpkgStatusSha256": "e" * 64, "holds": []}
+        backend.inspect_refresh = lambda: dict(refresh_baseline)
+        with mock.patch("production_apt.run", side_effect=Rejected("commandFailed")):
+            with self.assertRaises(DefiniteFailure):
+                backend.perform_refresh({"baseline": refresh_baseline})
+
+        # Upgraded auto-installed library package must have apt-mark auto restored alongside added packages.
+        pkg_rows = [
+            {"name": "libssl3t64", "installedVersion": "3.0-1", "candidateVersion": "3.0-2", "held": False, "effect": "upgrade"},
+            {"name": "curl", "installedVersion": "8.0-1", "candidateVersion": "8.0-2", "held": False, "effect": "upgrade"},
+            {"name": "libextra1", "installedVersion": None, "candidateVersion": "1.0-1", "held": False, "effect": "add"},
+        ]
+        pkg_baseline = {"aptSourcesSha256": "d" * 64, "dpkgStatusSha256": "e" * 64, "holds": [], "packages": pkg_rows}
+        backend.inspect_packages = lambda targets: dict(pkg_baseline)
+        pre_cache = {"libssl3t64": _FakePkg("3.0-1", True), "curl": _FakePkg("8.0-1", False)}
+        post_cache = {
+            "libssl3t64": _FakePkg("3.0-2", True),
+            "curl": _FakePkg("8.0-2", False),
+            "libextra1": _FakePkg("1.0-1", True),
+        }
+        caches = iter([pre_cache, post_cache])
+        backend._open_readonly_cache = lambda: next(caches)
+        calls = []
+        with mock.patch("production_apt.run", side_effect=lambda cmd, **kw: calls.append(cmd) or ""):
+            backend.perform_packages({"targets": ["libssl3t64", "curl"], "baseline": pkg_baseline})
+        self.assertEqual(2, len(calls))
+        self.assertEqual(["/usr/bin/apt-mark", "auto", "--", "libextra1", "libssl3t64"], calls[1])
+
+    def test_local_probe_handles_http_exception_cleanly(self):
+        import http.client
+        from production_host import ProductionHost
+        from unittest import mock
+
+        host = object.__new__(ProductionHost)
+        host.allowed_local_probes = {"http://127.0.0.1:8080/healthz"}
+        fake_conn = mock.MagicMock()
+        fake_conn.getresponse.side_effect = http.client.BadStatusLine("garbage")
+        with mock.patch("http.client.HTTPConnection", return_value=fake_conn):
+            res = host.local_probe("http://127.0.0.1:8080/healthz")
+        self.assertFalse(res["ok"])
+        self.assertIsNone(res["statusCode"])
+        self.assertIn("garbage", res["detail"])
+
 
 if __name__ == "__main__":
     unittest.main()

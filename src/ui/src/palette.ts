@@ -1,6 +1,6 @@
 /** Fuzzy-search Command Palette (Ctrl+K) matching Raycast / Linear / PandaCode desktop UX. */
 
-import { el, icon } from "./dom";
+import { el, icon, showManagedModal } from "./dom";
 
 export interface PaletteItem {
   id: string;
@@ -96,6 +96,7 @@ export function openCommandPalette(items: PaletteItem[]): void {
     }
   });
 
+  let closeModal = () => {};
   const dialog = el(
     "dialog",
     { className: "modal palette-modal", "aria-label": "Command palette" },
@@ -103,14 +104,12 @@ export function openCommandPalette(items: PaletteItem[]): void {
       "div",
       { className: "modal-head" },
       el("div", { className: "row-actions" }, icon("search", 15), el("strong", null, "Command palette")),
-      el("button", { type: "button", className: "icon-btn", "aria-label": "Close", onClick: () => dialog.close() }, icon("close", 15)),
+      el("button", { type: "button", className: "icon-btn", "aria-label": "Close", onClick: () => closeModal() }, icon("close", 15)),
     ),
     el("div", { className: "modal-body" }, input, list),
   );
 
-  dialog.addEventListener("close", () => dialog.remove());
   renderList();
-  document.body.appendChild(dialog);
-  dialog.showModal();
+  closeModal = showManagedModal(dialog);
   input.focus();
 }

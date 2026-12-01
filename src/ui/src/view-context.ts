@@ -26,8 +26,6 @@ import type {
   ProWebhook,
   RdpProfile,
   RdpSessionInfo,
-  RemoteDirListing,
-  RemoteFilePreview,
   RetentionStatus,
   ServerAccess,
   ServerChecksDoc,
@@ -84,8 +82,6 @@ export interface RouterContext {
   scheduleTab: ScheduleInspectorTab;
   sshAgentReport: SshAgentInspectResult | null;
   sshAgentLoading: boolean;
-  remoteDir: RemoteDirListing | null;
-  remotePreview: RemoteFilePreview | null;
   filesLoading: boolean;
   commanderState: CommanderState;
   serverTags: Record<string, string>;
@@ -133,6 +129,7 @@ export interface RouterActions {
   loadFleet: () => Promise<void>;
   loadDetail: (id: string) => Promise<void>;
   loadSettings: () => Promise<void>;
+  loadWorkspacePrefs?: () => Promise<void>;
   loadTunnels: () => Promise<void>;
   loadDiagnostics: (id: string) => Promise<void>;
   openRemoteDir: (id: string, path: string) => Promise<void>;
@@ -193,8 +190,6 @@ export function createInitialContext(theme: ThemePref, timezone: TimezonePref = 
     metricRange: "1h",
     metricHistory: null,
     metricHistoryLoading: false,
-    remoteDir: null,
-    remotePreview: null,
     filesLoading: false,
     commanderState: createInitialCommanderState(),
     serverTags: {},
@@ -241,6 +236,9 @@ export function resetServerContext(ctx: RouterContext, serverId: string): void {
   ctx.serverId = serverId;
   ctx.detail = null;
   ctx.helperStatus = null;
+  ctx.helperLoading = false;
+  ctx.helperBusy = false;
+  ctx.helperSelected = [];
   ctx.helperResult = null;
   ctx.accessDraft = null;
   ctx.checks = null;
@@ -248,10 +246,10 @@ export function resetServerContext(ctx: RouterContext, serverId: string): void {
   ctx.localProbeUrl = null;
   ctx.localProbeBusy = false;
   ctx.hostDiag = null;
+  ctx.diagLoading = false;
   ctx.scheduleFirewall = null;
   ctx.scheduleLoading = false;
-  ctx.remoteDir = null;
-  ctx.remotePreview = null;
+  ctx.filesLoading = false;
   ctx.commanderState = createInitialCommanderState();
   ctx.metricHistory = null;
   ctx.metricHistoryLoading = false;

@@ -156,7 +156,7 @@ export function renderSettingsView(
         "div",
         { className: "settings-meta" },
         el("strong", null, "Port"),
-        el("small", null, "Any open port (1–65535), or 0 for automatic"),
+        el("small", null, "Port 1024 - 65535, or 0 for automatic"),
       ),
       el("div", { className: "settings-ctrl" }, portInput, applyPortBtn),
     ),
