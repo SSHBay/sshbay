@@ -316,7 +316,7 @@ export class TerminalController {
             entry.fit.fit();
             this.cb.onResize(entry.info.sessionId, entry.term.cols, entry.term.rows);
           } catch { /* ignore */ }
-          entry.term.focus();
+          if (this.searchStrip.element.hidden) entry.term.focus();
         });
       }
     }
