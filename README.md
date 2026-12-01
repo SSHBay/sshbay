@@ -157,6 +157,18 @@ node scripts/Capture-DocsScreenshots.mjs    # Refresh docs/assets/*.png
 
 ---
 
+## Code signing policy
+
+Free code signing provided by [SignPath.io](https://signpath.io/), certificate by [SignPath Foundation](https://signpath.org/).
+
+*Status note:* The initial `v0.1.0` Windows installers were published unsigned alongside verified `SHA256SUMS.txt` digests prior to SignPath onboarding; Authenticode-signed Windows releases begin once SignPath setup is active.
+
+- **Committers and reviewers:** [Rico Hehl (`@posido`)](https://github.com/posido) ([SSHBay Organization Owners](https://github.com/orgs/SSHBay/people))
+- **Approvers:** [Rico Hehl (`@posido`)](https://github.com/posido)
+- **Privacy policy:** This program will not transfer any information to other networked systems unless specifically requested by the user or the person installing or operating it. SSHBay connects only to SSH, HTTP health-check, and RDP targets configured by the user, and queries GitHub Releases for application updates only when triggered by the user. See [SECURITY.md](SECURITY.md) and the [Website Privacy Policy](https://sshbay.com/privacy/).
+
+---
+
 ## Editions & License
 
 The complete Open Source workspace is released under the [Apache License, Version 2.0](LICENSE) (with attribution and Section 6 trademark terms in [NOTICE](NOTICE)). A commercial **[SSHBay Pro](https://sshbay.com/pro)** edition is planned (`Milestone 4+` in a separate repository) to add fleet bulk operations, proactive monitoring/alerts, posture audits, long-term retention, client reporting, optional self-hosted 24/7 team monitoring, zero-knowledge E2EE sync, and shareable baseline packs on top of `sshbay_lib::extensions::SshbayExtension` without limiting or degrading any Open Source feature.
