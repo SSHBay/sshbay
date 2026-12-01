@@ -35,7 +35,7 @@
 
 </div>
 
-SSHBay connects via native OpenSSH (`ssh.exe`), trusts only host keys already pinned in `~/.ssh/known_hosts`, never asks for or stores a `sudo` password or SSH passphrase, and **never modifies `~/.ssh/config` or `~/.ssh/known_hosts`**. Version `0.1.0` targets Linux hosts (with full guided helper actions on Ubuntu LTS); multi-distro Linux and Windows server workflows are on the roadmap. Built with Tauri 2, Rust, SQLite, and plain TypeScript without a bundled Chromium runtime.
+SSHBay connects via native OpenSSH (`ssh.exe`), trusts only host keys already pinned in `~/.ssh/known_hosts`, never asks for or stores a `sudo` password or SSH passphrase, and **never modifies `~/.ssh/config` or `~/.ssh/known_hosts`**. Current `v0.1.x` releases target Linux hosts over SSH (with full guided helper actions on Ubuntu LTS) and include native RDP-over-SSH profiles for Windows and xrdp hosts; multi-distro Linux helpers and agentless Windows telemetry are on the roadmap. Built with Tauri 2, Rust, SQLite, and plain TypeScript without a bundled Chromium runtime.
 
 ![SSHBay Fleet Overview (Dark Theme)](docs/assets/fleet-dark.png)
 
@@ -55,7 +55,7 @@ irm https://sshbay.com/install.ps1 | iex
 curl -fsSL https://sshbay.com/install.sh | bash
 ```
 
-**Direct Windows downloads (`.exe` / `.msi`):** Prefer downloading an installer file directly? Grab either **`SSHBay_0.1.2_x64-setup.exe`** (per-user NSIS setup, no admin prompt required) or **`SSHBay_0.1.2_x64_en-US.msi`** (standard Windows Installer for `msiexec` and managed rollouts) alongside `SHA256SUMS.txt` from **[GitHub Releases](https://github.com/SSHBay/sshbay/releases)**. The `v0.1.2` installers ship unsigned with verified `SHA-256` checksums; Authenticode signing is scheduled for Milestone 5.
+**Direct Windows downloads (`.exe` / `.msi`):** Prefer downloading an installer file directly? Grab either **`SSHBay_0.1.2_x64-setup.exe`** (per-user NSIS setup, no admin prompt required) or **`SSHBay_0.1.2_x64_en-US.msi`** (per-machine `C:\Program Files\SSHBay\` Windows Installer for `msiexec` and managed rollouts) alongside `SHA256SUMS.txt` from **[GitHub Releases](https://github.com/SSHBay/sshbay/releases)**. The `v0.1.2` installers ship unsigned with verified `SHA-256` checksums; Authenticode signing is scheduled for Milestone 5.
 
 **Platform status:** Running `install.sh` inside WSL (or Git Bash) installs the Windows desktop app on your host today. Native macOS (`arm64` & `x64` `.dmg`) and Linux (`x86_64` & `aarch64` `.deb` / `.AppImage`) desktop builds are **Planned** ([Milestone 6 (`FUT-02`)](docs/FEATURE_ROADMAP.md#11-future-development-opportunities)).
 
@@ -82,7 +82,7 @@ $env:SSHBAY_FORMAT = "msi"; $env:SSHBAY_VERSION = "v0.1.2"; irm https://sshbay.c
 - **Workloads, containers, live logs & updates**: inspect systemd units, manage single-host Docker and Podman containers and Compose stacks (`up`/`restart`/`down`), stream live logs (`journalctl -f` / `docker logs -f`), and review APT package updates with a pre-check when the remote helper is not yet installed.
 - **Guided actions & 4-step helper setup wizard** showing OS compatibility (`Ubuntu LTS`), exact change plan and SHA-256 verification before anything runs through the root-owned allowlisted helper (`/usr/local/libexec/sshbay-action`), plus actionable 1-click error guidance across common SSH, tunnel, and helper error codes.
 - **Native terminal** (ConPTY + OpenSSH) with saved command snippets, **scrollback search (`Ctrl+Shift+F`)**, **side-by-side split view with opt-in Broadcast Input**, **drag-and-drop remote file upload**, and **transcript `.log.txt` export**.
-- **SSHBay Commander (Dual-Pane SFTP File Manager)**: keyboard-first Local <-> Remote and Remote <-> Remote manager (`F2`-`F8`, `Alt+Enter`, `Ctrl+T`/`Ctrl+W` tabs, `Ctrl+D` Directory Hotlist, `F3` Text/Hex Viewer, `chmod`, symlink inspection, and SHA-256 verified OpenSSH streaming transfers).
+- **SSHBay Commander (Dual-Pane SFTP File Manager)**: keyboard-first Local <-> Remote and Remote <-> Remote manager (`F2`, `F3`, `F5`-`F9`, `Alt+Enter`, `Ctrl+T`/`Ctrl+W` tabs, `Ctrl+D` Directory Hotlist, `F3` Text/Hex Viewer, `chmod`, symlink inspection, and SHA-256 verified OpenSSH streaming transfers).
 - **SSH tunnels & 1-click RDP-over-SSH (`OS-13`)**: start and stop loopback-only local (`-L`), remote (`-R`), and dynamic SOCKS5 (`-D`) forwards with local port-conflict preflight, JSON preset export/import, and unlimited native Windows RDP (`mstsc.exe`) profiles with automatic pinned SSH `-L` tunnel setup/teardown, strict NLA/TLS (`authentication level:i:2`), disabled drive redirection, zero stored passwords, and Activity Log tracking.
 - **Detachable multi-window tool panes (`OS-12`)**: pop out Terminal, SSHBay Commander, Live Logs, or Network & Tunnels into independent Tauri desktop windows and dock them back without dropping SSH connections.
 - **Backup attestations & workspace backup**: record backup artifacts/drills per server, and export/import **secret-free JSON workspace backups** (including servers, tags, snippets, tunnel presets, and RDP profiles while automatically stripping any secret fields).

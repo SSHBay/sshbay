@@ -5,7 +5,7 @@ export const EN_WAVE2_STRINGS: Record<string, string> = {
   "cmd.subtitle": "Dual-pane Local <-> Remote and Remote <-> Remote manager over pinned native OpenSSH with SHA-256 verification and drag-and-drop.",
   "cmd.modeRw": "Read/Write (Interactive shell)",
   "cmd.modeRo": "Read-Only (View)",
-  "cmd.roBanner": "Read-only mode: browsing, F3 Viewer, and downloads work under View. Enable Interactive shell in Access & checks for uploads (F5), move (F6), mkdir (F7), delete (F8), and chmod.",
+  "cmd.roBanner": "Read-only mode: browsing, F3 Viewer, and downloads work under View. Enable Interactive shell in Access & checks for uploads (F5), move (F6), rename (F2), mkdir (F7), delete (F8), and chmod.",
   "cmd.fnView": "View",
   "cmd.fnCopy": "Copy",
   "cmd.fnMove": "Move",

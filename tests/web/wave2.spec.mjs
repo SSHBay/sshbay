@@ -158,8 +158,17 @@ test("Stage 2A (UX-08): actionable error guidance for real Rust codes, modal foc
   const axeBanner = await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa"]).analyze();
   expect(axeBanner.violations).toEqual([]);
   await page.getByRole("button", { name: "Helper guide" }).click();
-  await expect(page.locator("dialog[open]")).toContainText("SSHBay Help & Guides");
-  await page.locator("dialog[open]").getByRole("button", { name: "Close" }).first().click();
+  const helpDialog = page.locator("dialog[open]");
+  await expect(helpDialog).toContainText("SSHBay Help & Guides");
+  await expect(helpDialog).toContainText("/etc/sshbay-actions/policy.json");
+  await expect(helpDialog).not.toContainText("/etc/sshbay/policy.json");
+  await helpDialog.getByRole("button", { name: "Files (Commander)" }).click();
+  await expect(helpDialog).toContainText("F9 (or Alt+Left / Alt+Right) switches panes");
+  await expect(helpDialog).toContainText("F2");
+  await expect(helpDialog).not.toContainText("Tab switches panes");
+  const axeHelp = await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa"]).analyze();
+  expect(axeHelp.violations).toEqual([]);
+  await helpDialog.getByRole("button", { name: "Close" }).first().click();
 
   // 3. Real Rust permission error (guidedAccessDenied) -> "Open Access & checks"
   nextPreviewError = { code: "guidedAccessDenied", message: "Guided actions disabled", status: 403 };

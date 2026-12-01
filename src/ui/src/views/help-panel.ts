@@ -21,7 +21,7 @@ const HELP_DOCS: HelpTopicDoc[] = [
   {
     id: "network",
     tab: "Network & tunnels",
-    title: "SSH tunnels (-L / -R / -D) & process signals",
+    title: "SSH tunnels (-L / -R / -D), RDP & host inspectors",
     intro: "SSHBay runs native ssh -N tunnels pinned to loopback (127.0.0.1) so internal server ports stay private.",
     recipes: [
       {
@@ -48,6 +48,10 @@ const HELP_DOCS: HelpTopicDoc[] = [
         summary: "Save unlimited RDP profiles on Fleet or Network & tunnels. SSHBay automatically connects your pinned SSH bastion, opens a loopback 127.0.0.1 -L tunnel, writes a user-DACL ephemeral .rdp file with strict NLA/TLS (authentication level 2, disabled drive redirection), delegates login to native Windows CredSSP with zero stored passwords, and tears down the tunnel when mstsc closes or Windows locks.",
         example: "ssh -N -L 127.0.0.1:13389:10.0.1.25:3389 user@bastion",
       },
+      {
+        heading: "Firewall (UFW), systemd timers & cron inspector (OS-10)",
+        summary: "Click Inspect timers, cron & UFW at the bottom of Network & tunnels for a read-only snapshot of structured UFW rules, systemd timer schedules, and cron jobs. Use Pop out in the desktop app to float Network & tunnels in its own window.",
+      },
     ],
   },
   {
@@ -62,7 +66,15 @@ const HELP_DOCS: HelpTopicDoc[] = [
       },
       {
         heading: "Safe Inspect & bounded Logs",
-        summary: "Inspect redacts sensitive environment variables (PASS, SECRET, TOKEN, KEY, AUTH) automatically. Logs support 60/200/500 tail lines, timestamps, and live text filtering.",
+        summary: "Inspect redacts sensitive environment variables (PASS, SECRET, TOKEN, KEY, AUTH) automatically. Logs support 60/120/200/500 tail lines, timestamps, and live text filtering.",
+      },
+      {
+        heading: "Live log streaming (-f) & Compose stack actions (OS-09)",
+        summary: "Click Follow live (-f) on any systemd unit or container to stream journalctl -f or docker/podman logs -f in real time (up to 2,000 buffered lines, 30-min cap) with live filtering, Pause/Resume, Auto-scroll, and Pop out. Under Containers & Stacks -> Compose stacks, run Up, Restart, or 2-click confirmed Down (requires Interactive shell).",
+      },
+      {
+        heading: "Two-step guided systemd restarts",
+        summary: "Allowlisted systemd units show Review restart when Guided actions and the root helper are active, opening a SHA-256 dry-run manifest in Change review before anything runs on the server.",
       },
     ],
   },
@@ -73,8 +85,16 @@ const HELP_DOCS: HelpTopicDoc[] = [
     intro: "Each tab runs Windows native OpenSSH inside ConPTY using your pinned ~/.ssh/known_hosts and ssh-agent.",
     recipes: [
       {
-        heading: "Shortcuts & split view",
-        summary: "Use Ctrl+Shift+F to search terminal output, Split to run two sessions side-by-side, and Saved snippets below the stage to insert or execute frequent commands.",
+        heading: "Search, fullscreen, transcript export & detached window",
+        summary: "Press Ctrl+Shift+F to search scrollback even while typing in the terminal, Export log to save a <alias>-<timestamp>.log.txt transcript, Full screen (F11 or Escape to exit) to maximize a pane, Pop out (OS-12) to float Terminal in a separate desktop window, or Ctrl+K to open the Command Palette.",
+      },
+      {
+        heading: "Split view & Broadcast input (OS-11)",
+        summary: "Open two or more sessions and click Split view to run panes side by side. Broadcast input stays off by default; when enabled, keystrokes and snippets go to both visible panes simultaneously with a Production alert banner whenever a Production server is included.",
+      },
+      {
+        heading: "Drag-and-drop upload & saved snippets",
+        summary: "Drop local files onto an active terminal pane to upload them with SHA-256 verification to a target remote folder (~ or /path, requires Interactive shell). In the snippet drawer below, Insert pastes a single-line command without pressing Enter so you can inspect arguments first; Run executes immediately.",
       },
     ],
   },
@@ -88,17 +108,21 @@ const HELP_DOCS: HelpTopicDoc[] = [
         heading: "Pinning an unknown host key once",
         summary: "SSHBay never silently accepts new or changed host keys. Run the printed ssh command once in your terminal to verify the fingerprint in ~/.ssh/known_hosts, then click Test SSH & agent.",
       },
+      {
+        heading: "Direct profiles, ProxyJump (-J) & Production tags",
+        summary: "Quick connect runs native ssh.exe with -F none and optional Jump host (-J) hop chains (verifying known_hosts on every hop) without editing ~/.ssh/config. Assign the Production environment tag in Add server or Access & checks to enable extra confirmation guards across Commander, Compose, Broadcast, and Change review, and store secret-free Operator notes per host on Overview.",
+      },
     ],
   },
   {
     id: "access",
     tab: "Access & Helper",
     title: "Least-privilege switches, PowerShell installer & root helper",
-    intro: "SSHBay separates read-only View, Interactive shell (terminal, process signals, container actions), and Guided actions (optional root helper).",
+    intro: "SSHBay separates read-only View, Interactive shell (terminal, containers/Compose, process signals, remote Commander writes), and Guided actions (optional root helper).",
     recipes: [
       {
         heading: "What the root action helper does (and does not need)",
-        summary: "Metrics, processes, files, tunnels, and the ConPTY terminal need no helper. Installing the root-owned /usr/local/libexec/sshbay-action script + /etc/sshbay/policy.json + /etc/sudoers.d/sshbay-actions enables two-step SHA-256 previewed restarts only for allowlisted units and pinned APT updates - without SSHBay ever capturing or storing your sudo password.",
+        summary: "Metrics, processes, files, tunnels, and the ConPTY terminal need no helper. Installing the root-owned /usr/local/libexec/sshbay-action wrapper + /usr/local/lib/sshbay-actions/ modules + /etc/sshbay-actions/policy.json + /etc/sudoers.d/sshbay-actions enables two-step SHA-256 previewed restarts only for allowlisted units and version-pinned APT updates (up to 20 packages, no removals or downgrades) - without SSHBay ever capturing or storing your sudo password.",
       },
       {
         heading: "What the PowerShell setup command does",
@@ -107,6 +131,10 @@ const HELP_DOCS: HelpTopicDoc[] = [
       {
         heading: "Loopback helper probes (OS-05)",
         summary: "Passing -LocalProbes 'http://127.0.0.1:8080/healthz' to the installer allowlists read-only localhost HTTP health checks inside the helper without exposing internal ports publicly.",
+      },
+      {
+        heading: "SSH-Agent key inspector (OS-10), HTTPS checks & backup attestations",
+        summary: "Inspect ssh-agent keys runs read-only ssh-add -L locally to list loaded public-key types and SHA-256 fingerprints without reading private keys. Enroll public HTTPS health endpoints (private/loopback IPs blocked) and up to 8 backup/restore-drill attestations per server below.",
       },
     ],
   },
@@ -117,12 +145,12 @@ const HELP_DOCS: HelpTopicDoc[] = [
     intro: "Manage Local <-> Remote and Remote <-> Remote directories over pinned native OpenSSH with SHA-256 verification, multi-tabs, breadcrumbs, quick filters, and drag-and-drop.",
     recipes: [
       {
-        heading: "Keyboard shortcuts (F2-F8, Alt+Enter, Ctrl+D)",
-        summary: "Tab switches panes, Space/Insert multi-selects with total byte sum, Ctrl+T/Ctrl+W manage tabs, Ctrl+D opens Directory Hotlist, F3 opens the Text/Hex Viewer with search, F5 copies/uploads/downloads, F6 moves, F7 creates folders, F8 deletes with root/$HOME protection, and Alt+Enter opens Properties & chmod.",
+        heading: "Keyboard shortcuts (F2, F3, F5-F9, Alt+Enter, Ctrl+D)",
+        summary: "F9 (or Alt+Left / Alt+Right) switches panes while Tab keeps standard keyboard focus navigation. Space/Insert multi-selects with byte sum, Backspace opens parent folder, Ctrl+T/Ctrl+W manage tabs, Ctrl+D opens Directory Hotlist, F2 (or Shift+F6) renames, F3 opens Text/Hex Viewer (Ctrl+F to search), F5 copies/uploads/downloads, F6 moves, F7 creates folders, F8 deletes, and Alt+Enter opens Properties, SHA-256 & chmod.",
       },
       {
         heading: "Permissions & safety",
-        summary: "Browsing, F3 Viewer, and downloads work under read-only View. Uploads, move, rename, mkdir, delete, and chmod require Interactive shell, with extra confirmation on Production servers.",
+        summary: "Browsing, F3 Viewer, and verified downloads work under read-only View. Uploads (F5), move (F6), rename (F2), mkdir (F7), delete (F8), and chmod require Interactive shell, with extra confirmation on Production servers. Local access to ~/.ssh and %LOCALAPPDATA%\\SSHBay (including via symlinks/junctions) is hard-blocked, and local filesystem actions stay restricted to the desktop app.",
       },
     ],
   },
@@ -135,6 +163,14 @@ const HELP_DOCS: HelpTopicDoc[] = [
       {
         heading: "Add any custom language pack",
         summary: "Click Export EN template in Settings -> Appearance, translate the strings JSON for any language code, and import it back via Import language JSON.",
+      },
+      {
+        heading: "Secret-free workspace backup & opt-in signed updates",
+        summary: "Export backup saves servers, Direct/ProxyJump settings, operator notes, tags, custom snippets, tunnel presets, RDP profiles, alert thresholds, language, and timezone to JSON while stripping any password, key, or token fields. Automatic startup update checks are off by default (zero background network calls unless checked manually or opted in).",
+      },
+      {
+        heading: "Loopback Web access (127.0.0.1) & desktop-only boundaries",
+        summary: "Browser Web access binds strictly to 127.0.0.1 and requires a rotatable 256-bit ephemeral token. Desktop-only operations (local Commander paths, launching mstsc.exe RDP, detaching windows, and installing app updates) are blocked in browser sessions.",
       },
     ],
   },

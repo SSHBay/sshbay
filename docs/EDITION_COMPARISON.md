@@ -19,7 +19,7 @@ Status values: `Implemented (OS)`, `Planned (OS)`, `Planned (Pro)`.
 
 | Capability | Open Source (Apache-2.0) | SSHBay Pro | Status |
 | --- | --- | --- | --- |
-| Server registry from `~/.ssh/config` aliases, search, environment tags | Yes (up to 128 servers) | Same | Implemented (OS) |
+| Server registry (4-way onboarding: `~/.ssh/config` + `Include` discovery, Direct OpenSSH `-F none` / `ProxyJump`, manual alias, CSV/JSON import), search, environment tags | Yes (up to 128 servers) | Same | Implemented (OS) |
 | Pinned host-key trust, per-server View / Guided actions / Shell permissions | Yes | Same | Implemented (OS) |
 | Fleet-wide bulk operations with staged rollout (canary, tag groups) | No | Yes | Planned (Pro) |
 | Client / project workspaces | No | Yes | Planned (Pro) |
@@ -87,6 +87,7 @@ Status values: `Implemented (OS)`, `Planned (OS)`, `Planned (Pro)`.
 | --- | --- | --- | --- |
 | Operation activity log (90-day local history) | Yes | Same | Implemented (OS) |
 | Manual backup and restore-drill attestations (up to 8 per server) | Yes | Same | Implemented (OS) |
+| Per-server operator notes & secret-free JSON workspace backup/restore | Yes | Same | Implemented (OS) |
 | Client-ready reports and exports (PDF / Markdown / CSV / JSON) | No | Yes | Planned (Pro) |
 
 ### Workspace and team
@@ -96,6 +97,7 @@ Status values: `Implemented (OS)`, `Planned (OS)`, `Planned (Pro)`.
 | Command palette (`Ctrl+K`), dark / light / system themes | Yes | Same | Implemented (OS) |
 | Multi-language Settings selector (extensible i18n catalogs across all languages) & built-in contextual help (`?` tunnel/workflow guides) | Yes | Same | Implemented (OS) |
 | Loopback-only "Serve in browser" with a 256-bit ephemeral token | Yes | Same | Implemented (OS) |
+| Signed, opt-in GitHub Releases updater (off by default, zero background phone-home) | Yes | Same (Pro channel) | Implemented (OS) |
 | Encrypted multi-device settings sync (E2EE), shared zero-secret baseline/policy packs | No | Yes | Planned (Pro) |
 | Self-hosted 24/7 headless monitor & team RBAC server + external HTTPS probes | No | Yes | Planned (Pro) |
 | Headless CLI and local automation API | Undecided | Undecided | Planned (needs owner decision) |

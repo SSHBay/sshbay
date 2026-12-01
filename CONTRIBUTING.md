@@ -48,7 +48,7 @@ Changes violating [SECURITY.md](SECURITY.md) will not be accepted:
 
 ## Local development & full verification
 
-Prerequisites: Rust (stable) + `cargo`, Node.js 22+, Python 3.10+, WebView2 (Windows 11), and `cargo install tauri-cli` for NSIS packaging.
+Prerequisites: Rust (stable) + `cargo`, Node.js 22+, Python 3.10+, WebView2 (Windows 11), and `cargo install tauri-cli` for NSIS (`.exe`) and WiX (`.msi`) packaging.
 
 Hot-reload UI work: `npm --prefix src/ui run dev`, then `cargo tauri dev` from `src/desktop`.
 
@@ -61,6 +61,7 @@ cargo clippy --manifest-path src/desktop/Cargo.toml --all-targets -- -D warnings
 cargo test --manifest-path src/desktop/Cargo.toml                                  # Rust backend tests
 python -m unittest discover -s tests/remote/actions -p "test_*.py"                 # Remote helper action tests
 python -m unittest discover -s tests/remote/checks -p "test_*.py"                  # Remote check tests
+pwsh -NoProfile -File tests/scripts/Install-SSHBay.Tests.ps1                       # Installer script SHA-256 & URL tests
 npm --prefix src/ui test                                                           # Playwright + axe-core (WCAG 2.2 AA)
 ./scripts/Check-ReleaseGates.ps1 -Release                                          # Line limit, URL, hygiene & license audit
 ```

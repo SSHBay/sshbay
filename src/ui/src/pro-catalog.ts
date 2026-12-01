@@ -81,7 +81,7 @@ export const PRO_HIGHLIGHTS: ProHighlight[] = [
 export const EDITION_COMPARISON: ComparisonRow[] = [
   {
     area: "Server registry & OpenSSH trust",
-    openSource: "Up to 128 servers via ~/.ssh/config aliases, tags, strict pinned known_hosts, per-server capability gates",
+    openSource: "Up to 128 servers via ~/.ssh/config auto-discovery, Direct OpenSSH (-F none / ProxyJump), manual aliases & CSV/JSON import, tags, strict pinned known_hosts, per-server capability gates",
     pro: "Client/project workspaces & encrypted BYO-storage workspace sync",
     proStatus: "planned",
   },

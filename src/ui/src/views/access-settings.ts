@@ -150,9 +150,9 @@ export function renderAccessView(data: AccessViewData, cb: AccessCallbacks): HTM
     "section",
     { className: "card" },
     el("div", { className: "card-head" }, el("h2", null, "Permissions"), savePermBtn),
-    permRow("View", "Live metrics, workloads, bounded logs, and APT package evidence.", draft.view, (v) => { draft.view = v; syncSave(); }),
-    permRow("Guided actions", "Two-step previewed systemd restarts and version-pinned APT upgrades.", draft.guidedActions, (v) => { draft.guidedActions = v; syncSave(); }),
-    permRow("Interactive shell", "Native ConPTY OpenSSH terminal inheriting your SSH account permissions.", draft.interactiveShell, (v) => { draft.interactiveShell = v; syncSave(); }),
+    permRow("View", "Live metrics, history, workloads, bounded & live (-f) logs, APT inventory, host inspectors, and read-only Commander browsing/downloads.", draft.view, (v) => { draft.view = v; syncSave(); }),
+    permRow("Guided actions", "Two-step SHA-256 previewed systemd restarts and version-pinned APT upgrades via /usr/local/libexec/sshbay-action.", draft.guidedActions, (v) => { draft.guidedActions = v; syncSave(); }),
+    permRow("Interactive shell", "Native ConPTY SSH terminal, container & Compose actions, process signals, remote Commander writes, and drag-and-drop uploads.", draft.interactiveShell, (v) => { draft.interactiveShell = v; syncSave(); }),
     el("p", { className: "muted" }, "Toggling Guided actions or Interactive shell keeps live monitoring connected as long as View stays enabled."),
   );
 

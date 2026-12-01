@@ -39,12 +39,14 @@ Click **Add server** (or choose directly from the empty-fleet screen):
    - Click **Add** for one host or select multiple hosts and click **Import selected**.
 
 2. **Quick Connect (Direct OpenSSH Profile)**
-   - Enter `Host`, `User`, `Port`, and optional `IdentityFile`, or paste an existing command like:
+   - Enter `Host`, `User`, `Port`, optional `IdentityFile`, and optional `Jump host -J` (`ProxyJump`), or paste an existing command like:
      ```powershell
-     ssh -p 2222 -i ~/.ssh/id_ed25519 ops@203.0.113.10
+     ssh -J bastion@203.0.113.2 -p 2222 -i ~/.ssh/id_ed25519 ops@203.0.113.10
      ```
      and click **Parse**.
+   - Click **Test SSH & agent** to verify handshake latency, `known_hosts` pinning, and local Windows `ssh-agent` keys before saving.
    - Direct profiles pass explicit `-F none` options to native `ssh.exe` and **never modify `~/.ssh/config`**.
+   - Keep **Allow interactive SSH terminal** checked if you want terminal, container/Compose actions, process signals, and remote Commander writes enabled right away (you can change permissions anytime under **Access & checks**).
 
 3. **OpenSSH Alias (Manual)**
    - Enter a display name and literal `Host` alias from `~/.ssh/config`.
@@ -75,17 +77,30 @@ Confirm the server's key fingerprint when prompted, then exit and click **Connec
 
 ## 5. Optional: Ubuntu Guided Action Helper
 
-Live monitoring, workloads, package inventory, diagnostics, file browser, tunnels, and ConPTY terminal work out of the box with a normal SSH account (`View` and `Interactive shell` permissions).
+Live monitoring, 1h/24h/7d history charts, systemd/Docker/Podman workloads and Compose stacks, live log streaming (`-f`), package inventory, ports/UFW/timers/cron and local `ssh-agent` inspectors, **SSHBay Commander** (dual-pane SFTP), SSH tunnels (`-L`/`-R`/`-D`), 1-click **RDP-over-SSH** (`OS-13`), detachable multi-window panes (**Pop out**), and the native ConPTY terminal work out of the box with a normal SSH account (`View` and `Interactive shell` permissions).
 
-To enable **two-step previewed systemd service restarts** and **version-pinned APT upgrades** on an Ubuntu host:
+To enable **two-step previewed systemd service restarts** and **version-pinned APT upgrades** (up to 20 packages per operation, no removals or downgrades) on an Ubuntu LTS host:
 
 1. Connect the server in SSHBay.
 2. Open **Access & checks**, enable **Guided actions**, and click **Save permissions**.
-3. Under **Production action helper**, select the specific systemd services you want allowlisted and click **Install / update helper** (or run the printed PowerShell setup command if interactive `sudo` is needed).
+3. Under **Guided action helper setup wizard**, select the specific systemd services you want allowlisted and click **Install action helper** (or **Update helper allowlist** when updating; run the printed PowerShell setup command if interactive `sudo` is needed).
+4. Optional loopback checks (`OS-05`): pass `-LocalProbes 'http://127.0.0.1:8080/healthz'` to `Install-UbuntuProductionActions.ps1` to allowlist read-only localhost HTTP probes inside `/etc/sshbay-actions/policy.json`.
 
 ---
 
-## 6. Local Data & Loopback Web Access
+## 6. Shortcuts & Built-in Guides
 
-- All settings, profiles, alert thresholds, tunnel presets, and metric rollups live locally in `%LOCALAPPDATA%\SSHBay\control.sqlite3`.
-- Optional **Serve in browser** (**Settings → Web access**) binds strictly to `127.0.0.1` and requires an ephemeral 256-bit token.
+- **Built-in Help:** Click **Help** in the top bar for the searchable guide modal, or expand the inline **Guide** drawer on each view.
+- **Command Palette:** Press `Ctrl+K` anywhere (including inside the terminal) to jump to servers, views, settings, or saved RDP profiles.
+- **Terminal:** Press `Ctrl+Shift+F` for scrollback search, use **Split view** + opt-in **Broadcast input** across two panes, drag and drop local files onto a terminal pane for SHA-256 verified upload, or click **Export log** to save `.log.txt`.
+- **SSHBay Commander:** Press `F9` (or `Alt+Left` / `Alt+Right`) to switch panes while `Tab` keeps standard keyboard focus navigation. Use `F2` (or `Shift+F6`) rename, `F3` Text/Hex Viewer (`Ctrl+F` search), `F5` copy/transfer, `F6` move, `F7` mkdir, `F8` delete, `Alt+Enter` Properties/SHA-256/`chmod`, `Ctrl+T`/`Ctrl+W` tabs, `Ctrl+D` Directory Hotlist, and `Backspace` parent folder.
+- **Multi-window panes:** Click **Pop out** on Terminal, SSHBay Commander, Live Logs, or Network & tunnels to float the pane in its own desktop window and **Dock back** without dropping SSH connections.
+
+---
+
+## 7. Local Data, Backups & Loopback Web Access
+
+- All settings, profiles, operator notes, tags, alert thresholds, tunnel presets, RDP profiles, and metric rollups live locally in `%LOCALAPPDATA%\SSHBay\control.sqlite3`.
+- **Workspace backup & restore (`Settings -> Workspace backup & restore`):** Export and import secret-free JSON backups (passwords, passphrases, keys, and tokens are stripped automatically).
+- **Signed application updates (`Settings -> Application updates`):** Off by default so SSHBay makes zero background update requests unless you check manually or opt in.
+- **Serve in browser (`Settings -> Web access`):** Binds strictly to `127.0.0.1` with a rotatable 256-bit ephemeral token. Desktop-only operations (local Commander paths, launching `mstsc.exe`, detaching windows, Web Access config changes, and installing app updates) stay blocked in browser sessions.

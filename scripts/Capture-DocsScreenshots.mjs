@@ -89,7 +89,16 @@ function buildMockHandler() {
 
   return (cmd, args) => {
     if (cmd === "list_fleet") return servers;
-    if (cmd === "list_terminals" || cmd === "list_tunnels" || cmd === "list_tunnel_presets" || cmd === "get_extensions") return [];
+    if (
+      cmd === "list_terminals" ||
+      cmd === "list_tunnels" ||
+      cmd === "list_tunnel_presets" ||
+      cmd === "get_extensions" ||
+      cmd === "list_detached_panes" ||
+      cmd === "list_rdp_profiles" ||
+      cmd === "list_rdp_sessions" ||
+      cmd === "list_log_streams"
+    ) return [];
     if (cmd === "list_ssh_aliases") return ["prod-web-01", "db-primary", "analytics-eu"];
     if (cmd === "discover_ssh_hosts") {
       return [
@@ -122,7 +131,7 @@ function buildMockHandler() {
     if (cmd === "get_alert_thresholds") return { cpuPercent: 85, memoryPercent: 85, diskPercent: 85 };
     if (cmd === "get_web_access") return { enabled: false, running: false, configuredPort: 47323, activePort: null, bindAddress: "127.0.0.1", url: null, token: null, connectedClients: 0, lastError: null };
     if (cmd === "get_retention") return { rawMetricHours: 24, minuteAggregateDays: 7, operationDays: 90, cleanupIntervalMinutes: 5, state: "ready", lastCleanupAt: now, rawSamples: 0, minuteBuckets: 36, walReclaimed: true, permanentReplayMarkers: true };
-    if (cmd === "get_edition_info") return { edition: "open-source", editionName: "SSHBay Open Source", license: "Apache-2.0", version: "0.1.0", proUrl: "https://sshbay.com/pro", isPlaceholderUrl: false };
+    if (cmd === "get_edition_info") return { edition: "open-source", editionName: "SSHBay Open Source", license: "Apache-2.0", version: "0.1.2", proUrl: "https://sshbay.com/pro", isPlaceholderUrl: false };
     return { ok: true };
   };
 }

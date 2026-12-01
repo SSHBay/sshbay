@@ -4,6 +4,15 @@ All notable changes to **SSHBay Open Source** will be documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+- **Terminal scrollback search focus (`src/ui/src/views/terminal.ts`):** Avoided stealing focus back to `xterm.js` inside `onShow` `requestAnimationFrame` when the terminal search strip is open.
+- **In-app Help & Access permission descriptions (`src/ui/src/views/help-panel.ts`, `src/ui/src/views/access-settings.ts`, `src/ui/src/i18n-en-wave2.ts`):** Corrected the root action helper policy path to `/etc/sshbay-actions/policy.json`, corrected SSHBay Commander pane-switching and rename shortcuts (`F9` / `Alt+Left`/`Alt+Right` and `F2` instead of `Tab`), expanded contextual guides across Workloads, Terminal, Network, Fleet, Access, and Settings, and updated `Access & checks` permission descriptions for Wave 2 features.
+
+### Changed
+- Aligned `README.md`, `docs/QUICKSTART.md`, `SECURITY.md`, `CONTRIBUTING.md`, `docs/EDITION_COMPARISON.md`, `docs/ARCHITECTURE_DECISIONS.md`, `docs/FEATURE_ROADMAP.md`, `src/ui/src/pro-catalog.ts`, and `scripts/Capture-DocsScreenshots.mjs` with shipped `v0.1.2` and Wave 2 capabilities and security guards.
+
 ## [0.1.2] - 2026-12-01
 
 ### Fixed
