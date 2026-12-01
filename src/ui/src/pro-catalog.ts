@@ -21,7 +21,7 @@ export const FALLBACK_EDITION_INFO: EditionInfo = {
   edition: "open-source",
   editionName: "SSHBay Open Source",
   license: "Apache-2.0",
-  version: "0.1.0",
+  version: "0.1.1",
   proUrl: "https://sshbay.com/pro",
   isPlaceholderUrl: false,
 };

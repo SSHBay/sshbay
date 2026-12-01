@@ -168,7 +168,7 @@ export function renderUpdaterGroup(
         "div",
         { className: "settings-meta" },
         el("strong", null, "Signed GitHub Releases"),
-        el("small", null, `Current v${settings?.currentVersion ?? "0.1.0"}${lastChecked} · Verified via Ed25519 signature`),
+        el("small", null, `Current v${settings?.currentVersion ?? "0.1.1"}${lastChecked} · Verified via Ed25519 signature`),
       ),
       el(
         "div",

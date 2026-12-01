@@ -4,6 +4,13 @@ All notable changes to **SSHBay Open Source** will be documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.1] - 2026-12-01
+
+### Fixed
+- Windows `.msi` installer (`Error 1317` on `%LOCALAPPDATA%\SSHBay\scripts`): added `NT AUTHORITY\SYSTEM` (`S-1-5-18`) and `BUILTIN\Administrators` (`S-1-5-32-544`) alongside the current user in the protected local data DACL (`src/desktop/src/acl.rs`), and added a WiX `SetDirectory` fragment (`src/desktop/wix/per-machine-installdir.wxs`) so per-machine `.msi` installs target `C:\Program Files\SSHBay\` instead of inheriting a per-user NSIS `%LOCALAPPDATA%` path.
+- One-line PowerShell installer (`scripts/install.ps1` and WSL launch path in `scripts/install.sh`): replaced `Start-Process -Wait` with `$proc.WaitForExit()` so Windows PowerShell 5.1 returns and removes its temporary folder as soon as setup exits, even when `sshbay.exe` is launched at the end of installation, and accepted MSI exit code `3010` (`ERROR_SUCCESS_REBOOT_REQUIRED`).
+- Set `icons/sshbay.ico` as the NSIS installer and uninstaller icon in `src/desktop/tauri.conf.json`.
+
 ## [0.1.0] - 2026-11-30
 
 ### Added

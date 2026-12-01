@@ -18,7 +18,7 @@ To install the `.msi` package instead of the per-user NSIS `.exe` setup:
 $env:SSHBAY_FORMAT = "msi"; irm https://sshbay.com/install.ps1 | iex
 ```
 
-Prefer a direct file download? Download **`SSHBay_0.1.0_x64-setup.exe`** (NSIS) or **`SSHBay_0.1.0_x64_en-US.msi`** (WiX) alongside `SHA256SUMS.txt` from [GitHub Releases](https://github.com/SSHBay/sshbay/releases). From WSL, `curl -fsSL https://sshbay.com/install.sh | bash` verifies and launches the Windows installer on your host. Native macOS and Linux desktop builds are **Planned** (`Milestone 6`).
+Prefer a direct file download? Download **`SSHBay_0.1.1_x64-setup.exe`** (NSIS) or **`SSHBay_0.1.1_x64_en-US.msi`** (WiX) alongside `SHA256SUMS.txt` from [GitHub Releases](https://github.com/SSHBay/sshbay/releases). From WSL, `curl -fsSL https://sshbay.com/install.sh | bash` verifies and launches the Windows installer on your host. Native macOS and Linux desktop builds are **Planned** (`Milestone 6`).
 
 ---
 
