@@ -3,6 +3,7 @@
 use crate::error::{AppError, AppResult};
 use crate::ssh::{acquire_pinned_known_hosts, is_valid_host, resolve_alias, resolve_binding, run_ssh, ssh_executable, SshAliasBinding};
 use crate::ssh_discovery::{discover_ssh_config_hosts, validate_direct_config, DirectSshConfig};
+use crate::ssh_kex::{classify_connection_kex, probe_client_kex_capabilities, SshKexDiagnostic};
 use crate::ssh_proxyjump::find_known_host_lines_for_endpoint;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
@@ -26,6 +27,7 @@ pub struct SshConnectionDiagnostic {
     pub ubuntu_supported: bool,
     pub detail: String,
     pub remediation: Option<String>,
+    pub kex: SshKexDiagnostic,
 }
 
 pub fn validate_proxy_jump(raw: &str) -> AppResult<String> {
@@ -85,7 +87,8 @@ pub async fn test_connection_spec(
     alias: &str,
     direct: Option<DirectSshConfig>,
 ) -> AppResult<SshConnectionDiagnostic> {
-    let _ = ssh_executable()?;
+    let ssh_bin = ssh_executable()?;
+    let client_kex = probe_client_kex_capabilities(&ssh_bin).await;
     let (agent_available, agent_key_count) = probe_ssh_agent().await;
     let validated_direct = direct.as_ref().map(validate_direct_config).transpose()?;
     let binding = match validated_direct {
@@ -99,6 +102,8 @@ pub async fn test_connection_spec(
                 direct: Some(d),
                 proxy_jump: None,
                 jump_hops: vec![],
+                identity_override: None,
+                user_override: None,
             })
             .await?
         }
@@ -129,6 +134,7 @@ pub async fn test_connection_spec(
                 "Run OpenSSH once in your terminal to verify and pin the fingerprint: ssh {}",
                 if binding.direct.is_some() { format!("-p {} {}@{}", binding.port, binding.account, binding.host) } else { binding.alias.clone() }
             )),
+            kex: classify_connection_kex(&client_kex, None),
         });
     }
 
@@ -149,6 +155,7 @@ pub async fn test_connection_spec(
         Ok(res) if res.exit_code == 0 && res.host_key.is_some() => {
             let (distro_id, distro_pretty) = parse_os_release_kv(&res.stdout);
             let ubuntu = distro_id.as_deref() == Some("ubuntu");
+            let kex = classify_connection_kex(&client_kex, Some(&res.stderr));
             Ok(SshConnectionDiagnostic {
                 reachable: true,
                 latency_ms,
@@ -162,22 +169,27 @@ pub async fn test_connection_spec(
                 ubuntu_supported: ubuntu,
                 detail: "Verified OpenSSH batch authentication and pinned host identity succeeded.".into(),
                 remediation: None,
+                kex,
             })
         }
-        Ok(res) => Ok(SshConnectionDiagnostic {
-            reachable: false,
-            latency_ms,
-            resolved_account: Some(binding.account.clone()),
-            resolved_endpoint: Some(binding.endpoint()),
-            known_hosts_status: known_status,
-            agent_available,
-            agent_key_count,
-            distro_id: None,
-            distro_pretty: None,
-            ubuntu_supported: false,
-            detail: format!("OpenSSH exited with code {} during key authentication.", res.exit_code),
-            remediation: Some("Verify ssh-agent has your key loaded or specify an IdentityFile (-i), and verify jump host reachability.".into()),
-        }),
+        Ok(res) => {
+            let kex = classify_connection_kex(&client_kex, Some(&res.stderr));
+            Ok(SshConnectionDiagnostic {
+                reachable: false,
+                latency_ms,
+                resolved_account: Some(binding.account.clone()),
+                resolved_endpoint: Some(binding.endpoint()),
+                known_hosts_status: known_status,
+                agent_available,
+                agent_key_count,
+                distro_id: None,
+                distro_pretty: None,
+                ubuntu_supported: false,
+                detail: format!("OpenSSH exited with code {} during key authentication.", res.exit_code),
+                remediation: Some("Verify ssh-agent has your key loaded or specify an IdentityFile (-i), and verify jump host reachability.".into()),
+                kex,
+            })
+        }
         Err(err) => Ok(SshConnectionDiagnostic {
             reachable: false,
             latency_ms,
@@ -191,6 +203,7 @@ pub async fn test_connection_spec(
             ubuntu_supported: false,
             detail: err.message,
             remediation: Some("Verify host reachability, firewall rules, ProxyJump hop, and known_hosts key pinning.".into()),
+            kex: classify_connection_kex(&client_kex, None),
         }),
     }
 }

@@ -64,14 +64,32 @@ pub async fn dispatch_tools(state: Arc<AppState>, cmd: &str, args: Value) -> Opt
         }
         "export_workspace_backup" => {
             let db_path = state.data_dir.join("control.sqlite3");
-            Some(backup::export_workspace_backup(&state.store, &state.prefs, &db_path))
+            let sections: backup::BackupSections = if args.is_null() {
+                backup::BackupSections::all()
+            } else if let Some(sec) = args.get("sections") {
+                serde_json::from_value(sec.clone()).unwrap_or_default()
+            } else {
+                serde_json::from_value(args).unwrap_or_default()
+            };
+            Some(backup::export_workspace_backup_selective(&state.store, &state.prefs, &db_path, &sections))
         }
         "import_workspace_backup" => {
             let db_path = state.data_dir.join("control.sqlite3");
-            let res = backup::import_workspace_backup(&state.store, &state.prefs, &db_path, args)
+            let (raw_backup, sections, conflict_mode) = if let Some(inner) = args.get("backup") {
+                let sec: backup::BackupSections = args
+                    .get("sections")
+                    .and_then(|v| serde_json::from_value(v.clone()).ok())
+                    .unwrap_or_default();
+                let mode = args.get("conflictMode").and_then(Value::as_str).unwrap_or("skip").to_string();
+                (inner.clone(), sec, mode)
+            } else {
+                (args, backup::BackupSections::all(), "skip".to_string())
+            };
+            let res = backup::import_workspace_backup_selective(&state.store, &state.prefs, &db_path, raw_backup, &sections, &conflict_mode)
                 .map(|r| serde_json::to_value(r).unwrap_or(Value::Null));
             if res.is_ok() {
                 state.emit("fleet-changed", json!({}));
+                state.emit("identities-changed", json!({}));
                 state.emit("rdp-profiles-changed", json!({}));
                 state.emit("snippets-changed", json!({}));
             }
@@ -79,12 +97,7 @@ pub async fn dispatch_tools(state: Arc<AppState>, cmd: &str, args: Value) -> Opt
         }
         "get_ui_prefs" => {
             let db_path = state.data_dir.join("control.sqlite3");
-            let res = (|| {
-                let tz = storage_v3::get_meta_string(&db_path, "ui_timezone")?.unwrap_or_else(|| "local".into());
-                let locale = storage_v3::get_meta_string(&db_path, "ui_locale")?.unwrap_or_else(|| "en".into());
-                Ok(json!({ "timezone": tz, "locale": locale }))
-            })();
-            Some(res)
+            Some(read_ui_prefs_json(&db_path))
         }
         "set_ui_prefs" => {
             #[derive(Deserialize)]
@@ -92,6 +105,10 @@ pub async fn dispatch_tools(state: Arc<AppState>, cmd: &str, args: Value) -> Opt
             struct Input {
                 timezone: Option<String>,
                 locale: Option<String>,
+                theme: Option<String>,
+                terminal_font_size: Option<u16>,
+                commander_hotlist: Option<Value>,
+                custom_locales: Option<Value>,
             }
             let input: Input = match parse(args) { Ok(v) => v, Err(e) => return Some(Err(e)) };
             let db_path = state.data_dir.join("control.sqlite3");
@@ -109,9 +126,38 @@ pub async fn dispatch_tools(state: Arc<AppState>, cmd: &str, args: Value) -> Opt
                     }
                     storage_v3::set_meta_string(&db_path, "ui_locale", clean)?;
                 }
-                let tz = storage_v3::get_meta_string(&db_path, "ui_timezone")?.unwrap_or_else(|| "local".into());
-                let locale = storage_v3::get_meta_string(&db_path, "ui_locale")?.unwrap_or_else(|| "en".into());
-                Ok(json!({ "timezone": tz, "locale": locale }))
+                if let Some(ref th) = input.theme {
+                    if !matches!(th.as_str(), "dark" | "light" | "system") {
+                        return Err(AppError::bad_request("invalidTheme", "Theme must be dark, light, or system."));
+                    }
+                    storage_v3::set_meta_string(&db_path, "ui_theme", th)?;
+                }
+                if let Some(sz) = input.terminal_font_size {
+                    if !(10..=24).contains(&sz) {
+                        return Err(AppError::bad_request("invalidFontSize", "Terminal font size must be between 10 and 24."));
+                    }
+                    storage_v3::set_meta_string(&db_path, "ui_terminal_font_size", &sz.to_string())?;
+                }
+                if let Some(ref hot) = input.commander_hotlist {
+                    let arr = hot.as_array().ok_or_else(|| AppError::bad_request("invalidHotlist", "Commander hotlist must be an array."))?;
+                    if arr.len() > 64 {
+                        return Err(AppError::bad_request("invalidHotlist", "Commander hotlist supports up to 64 entries."));
+                    }
+                    let encoded = serde_json::to_string(arr).map_err(|e| AppError::internal(e.to_string()))?;
+                    storage_v3::set_meta_string(&db_path, "commander_hotlist", &encoded)?;
+                }
+                if let Some(ref packs) = input.custom_locales {
+                    let map = packs.as_object().ok_or_else(|| AppError::bad_request("invalidLocale", "Custom locales must be an object."))?;
+                    if map.len() > 16 {
+                        return Err(AppError::bad_request("invalidLocale", "Up to 16 custom language packs are supported."));
+                    }
+                    let encoded = serde_json::to_string(map).map_err(|e| AppError::internal(e.to_string()))?;
+                    if encoded.len() > 512 * 1024 {
+                        return Err(AppError::bad_request("invalidLocale", "Custom language packs exceed size limit."));
+                    }
+                    storage_v3::set_meta_string(&db_path, "ui_custom_locales", &encoded)?;
+                }
+                read_ui_prefs_json(&db_path)
             })();
             Some(res)
         }
@@ -270,6 +316,29 @@ pub async fn dispatch_tools(state: Arc<AppState>, cmd: &str, args: Value) -> Opt
         }
         _ => None,
     }
+}
+
+fn read_ui_prefs_json(db_path: &std::path::Path) -> AppResult<Value> {
+    let tz = storage_v3::get_meta_string(db_path, "ui_timezone")?.unwrap_or_else(|| "local".into());
+    let locale = storage_v3::get_meta_string(db_path, "ui_locale")?.unwrap_or_else(|| "en".into());
+    let theme = storage_v3::get_meta_string(db_path, "ui_theme")?.unwrap_or_else(|| "dark".into());
+    let term_font = storage_v3::get_meta_string(db_path, "ui_terminal_font_size")?
+        .and_then(|v| v.parse::<u16>().ok())
+        .unwrap_or(13);
+    let hotlist: Value = storage_v3::get_meta_string(db_path, "commander_hotlist")?
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_else(|| json!([]));
+    let custom_locales: Value = storage_v3::get_meta_string(db_path, "ui_custom_locales")?
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_else(|| json!({}));
+    Ok(json!({
+        "timezone": tz,
+        "locale": locale,
+        "theme": theme,
+        "terminalFontSize": term_font,
+        "commanderHotlist": hotlist,
+        "customLocales": custom_locales,
+    }))
 }
 
 fn default_tail() -> u16 { 120 }

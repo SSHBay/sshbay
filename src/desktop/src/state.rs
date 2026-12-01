@@ -3,6 +3,7 @@ use crate::actions::ActionManager;
 use crate::commander_transfer::TransferManager;
 use crate::error::AppResult;
 use crate::extensions::{ExtensionContext, ExtensionRegistry, SshbayExtension};
+use crate::identity_store::IdentityStore;
 use crate::log_stream::LogStreamManager;
 use crate::observations::ObservationManager;
 use crate::rdp::RdpManager;
@@ -29,6 +30,7 @@ pub struct AppState {
     pub actions: Arc<ActionManager>,
     pub terminals: Arc<TerminalManager>,
     pub tunnels: Arc<TunnelManager>,
+    pub identity_store: Arc<IdentityStore>,
     pub rdp_store: Arc<RdpStore>,
     pub rdp: Arc<RdpManager>,
     pub transfers: Arc<TransferManager>,
@@ -94,6 +96,7 @@ impl AppState {
             events_tx.clone(),
         ));
         tunnels.set_teardown_epoch(teardown_epoch.clone());
+        let identity_store = Arc::new(IdentityStore::open(&db_path)?);
         let rdp_store = Arc::new(RdpStore::open(&db_path)?);
         let rdp = Arc::new(RdpManager::new(
             data_dir.clone(),
@@ -104,6 +107,7 @@ impl AppState {
             events_tx.clone(),
         ));
         rdp.set_teardown_epoch(teardown_epoch.clone());
+        rdp.set_hooks(identity_store.clone(), extensions.clone(), prefs.clone());
         let transfers = Arc::new(TransferManager::new(
             data_dir.clone(),
             store.clone(),
@@ -135,6 +139,7 @@ impl AppState {
             actions,
             terminals,
             tunnels,
+            identity_store,
             rdp_store,
             rdp,
             transfers,

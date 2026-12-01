@@ -1,11 +1,14 @@
 <#
 .SYNOPSIS
-Runs offline SSHBay pre-release verification gates (line limits, URL placeholder, hygiene, gitignore/private-tree, licenses).
+Runs offline SSHBay pre-release verification gates (line limits, URL placeholder, hygiene, gitignore/private-tree, docs/version parity, licenses).
 .PARAMETER Release
-Fails the run if a placeholder `.example` URL is still configured or private files remain in the tree.
+Fails the run if a placeholder `.example` URL is still configured, private files remain in the tree, or CHANGELOG.md lacks a dated section for the current version.
+.PARAMETER ExpectedTag
+Optional Git tag (e.g. `v0.1.2`) that must match `v<Cargo.toml version>`. Auto-detected from `GITHUB_REF` on tag pushes.
 #>
 param(
-    [switch]$Release
+    [switch]$Release,
+    [string]$ExpectedTag = ""
 )
 
 Set-StrictMode -Version Latest
@@ -140,7 +143,7 @@ if (-not (Test-Path -LiteralPath $signScript -PathType Leaf) -or -not (Test-Path
     }
 }
 
-# 4c. Version parity across Cargo.toml, tauri.conf.json, and pro-catalog.ts
+# 4c. Version parity across Cargo.toml, Cargo.lock, tauri.conf.json, UI fallbacks, screenshot script, and GitHub docs
 $cargoVerMatch = [regex]::Match((Get-Content (Join-Path $repoRoot "src/desktop/Cargo.toml") -Raw), '(?m)^version\s*=\s*"([^"]+)"')
 $tauriVer = (Get-Content (Join-Path $repoRoot "src/desktop/tauri.conf.json") -Raw | ConvertFrom-Json).version
 $catalogVerMatch = [regex]::Match((Get-Content (Join-Path $repoRoot "src/ui/src/pro-catalog.ts") -Raw), 'version:\s*"([^"]+)"')
@@ -150,6 +153,45 @@ if ($cargoVer -and $cargoVer -eq $tauriVer -and $cargoVer -eq $catalogVer) {
     Pass "Version parity verified across Cargo.toml, tauri.conf.json, and pro-catalog.ts ($cargoVer)."
 } else {
     Fail "Version mismatch: Cargo.toml=$cargoVer, tauri.conf.json=$tauriVer, pro-catalog.ts=$catalogVer"
+}
+
+$prepareScript = Join-Path $PSScriptRoot "Prepare-ReleaseVersion.ps1"
+if (-not (Test-Path -LiteralPath $prepareScript -PathType Leaf)) {
+    Fail "Missing release version sync script: scripts/Prepare-ReleaseVersion.ps1."
+} elseif ($cargoVer) {
+    $syncCheckOut = & pwsh -NoProfile -File $prepareScript -RepoRoot $repoRoot -Version $cargoVer -CheckOnly 2>&1
+    if ($LASTEXITCODE -ne 0) {
+        Fail ("Version/docs parity check failed: " + (($syncCheckOut | Out-String).Trim()))
+    } else {
+        Pass "Cargo.lock, Capture-DocsScreenshots.mjs, README.md, QUICKSTART.md, and ARCHITECTURE_DECISIONS.md match $cargoVer."
+    }
+
+    $settingsExtraText = Get-Content (Join-Path $repoRoot "src/ui/src/views/settings-extra.ts") -Raw
+    if ($settingsExtraText -match 'FALLBACK_EDITION_INFO\.version' -and $settingsExtraText -notmatch '\?\?\s*"0\.\d+\.\d+"') {
+        Pass "settings-extra.ts uses FALLBACK_EDITION_INFO.version without a hardcoded version fallback."
+    } else {
+        Fail "settings-extra.ts must use FALLBACK_EDITION_INFO.version instead of a hardcoded version fallback."
+    }
+
+    if ([string]::IsNullOrWhiteSpace($ExpectedTag) -and -not [string]::IsNullOrWhiteSpace($env:GITHUB_REF) -and $env:GITHUB_REF -match '^refs/tags/(v.+)$') {
+        $ExpectedTag = $Matches[1]
+    }
+    if (-not [string]::IsNullOrWhiteSpace($ExpectedTag)) {
+        if ($ExpectedTag -ceq "v$cargoVer") {
+            Pass "Git release tag ($ExpectedTag) matches Cargo.toml version ($cargoVer)."
+        } else {
+            Fail "Git release tag ($ExpectedTag) does not match Cargo.toml version (v$cargoVer)."
+        }
+    }
+
+    if ($Release) {
+        $changelogOut = & pwsh -NoProfile -File $prepareScript -RepoRoot $repoRoot -Version $cargoVer -ExtractChangelog 2>&1
+        if ($LASTEXITCODE -ne 0) {
+            Fail ("CHANGELOG.md release section check failed for ${cargoVer}: " + (($changelogOut | Out-String).Trim()))
+        } else {
+            Pass "CHANGELOG.md contains non-empty dated release notes for $cargoVer."
+        }
+    }
 }
 
 # 4d. GitHub Actions workflow script-injection guard (no untrusted ${{ github.* }} directly inside run: blocks)

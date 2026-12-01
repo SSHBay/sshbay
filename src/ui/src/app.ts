@@ -6,7 +6,7 @@ import { handleBackendEvent, openPaletteFromBridge, type EventBridge } from "./a
 import { hydrateAppTerminals, loadFleetData, loadServerDetail, type LoaderHost } from "./app-loaders";
 import * as appOps from "./app-ops";
 import * as appOpsExtra from "./app-ops-extra";
-import { checkUpdateOp } from "./app-tools";
+import { checkUpdateOp, exportSnippetsCatalogOp, importSnippetsCatalogOp } from "./app-tools";
 import type { ThemePref, ViewId } from "./chrome";
 import { initCommanderIfNeeded, loadTab } from "./commander-ops";
 import {
@@ -77,6 +77,9 @@ export class App {
         try { await api.deleteSnippet(id); await this.reloadSnippets(); }
         catch (err) { this.flash("err", errMsg(err), err); }
       },
+      onExportSnippets: () => exportSnippetsCatalogOp((t, m, e) => this.flash(t, m, e)),
+      onImportSnippets: (txt) => importSnippetsCatalogOp(txt, () => this.reloadSnippets(), (t, m, e) => this.flash(t, m, e)),
+      onFontSizeChange: (sz) => { this.ctx.terminalFontSize = sz; void api.setUiPrefs({ terminalFontSize: sz }).catch(() => {}); },
       onEnableShell: () => appOps.enableInteractiveShellOp(this.opsHost()),
       onOpenAccess: () => this.navigate("access"),
       onDetach: () => { if (this.ctx.serverId) void detachPaneOp(this.detachHost(), "terminal", this.ctx.serverId); },
@@ -267,6 +270,7 @@ export class App {
     return {
       serverId: id, connected: snap?.connection.state === "connected",
       interactiveShell: Boolean(snap?.profile.access.interactiveShell), isProd: isProductionTag(this.ctx.serverTags[id]),
+      defaultRemoteDir: snap?.profile.sshOptions?.defaultRemoteDir,
       state: this.ctx.commanderState, render: () => this.renderBody(),
       flash: (t: "ok" | "err" | "warn", m: string, e?: unknown) => this.flash(t, m, e),
       quickDownload: (rp: string) => this.downloadRemoteFile(id, rp),
@@ -287,7 +291,7 @@ export class App {
   }
 
   private loadSettings(): Promise<void> {
-    return loadAppSettings(this.ctx);
+    return loadAppSettings(this.ctx).then(() => { this.terminalCtrl.setFontSize(this.ctx.terminalFontSize); });
   }
 
   private async openProUrl(): Promise<void> {
@@ -343,6 +347,7 @@ export class App {
   private setTheme(theme: ThemePref): void {
     this.ctx.theme = theme;
     this.applyTheme();
+    void api.setUiPrefs({ theme }).catch(() => {});
     this.render();
   }
 

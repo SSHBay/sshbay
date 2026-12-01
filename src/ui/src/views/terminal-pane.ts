@@ -15,12 +15,15 @@ export interface MountedTerminal {
   observer: ResizeObserver;
   fontSize: number;
   fullscreen: boolean;
+  exited: boolean;
   fsBtn: HTMLButtonElement;
 }
 
 export interface MountTerminalHooks {
   isProd: (serverId: string) => boolean;
   canUpload: (serverId: string) => boolean;
+  initialFontSize?: number;
+  onFontSizeChange?: (size: number) => void;
   onFlash: (tone: "ok" | "err" | "warn", text: string, err?: unknown) => void;
   onWrite: (sessionId: string, data: string) => void;
   onResize: (sessionId: string, cols: number, rows: number) => void;
@@ -44,10 +47,12 @@ export function adjustTerminalFont(
   delta: number,
   label: HTMLElement,
   onResize: (cols: number, rows: number) => void,
+  onFontSizeChange?: (size: number) => void,
 ): void {
-  entry.fontSize = Math.max(11, Math.min(22, entry.fontSize + delta));
+  entry.fontSize = Math.max(10, Math.min(24, entry.fontSize + delta));
   entry.term.options.fontSize = entry.fontSize;
   label.textContent = `${entry.fontSize} px`;
+  onFontSizeChange?.(entry.fontSize);
   try {
     entry.fit.fit();
     onResize(entry.term.cols, entry.term.rows);
@@ -60,7 +65,7 @@ export function createMountedTerminal(
   hooks: MountTerminalHooks,
 ): { entry: MountedTerminal; doFit: () => void } {
   const isProd = hooks.isProd(info.serverId);
-  const fontSize = 14;
+  const fontSize = Math.max(10, Math.min(24, hooks.initialFontSize ?? 14));
   const term = new Terminal({
     cursorBlink: !window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches,
     fontSize,
@@ -101,7 +106,7 @@ export function createMountedTerminal(
         "aria-label": "Decrease terminal font size",
         title: "Decrease font size",
         onClick: () => {
-          if (entryRef) adjustTerminalFont(entryRef, -1, fontLabel, (c, r) => hooks.onResize(info.sessionId, c, r));
+          if (entryRef) adjustTerminalFont(entryRef, -1, fontLabel, (c, r) => hooks.onResize(info.sessionId, c, r), hooks.onFontSizeChange);
         },
       }, "A-"),
       fontLabel,
@@ -111,7 +116,7 @@ export function createMountedTerminal(
         "aria-label": "Increase terminal font size",
         title: "Increase font size",
         onClick: () => {
-          if (entryRef) adjustTerminalFont(entryRef, 1, fontLabel, (c, r) => hooks.onResize(info.sessionId, c, r));
+          if (entryRef) adjustTerminalFont(entryRef, 1, fontLabel, (c, r) => hooks.onResize(info.sessionId, c, r), hooks.onFontSizeChange);
         },
       }, "A+"),
       fsBtn,
@@ -129,7 +134,9 @@ export function createMountedTerminal(
   hooks.stageSlotEl.appendChild(shell);
   term.open(viewport);
   term.attachCustomKeyEventHandler((ev) => !(isTerminalSearchShortcut(ev) || isPaletteShortcut(ev)));
-  term.onData((data) => hooks.onWrite(info.sessionId, data));
+  term.onData((data) => {
+    if (!entryRef?.exited) hooks.onWrite(info.sessionId, data);
+  });
 
   const doFit = () => {
     try {
@@ -141,7 +148,7 @@ export function createMountedTerminal(
   observer.observe(viewport);
   shell.addEventListener("pointerdown", () => hooks.onPointerFocusPane(info.sessionId));
 
-  const entry: MountedTerminal = { info, term, fit, shell, viewport, observer, fontSize, fullscreen: false, fsBtn };
+  const entry: MountedTerminal = { info, term, fit, shell, viewport, observer, fontSize, fullscreen: false, exited: false, fsBtn };
   entryRef = entry;
 
   const setFullscreen = (next: boolean) => {

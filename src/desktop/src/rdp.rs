@@ -4,12 +4,15 @@
 
 use crate::action_types::{ChangeOperation, OperationEvent};
 use crate::error::{AppError, AppResult};
+use crate::extensions::{ExtensionContext, ExtensionRegistry, RdpAuditEvent};
+use crate::identity_store::IdentityStore;
 use crate::observations::ObservationManager;
 use crate::rdp_file::{
-    build_hardened_rdp_content, focus_process_window, resolve_mstsc_executable,
+    build_hardened_rdp_content_with_extra, focus_process_window, resolve_mstsc_executable,
     sweep_ephemeral_rdp_dir, write_ephemeral_rdp_file,
 };
 use crate::rdp_store::{RdpProfile, RdpStore};
+use crate::snippets::WorkspacePrefs;
 use crate::storage::{ServerProfile, Store};
 use crate::tunnels::TunnelManager;
 use chrono::Utc;
@@ -123,6 +126,8 @@ impl Drop for LaunchGuard {
     }
 }
 
+type RdpHooks = (Arc<IdentityStore>, Arc<ExtensionRegistry>, Arc<WorkspacePrefs>);
+
 pub struct RdpManager {
     data_dir: PathBuf,
     store: Arc<Store>,
@@ -133,6 +138,7 @@ pub struct RdpManager {
     sessions: Arc<Mutex<HashMap<String, ActiveRdpSession>>>,
     launching: Arc<Mutex<HashSet<String>>>,
     teardown_epoch: Mutex<Arc<AtomicU64>>,
+    hooks: Mutex<Option<RdpHooks>>,
 }
 
 impl RdpManager {
@@ -155,7 +161,17 @@ impl RdpManager {
             sessions: Arc::new(Mutex::new(HashMap::new())),
             launching: Arc::new(Mutex::new(HashSet::new())),
             teardown_epoch: Mutex::new(Arc::new(AtomicU64::new(0))),
+            hooks: Mutex::new(None),
         }
+    }
+
+    pub fn set_hooks(
+        &self,
+        identities: Arc<IdentityStore>,
+        extensions: Arc<ExtensionRegistry>,
+        prefs: Arc<WorkspacePrefs>,
+    ) {
+        *self.hooks.lock().unwrap() = Some((identities, extensions, prefs));
     }
 
     pub fn set_teardown_epoch(&self, epoch: Arc<AtomicU64>) {
@@ -198,7 +214,18 @@ impl RdpManager {
         }
         let _launch_guard = LaunchGuard { set: self.launching.clone(), key: profile_id.to_string() };
 
-        let profile = self.rdp_store.get_profile(profile_id)?;
+        let mut profile = self.rdp_store.get_profile(profile_id)?;
+        let hooks = self.hooks.lock().unwrap().clone();
+        if let (Some(ref id_ref), Some((ref id_store, _, _))) = (&profile.identity_profile_id, &hooks) {
+            if let Ok(ident) = id_store.get(id_ref) {
+                if ident.kind == "rdp" {
+                    if profile.username.is_none() { profile.username = ident.username; }
+                    if profile.domain.is_none() { profile.domain = ident.domain; }
+                    if ident.auth_mode == "restrictedAdmin" { profile.restricted_admin = true; }
+                    if ident.auth_mode == "smartcard" { profile.smartcards = true; }
+                }
+            }
+        }
         let mstsc = resolve_mstsc_executable()?;
         let mut ev_rx = self.events_tx.subscribe();
 
@@ -230,7 +257,15 @@ impl RdpManager {
             };
 
         let session_id = Uuid::new_v4().to_string();
-        let content = match build_hardened_rdp_content(&profile, &connect_host, connect_port) {
+        let (ext_ctx, augment) = match &hooks {
+            Some((_, ext, prefs)) => {
+                let ctx = ExtensionContext::new(self.data_dir.clone(), self.store.clone(), prefs.clone(), self.events_tx.clone());
+                let aug = ext.augment_rdp_launch(&ctx, &profile);
+                (Some((ctx, ext.clone())), aug)
+            }
+            None => (None, Default::default()),
+        };
+        let content = match build_hardened_rdp_content_with_extra(&profile, &connect_host, connect_port, &augment.extra_directives) {
             Ok(c) => c,
             Err(e) => {
                 if let Some(ref tid) = tunnel_id {
@@ -307,6 +342,21 @@ impl RdpManager {
         };
         let mut op = build_rdp_operation(&session_id, &profile, bastion_profile.as_ref(), &connect_address, start_detail);
         persist_op(&self.store, &self.events_tx, &op);
+        if let Some((ctx, ext)) = ext_ctx {
+            ext.notify_rdp_session_started(ctx, RdpAuditEvent {
+                session_id: session_id.clone(),
+                profile_id: profile.id.clone(),
+                profile_name: profile.name.clone(),
+                target_host: profile.target_host.clone(),
+                target_port: profile.target_port,
+                bastion_alias: bastion_profile.as_ref().map(|b| b.alias.clone()),
+                gateway_hostname: augment.gateway_label,
+                username: profile.username.clone(),
+                auth_level: profile.auth_level,
+                drive_redirection: profile.drive_redirection,
+                started_at: info.started_at.clone(),
+            });
+        }
 
         let (kill_tx, kill_rx) = oneshot::channel::<&'static str>();
         self.sessions.lock().unwrap().insert(

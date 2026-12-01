@@ -1,3 +1,6 @@
+export * from "./types-wave3";
+import type { SshKexDiagnostic } from "./types-wave3";
+
 export interface ExtensionDescriptor {
   id: string;
   name: string;
@@ -64,6 +67,7 @@ export interface SshConnectionDiagnostic {
   ubuntuSupported: boolean;
   detail: string;
   remediation: string | null;
+  kex?: SshKexDiagnostic;
 }
 
 export interface RemoteFileDownloadResult {
@@ -75,10 +79,17 @@ export interface RemoteFileDownloadResult {
 
 export interface WorkspaceBackupImportResult {
   serversImported: number;
+  serversUpdated?: number;
   serversSkipped: number;
+  identitiesImported?: number;
+  identitiesUpdated?: number;
   snippetsImported: number;
+  snippetsUpdated?: number;
   presetsImported: number;
   rdpProfilesImported?: number;
+  rdpProfilesUpdated?: number;
+  checksImported?: number;
+  hotlistImported?: number;
   strippedSecretFields: number;
 }
 
@@ -279,11 +290,26 @@ export interface RdpProfile {
   localPort: number;
   username: string | null;
   domain: string | null;
-  screenMode: "windowed" | "fullscreen" | string;
+  screenMode: "windowed" | "fullscreen" | "multimon" | string;
   width: number;
   height: number;
+  resizeMode: "dynamic" | "smartSizing" | "scrollbars" | string;
+  colorDepth: number;
+  scaleFactor: number;
+  authLevel: 1 | 2 | number;
+  restrictedAdmin: boolean;
   adminSession: boolean;
   clipboard: boolean;
+  audioPlayback: "off" | "local" | "remote" | string;
+  microphone: boolean;
+  printers: boolean;
+  smartcards: boolean;
+  keyboardHook: "fullscreen" | "local" | "remote" | string;
+  driveRedirection: boolean;
+  experienceProfile: "auto" | "broadband" | "lowBandwidth" | string;
+  autoReconnect: boolean;
+  notes?: string | null;
+  identityProfileId?: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -296,11 +322,26 @@ export interface RdpProfileInput {
   localPort: number;
   username: string | null;
   domain: string | null;
-  screenMode: "windowed" | "fullscreen";
+  screenMode: "windowed" | "fullscreen" | "multimon";
   width: number;
   height: number;
+  resizeMode?: "dynamic" | "smartSizing" | "scrollbars";
+  colorDepth?: number;
+  scaleFactor?: number;
+  authLevel?: 1 | 2;
+  restrictedAdmin?: boolean;
   adminSession: boolean;
   clipboard: boolean;
+  audioPlayback?: "off" | "local" | "remote";
+  microphone?: boolean;
+  printers?: boolean;
+  smartcards?: boolean;
+  keyboardHook?: "fullscreen" | "local" | "remote";
+  driveRedirection?: boolean;
+  experienceProfile?: "auto" | "broadband" | "lowBandwidth";
+  autoReconnect?: boolean;
+  notes?: string | null;
+  identityProfileId?: string | null;
 }
 
 export interface RdpSessionInfo {

@@ -7,7 +7,7 @@ use crate::collectors::{
 use crate::error::{AppError, AppResult};
 use crate::extensions::MetricAlertEvent;
 use crate::observations_poll::poll_loop;
-use crate::ssh::{acquire_pinned_known_hosts, resolve_profile, SshAliasBinding};
+use crate::ssh::{acquire_pinned_known_hosts, resolve_profile_with_identity, SshAliasBinding};
 use crate::storage::{ServerProfile, Store, VerifiedTarget};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -176,7 +176,7 @@ impl ObservationManager {
         }
         self.emit_change(server_id);
 
-        let binding = match resolve_profile(&profile).await {
+        let binding = match resolve_profile_with_identity(&profile, self.store.db_path()).await {
             Ok(b) => b,
             Err(err) => {
                 self.record_failure_if_current(server_id, &attempt_id, &err);

@@ -43,10 +43,18 @@ jobs:
           python -m unittest discover -s tests/remote/checks -p "test_*.py"
           pwsh -NoProfile -File ./tests/scripts/Install-SSHBay.Tests.ps1
           pwsh -NoProfile -File ./tests/scripts/Sign-WindowsArtifact.Tests.ps1
+          pwsh -NoProfile -File ./tests/scripts/Prepare-ReleaseVersion.Tests.ps1
 
       - name: Verify release gates before packaging
         shell: pwsh
-        run: pwsh -NoProfile -File ./scripts/Check-ReleaseGates.ps1 -Release
+        env:
+          RELEASE_TAG: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || '' }}
+        run: |
+          if (-not [string]::IsNullOrWhiteSpace($env:RELEASE_TAG)) {
+            pwsh -NoProfile -File ./scripts/Check-ReleaseGates.ps1 -Release -ExpectedTag $env:RELEASE_TAG
+          } else {
+            pwsh -NoProfile -File ./scripts/Check-ReleaseGates.ps1 -Release
+          }
 
       - name: Prepare Windows code-signing toolchain
         shell: pwsh
@@ -215,6 +223,30 @@ jobs:
             throw "Failed to upload SHA256SUMS.txt to release $env:RELEASE_TAG after 3 attempts."
           }
 
+      - name: Populate GitHub Release notes from CHANGELOG.md
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          $version = $env:RELEASE_TAG.TrimStart('v')
+          $notesFile = Join-Path $env:RUNNER_TEMP 'release-notes.md'
+          pwsh -NoProfile -File ./scripts/Prepare-ReleaseVersion.ps1 -ExtractChangelog -Version $version -OutFile $notesFile
+          $updated = $false
+          for ($attempt = 1; $attempt -le 3; $attempt++) {
+            gh release edit "$env:RELEASE_TAG" --notes-file $notesFile
+            if ($LASTEXITCODE -eq 0) {
+              $updated = $true
+              break
+            }
+            Write-Warning "gh release edit attempt $attempt failed; retrying in 5s..."
+            Start-Sleep -Seconds 5
+          }
+          if (-not $updated) {
+            throw "Failed to populate release notes for $env:RELEASE_TAG after 3 attempts."
+          }
+
       - name: Attest build provenance
         if: startsWith(github.ref, 'refs/tags/')
         uses: actions/attest@v4
@@ -223,3 +255,55 @@ jobs:
             src/desktop/target/release/bundle/nsis/*.exe
             src/desktop/target/release/bundle/msi/*.msi
             src/desktop/target/release/bundle/SHA256SUMS.txt
+
+      - name: Dispatch release sync payload to SSHBay/sshbay-web
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: pwsh
+        env:
+          WEB_REPO_DISPATCH_TOKEN: ${{ secrets.WEB_REPO_DISPATCH_TOKEN }}
+          WEB_REPO: ${{ vars.SSHBAY_WEB_REPO || 'SSHBay/sshbay-web' }}
+          RELEASE_TAG: ${{ github.ref_name }}
+          SSHBAY_SIGN_MODE: ${{ vars.SSHBAY_SIGN_MODE || 'disabled' }}
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:WEB_REPO_DISPATCH_TOKEN)) {
+            Write-Host "[SKIP] Secret WEB_REPO_DISPATCH_TOKEN is not configured; run 'pnpm run sync:release -- --tag $env:RELEASE_TAG' in sshbay-web."
+            exit 0
+          }
+          $bundleRoot = "src/desktop/target/release/bundle"
+          $exe = Get-ChildItem (Join-Path $bundleRoot "nsis") -Filter "*.exe" -File -ErrorAction Stop | Select-Object -First 1
+          $msi = Get-ChildItem (Join-Path $bundleRoot "msi") -Filter "*.msi" -File -ErrorAction Stop | Select-Object -First 1
+          if (-not $exe -or -not $msi) {
+            throw "Expected both .exe and .msi installers under $bundleRoot before dispatching to $env:WEB_REPO."
+          }
+          $exeHash = (Get-FileHash $exe.FullName -Algorithm SHA256).Hash.ToUpperInvariant()
+          $msiHash = (Get-FileHash $msi.FullName -Algorithm SHA256).Hash.ToUpperInvariant()
+          $mode = ([string]$env:SSHBAY_SIGN_MODE).Trim().ToLowerInvariant()
+          $signed = $mode -notin @('', 'disabled', 'none')
+          $payload = @{
+            event_type = 'sshbay-release'
+            client_payload = @{
+              tag = $env:RELEASE_TAG
+              version = $env:RELEASE_TAG.TrimStart('v')
+              releaseDate = [DateTime]::UtcNow.ToString('yyyy-MM-dd')
+              signed = $signed
+              draft = $true
+              exe = @{
+                name = $exe.Name
+                bytes = [int64]$exe.Length
+                sha256 = $exeHash
+              }
+              msi = @{
+                name = $msi.Name
+                bytes = [int64]$msi.Length
+                sha256 = $msiHash
+              }
+            }
+          } | ConvertTo-Json -Depth 6 -Compress
+          $headers = @{
+            Authorization = "Bearer $env:WEB_REPO_DISPATCH_TOKEN"
+            Accept = 'application/vnd.github+json'
+            'X-GitHub-Api-Version' = '2022-11-28'
+            'User-Agent' = 'sshbay-release-workflow'
+          }
+          Invoke-RestMethod -Method Post -Uri "https://api.github.com/repos/$env:WEB_REPO/dispatches" -Headers $headers -ContentType 'application/json' -Body $payload | Out-Null
+          Write-Host "[OK] Dispatched sshbay-release ($env:RELEASE_TAG) to $env:WEB_REPO."

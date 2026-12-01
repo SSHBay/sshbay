@@ -72,7 +72,7 @@ test("OS-13: native RDP profiles (bastion -L and direct), 1-click launch/focus/d
   await mountStaticAndApi(page, (cmd, args) => {
     calls.push({ cmd, args });
     if (cmd === "list_fleet") return [snap];
-    if (cmd === "discover_ssh_hosts" || cmd === "list_snippets" || cmd === "list_terminals" || cmd === "list_tunnels" || cmd === "list_tunnel_presets" || cmd === "get_extensions" || cmd === "list_detached_panes" || cmd === "list_log_streams") return [];
+    if (cmd === "discover_ssh_hosts" || cmd === "list_snippets" || cmd === "list_terminals" || cmd === "list_tunnels" || cmd === "list_tunnel_presets" || cmd === "get_extensions" || cmd === "list_detached_panes" || cmd === "list_log_streams" || cmd === "list_identity_profiles") return [];
     if (cmd === "list_server_tags") return { [serverId]: "Production" };
     if (cmd === "get_alert_thresholds") return { cpuPercent: 90, memoryPercent: 90, diskPercent: 85 };
     if (cmd === "get_web_access") return { enabled: false, running: false, configuredPort: 47326, activePort: null, bindAddress: "127.0.0.1", url: null, token: null, connectedClients: 0, lastError: null };
@@ -98,8 +98,23 @@ test("OS-13: native RDP profiles (bastion -L and direct), 1-click launch/focus/d
         screenMode: args.screenMode ?? "windowed",
         width: args.width ?? 1600,
         height: args.height ?? 900,
+        resizeMode: args.resizeMode ?? "dynamic",
+        colorDepth: args.colorDepth ?? 32,
+        scaleFactor: args.scaleFactor ?? 0,
+        authLevel: args.authLevel ?? 2,
+        restrictedAdmin: Boolean(args.restrictedAdmin),
         adminSession: Boolean(args.adminSession),
         clipboard: args.clipboard !== false,
+        audioPlayback: args.audioPlayback ?? "off",
+        microphone: Boolean(args.microphone),
+        printers: Boolean(args.printers),
+        smartcards: Boolean(args.smartcards),
+        keyboardHook: args.keyboardHook ?? "fullscreen",
+        driveRedirection: Boolean(args.driveRedirection),
+        experienceProfile: args.experienceProfile ?? "auto",
+        autoReconnect: Boolean(args.autoReconnect),
+        notes: args.notes ?? null,
+        identityProfileId: args.identityProfileId ?? null,
         createdAt: now,
         updatedAt: now,
       };

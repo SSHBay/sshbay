@@ -144,6 +144,31 @@ export function exportEnglishTemplateJson(): string {
   return JSON.stringify(template, null, 2);
 }
 
+export function exportCustomLocalesMap(): Record<string, LocalePack> {
+  const out: Record<string, LocalePack> = {};
+  for (const p of readCustomLocales()) out[p.code] = p;
+  return out;
+}
+
+export function hydrateCustomLocalesFromMap(raw: unknown): void {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return;
+  const incoming: LocalePack[] = [];
+  for (const val of Object.values(raw as Record<string, unknown>)) {
+    if (isValidLocalePack(val)) {
+      incoming.push({
+        ...val,
+        dir: val.dir === "rtl" ? "rtl" : "ltr",
+        strings: sanitizeStrings(val.strings as unknown as Record<string, unknown>),
+      });
+    }
+  }
+  if (incoming.length === 0) return;
+  const merged = new Map<string, LocalePack>();
+  for (const p of readCustomLocales()) merged.set(p.code.toLowerCase(), p);
+  for (const p of incoming) merged.set(p.code.toLowerCase(), p);
+  writeCustomLocales(Array.from(merged.values()));
+}
+
 export function importCustomLocaleJson(raw: string): LocalePack {
   const parsed: unknown = JSON.parse(raw);
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {

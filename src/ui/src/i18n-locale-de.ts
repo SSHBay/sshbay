@@ -1,6 +1,7 @@
 /** Full German (de) locale catalog covering core and Wave 2 UI strings. */
 
 import type { LocalePack } from "./i18n-en";
+import { DE_WAVE3_STRINGS } from "./i18n-locale-de-wave3";
 
 export const DE_LOCALE: LocalePack = {
   code: "de",
@@ -247,6 +248,7 @@ export const DE_LOCALE: LocalePack = {
     "rdp.focus": "Fenster fokussieren",
     "rdp.disconnect": "Trennen",
     "rdp.emptyHint": "Noch keine RDP-Profile gespeichert. Lege einen Windows- oder xrdp-Host für den 1-Klick-Start über einen SSH-Tunnel (-L) oder direkt per LAN/VPN an.",
-    "rdp.securityNote": "Windows-Sicherheit (CredSSP / NLA) übernimmt die Anmeldung nativ über Windows Credential Manager, Hello oder Smartcard. SSHBay fragt oder speichert nie RDP-Passwörter, erzwingt Serverprüfung (Stufe 2), sperrt Laufwerksfreigaben und löscht temporäre .rdp-Dateien automatisch.",
+    "rdp.securityNote": "Windows-Sicherheit (CredSSP / NLA) übernimmt die Anmeldung nativ über Windows Credential Manager, Hello oder Smartcard. SSHBay fragt oder speichert nie RDP-Passwörter, erzwingt Serverprüfung (Stufe 2 standardmäßig), hält Laufwerksfreigaben standardmäßig aus und löscht temporäre .rdp-Dateien automatisch.",
+    ...DE_WAVE3_STRINGS,
   },
 };

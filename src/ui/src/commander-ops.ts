@@ -28,6 +28,7 @@ export interface CommanderHost {
   connected: boolean;
   interactiveShell: boolean;
   isProd: boolean;
+  defaultRemoteDir?: string | null;
   state: CommanderState;
   render: () => void;
   flash: (tone: "ok" | "err" | "warn", text: string, err?: unknown) => void;
@@ -94,9 +95,10 @@ export async function initCommanderIfNeeded(host: CommanderHost): Promise<void> 
   const needLeft = !activeTab(host.state.left).path;
   if (host.connected) {
     host.state.initializedServerId = host.serverId;
+    const startDir = host.defaultRemoteDir?.trim() || "/etc";
     await Promise.all([
       needLeft ? loadTab(host, "left") : Promise.resolve(),
-      loadTab(host, "right", "/etc"),
+      loadTab(host, "right", startDir),
     ]);
   } else if (needLeft) {
     await loadTab(host, "left");

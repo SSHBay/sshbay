@@ -188,6 +188,28 @@ impl WorkspacePrefs {
         Ok(())
     }
 
+    pub fn update_snippet(&self, id: &str, title: &str, category: &str, command: &str) -> AppResult<CommandSnippet> {
+        let title = title.trim();
+        let command = command.trim();
+        if title.is_empty() || title.len() > 80 || title.chars().any(char::is_control) {
+            return Err(AppError::bad_request("invalidSnippet", "Enter a snippet title (1-80 characters, single line)."));
+        }
+        if command.is_empty() || command.len() > 1024 || command.chars().any(|c| c.is_control() && c != '\t') {
+            return Err(AppError::bad_request("invalidSnippet", "Enter a single-line command (1-1024 characters) without newlines."));
+        }
+        let cat_clean: String = category.trim().chars().filter(|c| !c.is_control()).take(32).collect();
+        let cat = if cat_clean.is_empty() { "Custom".to_string() } else { cat_clean };
+        let conn = self.conn()?;
+        let updated = conn.execute(
+            "UPDATE snippets SET title = ?1, category = ?2, command = ?3 WHERE id = ?4 AND builtin = 0",
+            params![title, &cat, command, id],
+        )?;
+        if updated == 0 {
+            return Err(AppError::not_found("snippetNotFound", "Custom snippet not found."));
+        }
+        Ok(CommandSnippet { id: id.into(), title: title.into(), category: cat, command: command.into(), builtin: false })
+    }
+
     pub fn get_thresholds(&self) -> AppResult<AlertThresholds> {
         let conn = self.conn()?;
         let raw: Option<String> = conn

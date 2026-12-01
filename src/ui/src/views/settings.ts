@@ -7,6 +7,7 @@ import type {
   AppUpdateSettings,
   AuditExportResult,
   EditionInfo,
+  IdentityProfile,
   ProStatus,
   ProWebhook,
   RetentionStatus,
@@ -24,10 +25,12 @@ import {
   type BackupCallbacks,
   type UpdaterCallbacks,
 } from "./settings-extra";
+import { renderIdentitiesSettingsGroup, type IdentityCallbacks } from "./settings-identities";
 
 export interface SettingsExtraState {
   timezone: TimezonePref;
   locale: string;
+  identities: IdentityProfile[];
   updateSettings: AppUpdateSettings | null;
   updateResult: AppUpdateCheckResult | null;
   updateChecking: boolean;
@@ -36,7 +39,7 @@ export interface SettingsExtraState {
   backupBusy: boolean;
 }
 
-export interface SettingsCallbacks extends ProSettingsCallbacks, UpdaterCallbacks, BackupCallbacks {
+export interface SettingsCallbacks extends ProSettingsCallbacks, UpdaterCallbacks, BackupCallbacks, IdentityCallbacks {
   onToggleWebAccess: (enabled: boolean, port: number) => Promise<void>;
   onRotateToken: () => Promise<void>;
   onOpenInBrowser: () => Promise<void>;
@@ -335,13 +338,14 @@ export function renderSettingsView(
   );
 
   const updaterGroup = renderUpdaterGroup(extra.updateSettings, extra.updateResult, extra.updateChecking, extra.updateInstalling, cb);
+  const identitiesGroup = renderIdentitiesSettingsGroup(extra.identities, cb);
   const backupGroup = renderWorkspaceBackupGroup(extra.lastBackupImport, extra.backupBusy, cb);
 
   const proOrEditionSections = proStatus
     ? renderProSettingsSections(proStatus, proWebhooks, proLastExport, cb)
     : [editionGroup];
 
-  return el("div", { className: "main-inner" }, webGroup, alertsGroup, appearanceGroup, retentionGroup, updaterGroup, backupGroup, ...proOrEditionSections, ...extraSections, renderInlineHelp("settings"));
+  return el("div", { className: "main-inner" }, webGroup, alertsGroup, appearanceGroup, retentionGroup, updaterGroup, identitiesGroup, backupGroup, ...proOrEditionSections, ...extraSections, renderInlineHelp("settings"));
 }
 
 function clampPct(raw: string, fallback: number): number {

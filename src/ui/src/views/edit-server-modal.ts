@@ -1,20 +1,35 @@
 import { el, icon, showManagedModal } from "../dom";
-import type { DirectSshConfig, ServerProfile } from "../types";
+import type { DirectSshConfig, IdentityProfile, ServerProfile, ServerSshOptions } from "../types";
+import { createSshExtraControls } from "./add-server-ssh-extra";
 
 export function openEditProfileDialog(
   existing: ServerProfile,
   sshAliases: string[],
-  onSave: (displayName: string, alias: string, direct: DirectSshConfig | null) => Promise<void>,
+  onSave: (
+    displayName: string,
+    alias: string,
+    direct: DirectSshConfig | null,
+    notes: string,
+    sshOptions: ServerSshOptions,
+  ) => Promise<void>,
+  identities: IdentityProfile[] = [],
 ): void {
-  const nameIn = el("input", { className: "input", required: true, maxLength: 80, value: existing.displayName });
-  const aliasIn = el("input", { className: "input", required: true, maxLength: 63, value: existing.alias });
-  const hostIn = existing.direct ? el("input", { className: "input", required: true, maxLength: 253, value: existing.direct.host }) : null;
-  const userIn = existing.direct ? el("input", { className: "input", required: true, maxLength: 64, value: existing.direct.user }) : null;
-  const portIn = existing.direct ? el("input", { className: "input", type: "number", min: 1, max: 65535, required: true, value: String(existing.direct.port) }) : null;
-  const keyIn = existing.direct ? el("input", { className: "input", maxLength: 260, value: existing.direct.identityFile ?? "", placeholder: "Optional key path" }) : null;
-  const jumpIn = existing.direct ? el("input", { className: "input", maxLength: 253, value: existing.direct.proxyJump ?? "", placeholder: "Optional jump host (-J)" }) : null;
+  const nameIn = el("input", { className: "input", required: true, maxLength: 80, value: existing.displayName }) as HTMLInputElement;
+  const aliasIn = el("input", { className: "input", required: true, maxLength: 63, value: existing.alias }) as HTMLInputElement;
+  const hostIn = existing.direct ? (el("input", { className: "input", required: true, maxLength: 253, value: existing.direct.host }) as HTMLInputElement) : null;
+  const userIn = existing.direct ? (el("input", { className: "input", required: true, maxLength: 64, value: existing.direct.user }) as HTMLInputElement) : null;
+  const portIn = existing.direct ? (el("input", { className: "input", type: "number", min: 1, max: 65535, required: true, value: String(existing.direct.port) }) as HTMLInputElement) : null;
+  const keyIn = existing.direct ? (el("input", { className: "input", maxLength: 260, value: existing.direct.identityFile ?? "", placeholder: "Optional key path" }) as HTMLInputElement) : null;
+  const jumpIn = existing.direct ? (el("input", { className: "input", maxLength: 253, value: existing.direct.proxyJump ?? "", placeholder: "Optional jump host (-J)" }) as HTMLInputElement) : null;
+  const extras = createSshExtraControls({
+    initialNotes: existing.notes,
+    initialSshOptions: existing.sshOptions,
+    identities,
+    keyInput: keyIn,
+    userInput: userIn,
+  });
   const errBox = el("div", { className: "banner err", role: "alert", hidden: true });
-  const saveBtn = el("button", { type: "submit", className: "btn primary" }, "Save changes");
+  const saveBtn = el("button", { type: "submit", className: "btn primary" }, "Save changes") as HTMLButtonElement;
 
   const picker = !existing.direct && sshAliases.length > 0
     ? el("label", { className: "field" }, "Pick from ~/.ssh/config",
@@ -27,7 +42,7 @@ export function openEditProfileDialog(
   let closeDialog = () => {};
   const dialog = el(
     "dialog",
-    { className: "modal", "aria-label": "Edit server profile" },
+    { className: "modal modal-wide", "aria-label": "Edit server profile" },
     el("form", {
       onSubmit: async (ev: Event) => {
         ev.preventDefault();
@@ -40,7 +55,8 @@ export function openEditProfileDialog(
             if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("Port must be between 1 and 65535.");
             nextDirect = { host: hostIn.value.trim(), user: userIn.value.trim(), port, identityFile: keyIn.value.trim() || null, proxyJump: jumpIn.value.trim() || null };
           }
-          await onSave(nameIn.value.trim(), aliasIn.value.trim(), nextDirect);
+          const extraVals = extras.getValues();
+          await onSave(nameIn.value.trim(), aliasIn.value.trim(), nextDirect, extraVals.notes, extraVals.sshOptions);
           closeDialog();
         } catch (err) {
           errBox.textContent = err instanceof Error ? err.message : String(err);
@@ -53,8 +69,10 @@ export function openEditProfileDialog(
       el("button", { type: "button", className: "icon-btn", "aria-label": "Close", onClick: () => closeDialog() }, icon("close", 16))),
     el("div", { className: "modal-body" },
       picker,
-      el("label", { className: "field" }, "Server name", nameIn),
-      el("label", { className: "field" }, existing.direct ? "Profile handle" : "OpenSSH alias", aliasIn),
+      el("div", { className: "form-grid" },
+        el("label", { className: "field" }, "Server name", nameIn),
+        el("label", { className: "field" }, existing.direct ? "Profile handle" : "OpenSSH alias", aliasIn),
+      ),
       hostIn && userIn && portIn && keyIn
         ? el("div", { className: "form-grid" },
             el("label", { className: "field" }, "Host or IP", hostIn),
@@ -64,6 +82,7 @@ export function openEditProfileDialog(
             el("label", { className: "field" }, "Jump host (-J)", jumpIn),
           )
         : null,
+      extras.element,
       errBox,
     ),
     el("div", { className: "modal-foot" },

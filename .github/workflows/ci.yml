@@ -63,6 +63,9 @@ jobs:
       - name: Test Windows signing hook
         shell: pwsh
         run: pwsh -NoProfile -File tests/scripts/Sign-WindowsArtifact.Tests.ps1
+      - name: Test release version sync & changelog extractor
+        shell: pwsh
+        run: pwsh -NoProfile -File tests/scripts/Prepare-ReleaseVersion.Tests.ps1
       - name: Source files stay under 500 lines
         shell: pwsh
         run: |

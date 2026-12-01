@@ -1,3 +1,5 @@
+import type { ServerSshOptions } from "./types-wave3";
+
 export interface ServerAccess {
   view: boolean;
   guidedActions: boolean;
@@ -29,6 +31,7 @@ export interface ServerProfile {
   target: VerifiedTarget | null;
   direct?: DirectSshConfig | null;
   notes?: string | null;
+  sshOptions?: ServerSshOptions;
 }
 
 export interface DiscoveredSshHost {
@@ -49,6 +52,8 @@ export interface ServerImportDraft {
   direct?: DirectSshConfig | null;
   tag?: string;
   interactiveShell?: boolean;
+  notes?: string | null;
+  sshOptions?: ServerSshOptions;
 }
 
 export interface ImportServersResult {
@@ -281,6 +286,7 @@ export interface TerminalSessionInfo {
   alias: string;
   account: string;
   endpoint: string;
+  closeOnExit?: "always" | "cleanOnly" | "keep" | string;
 }
 
 export interface HealthEndpoint {

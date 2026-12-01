@@ -51,3 +51,48 @@ Do not implement licensing code in the public Apache-2.0 repo. When implementing
 - Cleaned legacy internal naming ahead of `v0.1.0` public release: `/usr/local/libexec/vps-control-action` → `/usr/local/libexec/sshbay-action`, `/usr/local/lib/sshbay-actions`, `/etc/sshbay-actions/policy.json`, `/var/lib/sshbay-actions`, `/etc/sudoers.d/sshbay-actions`, transient systemd unit prefix `sshbay-action-<operationId>`.
 - Wire protocol remains `1` with verbs `capabilities`, `inspect`, `accept`, `status`, `localProbe`.
 - Future Pro helper capabilities will be advertised additively via `capabilities` or a new protocol version while preserving backwards compatibility for existing OS deployments.
+
+## ADR-006: Post-Quantum Hybrid Key Exchange (OS-15 Phases 2 and 3) (Proposed - Awaiting Owner Approval)
+
+### Context and empirical baseline (verified 2026-12-01)
+
+- **Windows 11 inbox OpenSSH client:** `%SystemRoot%\System32\OpenSSH\ssh.exe` on Windows 11 Pro Build 26200 (25H2, Optional Feature `OpenSSH-Client-Package~31bf3856ad364e35~amd64~~10.0.26100.10068`) reports `OpenSSH_for_Windows_9.5p2, LibreSSL 3.8.2` (`FileVersion 9.5.6.4`, Authenticode `Status=Valid`, `IsOSBinary=True`, signer `CN=Microsoft Windows`). Its `ssh -Q kex` lists only classical KEX algorithms (`curve25519-sha256`, `ecdh-sha2-nistp*`, `diffie-hellman-*`) and zero PQ-hybrid algorithms. Every SSHBay session therefore negotiates classical KEX against PQ-capable Ubuntu 24.04/26.04 hosts ("store now, decrypt later" exposure).
+- **Microsoft Win32-OpenSSH GitHub MSI/ZIP releases:** `PowerShell/Win32-OpenSSH` publishes Microsoft-signed builds (verified `10.4.0.0p1-Preview`, `OpenSSH_for_Windows_10.4p1 Win32-OpenSSH-GitHub, LibreSSL 4.3.3`, Authenticode `Status=Valid`, signer `CN=Microsoft Corporation`, issuer `CN=Microsoft Code Signing PCA 2024`). Its `ssh -Q kex` includes `mlkem768x25519-sha256`, `sntrup761x25519-sha512`, and `sntrup761x25519-sha512@openssh.com`. The official MSI installs to `%ProgramFiles%\OpenSSH\`.
+- **Phase 1 (Implemented):** `src/desktop/src/ssh_kex.rs` probes `ssh -Q kex` and `ssh -V` once per client binary path, parses `debug1: kex: algorithm:` on the diagnostic path (`ssh_diagnostics.rs`, leaving normal sessions free of `-v`), and displays a calm factual KEX status in the connection diagnostics UI.
+- **Phase 3 read-only check (Implemented):** `src/remote/actions/sshd_kex.py` probes `sshd -V` and `sshd -T` (`kexalgorithms`) read-only and exposes `sshdKex` additively in `ProductionHost.capabilities()`.
+
+### Phase 2 proposal: Optional `%ProgramFiles%\OpenSSH\ssh.exe` client selection (Awaiting Owner Approval)
+
+| Option | Pros | Cons / Risks |
+| --- | --- | --- |
+| A. Keep `%SystemRoot%\System32\OpenSSH\ssh.exe` hardcoded | Zero extra binary validation; always OS-maintained via Windows Update | Users on Windows 11 24H2/25H2 remain stuck on OpenSSH 9.5p2 without PQ-hybrid KEX until Microsoft updates the inbox feature |
+| **B. Optional Settings toggle preferring `%ProgramFiles%\OpenSSH\ssh.exe` with strict security gates (Proposed)** | Immediate ML-KEM-768 + sntrup761 PQ-hybrid KEX for users who install Microsoft's official Win32-OpenSSH MSI; zero bundling or redistribution liability; automatic fallback to `System32\OpenSSH` if unavailable | Must verify regular file (no symlinks/junctions), admin-only directory ACL (`ProgramFiles`), and Microsoft Authenticode signature (`WinVerifyTrust` / `CN=Microsoft Corporation`) before executing; never search arbitrary `PATH` |
+| C. Bundle Win32-OpenSSH binaries inside SSHBay installer | Zero user setup | Doubles installer size, puts OpenSSH CVE patching burden on SSHBay releases, conflicts with native OS client security model |
+
+#### Phase 2 security invariants (required if Option B is approved)
+1. **No arbitrary PATH lookup and no user-writable custom path:** Allow only the two fixed root-protected paths: `%ProgramFiles%\OpenSSH\ssh.exe` (when opt-in preference is enabled) and `%SystemRoot%\System32\OpenSSH\ssh.exe` (default / fallback).
+2. **File & signature verification before first execution:** Check `check_regular_file` (blocks symlinks/reparse points), verify parent directory is under `%ProgramFiles%\OpenSSH`, and verify valid Authenticode signature chained to Microsoft (`CN=Microsoft Corporation` or `CN=Microsoft Windows`) before caching the resolved binary.
+3. **Coherent companion binary resolution:** All OpenSSH tool call sites must resolve from the same selected directory (`ssh.exe`, `ssh-keygen.exe`, `ssh-add.exe`) so key formats, KEX lists, and agent communication stay consistent:
+   - `ssh.exe` (`ssh_executable()`): `ssh.rs` (alias resolution, `run_ssh`, ProxyJump), `tunnels.rs`, `terminal.rs`, `log_stream.rs`, `commander_types.rs`, `ssh_proxyjump.rs`, `ssh_proxyjump_cmd.rs`, `ssh_diagnostics.rs`, `ssh_kex.rs`.
+   - `ssh-keygen.exe`: `ssh_proxyjump.rs`, `ssh_identities.rs`.
+   - `ssh-add.exe`: `ssh_diagnostics.rs`, `system_inspect.rs`, `ssh_identities.rs`.
+4. **Windows `ssh-agent` compatibility note:** The Windows inbox `ssh-agent` service uses named pipe `\\.\pipe\openssh-ssh-agent` which is compatible with Win32-OpenSSH 10.x clients; verify interoperability with existing user keys during Phase 2 QA.
+
+### Phase 3 proposal: Guided server-side `sshd` PQ-KEX drop-in hardening (Awaiting Owner Approval)
+
+Currently `src/remote/actions/production_policy.py` and `src/desktop/src/action_types.rs` explicitly include `ssh.service` and `sshd.service` in `FORBIDDEN_SERVICES` to prevent SSH lockouts. Enabling PQ-hybrid KEX on a server where an old hardening drop-in restricted `KexAlgorithms` requires touching sshd configuration and reloading `ssh.service`, which crosses that lockout boundary.
+
+#### Proposed narrow helper action (`configureSshdPqKex`, not yet implemented)
+1. **Eligibility precondition:** Only offered when read-only `sshdKex` reports `status == "classicalOnly"` AND `reason == "configOverride"` (OpenSSH >= 9.0 installed, meaning the server binary already supports PQ-hybrid KEX and no package upgrade is needed).
+2. **Allowlisted drop-in only:** Write a single root-owned (`0600`) drop-in file `/etc/ssh/sshd_config.d/99-sshbay-pq-kex.conf` containing only a strict allowlisted `KexAlgorithms` line (starting with `mlkem768x25519-sha256` on OpenSSH >= 9.9 or `sntrup761x25519-sha512@openssh.com` on 9.0-9.8, followed by `curve25519-sha256` fallback so classical clients are never locked out). Never edit `/etc/ssh/sshd_config` in place.
+3. **Preview & SHA-256 manifest:** Dry-run computes exact drop-in contents and SHA-256 of existing `/etc/ssh/sshd_config.d/*` state for explicit operator approval.
+4. **Validation & safe reload with automatic rollback:** Run `/usr/sbin/sshd -t` before any reload; if `sshd -t` fails, delete the new drop-in and abort with `DefiniteFailure`. Reload (never `restart`, preserving active sessions) via `systemctl reload ssh.service` (or `sshd.service`), then verify a local loopback TCP handshake or `sshd -T` confirms the effective `kexalgorithms`; on verification failure, restore the previous drop-in state and reload back.
+5. **Policy gate:** Keep `ssh.service` and `sshd.service` forbidden for generic `serviceRestart`; require an explicit boolean opt-in in `/etc/sshbay-actions/policy.json` (e.g. `sshd.allowPqKexDropIn: true`, default `false`).
+
+### Decision status
+
+- **Phase 1 (OS client + connection KEX detection & calm UI):** Implemented.
+- **Phase 2 (`%ProgramFiles%\OpenSSH` optional client switch):** **Proposed - awaiting explicit Owner sign-off before changing `ssh_executable()`.**
+- **Phase 3 read-only check (`sshd_kex.py`):** Implemented.
+- **Phase 3 server mutation (`configureSshdPqKex`):** **Proposed - awaiting explicit Owner sign-off before implementation.**
+- **Phase 4 (Pro fleet PQ-KEX posture audit & reports):** Deferred until Phases 1 to 3 are approved and completed.

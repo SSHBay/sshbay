@@ -21,6 +21,9 @@ export interface TerminalControllerCallbacks {
   onClose: (sessionId: string) => void;
   onSaveSnippet: (title: string, category: string, command: string) => Promise<void>;
   onDeleteSnippet: (id: string) => Promise<void>;
+  onExportSnippets?: () => Promise<void>;
+  onImportSnippets?: (jsonText: string) => Promise<void>;
+  onFontSizeChange?: (size: number) => void;
   onEnableShell: () => Promise<void>;
   onOpenAccess: () => void;
   onDetach?: () => void;
@@ -39,6 +42,7 @@ export class TerminalController {
   private secondId: string | null = null;
   private splitMode = false;
   private broadcastMode = false;
+  private fontSize = 14;
   private snippets: CommandSnippet[] = [];
   private readonly snippetDraft: SnippetDraftState = { title: "", category: "", command: "" };
   private readonly container = el("div", { className: "main-inner" });
@@ -59,6 +63,10 @@ export class TerminalController {
   constructor(private readonly cb: TerminalControllerCallbacks) {
     installGlobalDropGuard();
     this.container.append(this.headerSlot, this.tabsSlot, this.toolsSlot, this.broadcastSlot, this.searchStrip.element, this.stageSlot, this.emptySlot, this.snippetsSlot, this.helpSlot);
+  }
+
+  setFontSize(size: number): void {
+    this.fontSize = Math.max(10, Math.min(24, Math.round(size)));
   }
 
   setServerTags(tags: Record<string, string>): void {
@@ -98,6 +106,8 @@ export class TerminalController {
     const { entry, doFit } = createMountedTerminal(info, {
       isProd: (sid) => isProductionTag(this.serverTags[sid]),
       canUpload: (sid) => (this.cb.canUpload ? this.cb.canUpload(sid) : true),
+      initialFontSize: this.fontSize,
+      onFontSizeChange: (sz) => { this.fontSize = sz; this.cb.onFontSizeChange?.(sz); },
       onFlash: (tone, msg, err) => { this.cb.onFlash?.(tone, msg, err); },
       onWrite: (sid, data) => this.dispatchWrite(sid, data),
       onResize: (sid, cols, rows) => this.cb.onResize(sid, cols, rows),
@@ -161,6 +171,26 @@ export class TerminalController {
     }
     if (!this.replayGate.acceptLive(sessionId, base64, seq)) return;
     writeRawBase64(entry, base64);
+  }
+
+  handleSessionClosed(
+    sessionId: string,
+    opts?: { exitCode?: number | null; cleanExit?: boolean; userClosed?: boolean },
+  ): void {
+    const entry = this.mounted.get(sessionId);
+    if (!entry || opts?.userClosed) {
+      this.remove(sessionId);
+      return;
+    }
+    const policy = entry.info.closeOnExit ?? "always";
+    if (policy === "always" || (policy === "cleanOnly" && opts?.cleanExit === true)) {
+      this.remove(sessionId);
+      return;
+    }
+    entry.exited = true;
+    const codeStr = opts?.exitCode === null || opts?.exitCode === undefined ? "?" : String(opts.exitCode);
+    entry.term.write(`\r\n\x1b[33m[${t("term.exitedKept", { code: codeStr })}]\x1b[0m\r\n`);
+    this.syncVisibility();
   }
 
   remove(sessionId: string): void {
@@ -258,6 +288,8 @@ export class TerminalController {
         onSend: (cmd, execute) => this.sendSnippet(cmd, execute),
         onSave: (title, cat, cmd) => this.cb.onSaveSnippet(title, cat, cmd),
         onDelete: (id) => this.cb.onDeleteSnippet(id),
+        onExport: this.cb.onExportSnippets,
+        onImport: this.cb.onImportSnippets,
       }),
     );
   }
@@ -316,7 +348,7 @@ export class TerminalController {
             "aria-pressed": active ? "true" : "false",
             onClick: () => this.select(id),
           },
-          `${entry.info.displayName} / ${entry.info.alias} #${idx++}`,
+          `${entry.info.displayName} / ${entry.info.alias} #${idx++}${entry.exited ? " (exited)" : ""}`,
         ),
       );
     }

@@ -1,6 +1,6 @@
 import type { DirectSshConfig, DiscoveredSshHost, ServerImportDraft } from "./types";
 
-export type AddServerTab = "discover" | "direct" | "alias" | "import";
+export type AddServerTab = "discover" | "direct" | "alias" | "putty" | "import" | "rdp";
 
 export function humanizeAlias(alias: string): string {
   const words = alias

@@ -1,63 +1,21 @@
-//! SQLite store for unlimited native RDP host profiles (OS-13).
+//! SQLite store for unlimited native RDP host profiles (OS-13 + v2 display/security/redirection).
 //! Stores zero passwords or credentials; enforces strict field validation against .rdp directive injection.
 
+pub use crate::rdp_types::{RdpProfile, RdpProfileInput};
 use crate::error::{AppError, AppResult};
-use crate::ssh::is_valid_host;
+use crate::rdp_types::validate_rdp_input;
 use chrono::Utc;
 use rusqlite::{params, Connection, OptionalExtension};
-use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct RdpProfile {
-    pub id: String,
-    pub name: String,
-    pub bastion_server_id: Option<String>,
-    pub target_host: String,
-    pub target_port: u16,
-    pub local_port: u16,
-    pub username: Option<String>,
-    pub domain: Option<String>,
-    pub screen_mode: String,
-    pub width: u16,
-    pub height: u16,
-    pub admin_session: bool,
-    pub clipboard: bool,
-    pub created_at: String,
-    pub updated_at: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct RdpProfileInput {
-    pub name: String,
-    pub bastion_server_id: Option<String>,
-    pub target_host: String,
-    #[serde(default = "default_rdp_port")]
-    pub target_port: u16,
-    #[serde(default)]
-    pub local_port: u16,
-    pub username: Option<String>,
-    pub domain: Option<String>,
-    #[serde(default = "default_screen_mode")]
-    pub screen_mode: String,
-    #[serde(default = "default_width")]
-    pub width: u16,
-    #[serde(default = "default_height")]
-    pub height: u16,
-    #[serde(default)]
-    pub admin_session: bool,
-    #[serde(default = "default_true")]
-    pub clipboard: bool,
-}
-
-fn default_rdp_port() -> u16 { 3389 }
-fn default_screen_mode() -> String { "windowed".into() }
-fn default_width() -> u16 { 1600 }
-fn default_height() -> u16 { 900 }
-fn default_true() -> bool { true }
+const RDP_SELECT_COLUMNS: &str = "id, name, bastion_server_id, target_host, target_port, local_port,
+    username, domain, screen_mode, width, height,
+    resize_mode, color_depth, scale_factor, auth_level, restricted_admin,
+    admin_session, clipboard, audio_playback, microphone, printers, smartcards,
+    keyboard_hook, drive_redirection, experience_profile, auto_reconnect,
+    notes, identity_profile_id, created_at, updated_at";
 
 pub fn ensure_rdp_schema(conn: &Connection) -> AppResult<()> {
     conn.execute_batch(
@@ -73,132 +31,65 @@ pub fn ensure_rdp_schema(conn: &Connection) -> AppResult<()> {
             screen_mode TEXT NOT NULL DEFAULT 'windowed',
             width INTEGER NOT NULL DEFAULT 1600,
             height INTEGER NOT NULL DEFAULT 900,
+            resize_mode TEXT NOT NULL DEFAULT 'dynamic',
+            color_depth INTEGER NOT NULL DEFAULT 32,
+            scale_factor INTEGER NOT NULL DEFAULT 0,
+            auth_level INTEGER NOT NULL DEFAULT 2,
+            restricted_admin INTEGER NOT NULL DEFAULT 0,
             admin_session INTEGER NOT NULL DEFAULT 0,
             clipboard INTEGER NOT NULL DEFAULT 1,
+            audio_playback TEXT NOT NULL DEFAULT 'off',
+            microphone INTEGER NOT NULL DEFAULT 0,
+            printers INTEGER NOT NULL DEFAULT 0,
+            smartcards INTEGER NOT NULL DEFAULT 0,
+            keyboard_hook TEXT NOT NULL DEFAULT 'fullscreen',
+            drive_redirection INTEGER NOT NULL DEFAULT 0,
+            experience_profile TEXT NOT NULL DEFAULT 'auto',
+            auto_reconnect INTEGER NOT NULL DEFAULT 0,
+            notes TEXT,
+            identity_profile_id TEXT,
             created_at TEXT NOT NULL,
             updated_at TEXT NOT NULL
         );
         CREATE INDEX IF NOT EXISTS idx_rdp_profiles_bastion
             ON rdp_profiles(bastion_server_id, created_at ASC);",
     )?;
+    ensure_rdp_v2_columns(conn)?;
     Ok(())
 }
 
-fn has_disallowed_rdp_char(c: char) -> bool {
-    c.is_control()
-        || matches!(
-            c,
-            '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'
-        )
-}
-
-fn validate_rdp_text(raw: &str, code: &'static str, label: &str, max_chars: usize) -> AppResult<String> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() || trimmed.chars().count() > max_chars {
-        return Err(AppError::bad_request(
-            code,
-            format!("{label} must be between 1 and {max_chars} characters."),
-        ));
-    }
-    if trimmed.chars().any(has_disallowed_rdp_char) {
-        return Err(AppError::bad_request(
-            code,
-            format!("{label} contains disallowed control or directional characters."),
-        ));
-    }
-    Ok(trimmed.to_string())
-}
-
-fn validate_optional_rdp_text(
-    raw: Option<&str>,
-    label: &str,
-    max_chars: usize,
-) -> AppResult<Option<String>> {
-    match raw.map(str::trim).filter(|s| !s.is_empty()) {
-        None => Ok(None),
-        Some(v) => validate_rdp_text(v, "invalidRdpField", label, max_chars).map(Some),
-    }
-}
-
-struct ValidatedRdp {
-    name: String,
-    bastion_server_id: Option<String>,
-    target_host: String,
-    target_port: u16,
-    local_port: u16,
-    username: Option<String>,
-    domain: Option<String>,
-    screen_mode: String,
-    width: u16,
-    height: u16,
-    admin_session: bool,
-    clipboard: bool,
-}
-
-fn validate_rdp_input(input: RdpProfileInput) -> AppResult<ValidatedRdp> {
-    let name = validate_rdp_text(&input.name, "invalidRdpName", "Profile name", 80)?;
-    let bastion_server_id = input
-        .bastion_server_id
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty());
-    let target_host = input.target_host.trim().to_string();
-    if target_host.is_empty() || target_host.chars().any(has_disallowed_rdp_char) || !is_valid_host(&target_host) {
-        return Err(AppError::bad_request(
-            "invalidHost",
-            "Enter a valid target RDP hostname or IP address.",
-        ));
-    }
-    if input.target_port == 0 {
-        return Err(AppError::bad_request(
-            "invalidPort",
-            "Target RDP port must be between 1 and 65535.",
-        ));
-    }
-    let local_port = if bastion_server_id.is_none() {
-        0
-    } else if input.local_port != 0 && input.local_port < 1024 {
-        return Err(AppError::bad_request(
-            "invalidPort",
-            "Local SSH tunnel port must be 0 (auto) or between 1024 and 65535.",
-        ));
-    } else {
-        input.local_port
-    };
-    let username = validate_optional_rdp_text(input.username.as_deref(), "Username", 104)?;
-    let domain = validate_optional_rdp_text(input.domain.as_deref(), "Domain", 128)?;
-    let screen_mode = match input.screen_mode.trim().to_ascii_lowercase().as_str() {
-        "" | "windowed" => "windowed".to_string(),
-        "fullscreen" => "fullscreen".to_string(),
-        _ => {
-            return Err(AppError::bad_request(
-                "invalidRdpDisplay",
-                "Screen mode must be windowed or fullscreen.",
-            ))
+fn ensure_rdp_v2_columns(conn: &Connection) -> AppResult<()> {
+    let mut stmt = conn.prepare("PRAGMA table_info(rdp_profiles)")?;
+    let cols: HashSet<String> = stmt
+        .query_map([], |r| r.get::<_, String>(1))?
+        .filter_map(Result::ok)
+        .collect();
+    for (col, ddl) in [
+        ("resize_mode", "ALTER TABLE rdp_profiles ADD COLUMN resize_mode TEXT NOT NULL DEFAULT 'dynamic'"),
+        ("color_depth", "ALTER TABLE rdp_profiles ADD COLUMN color_depth INTEGER NOT NULL DEFAULT 32"),
+        ("scale_factor", "ALTER TABLE rdp_profiles ADD COLUMN scale_factor INTEGER NOT NULL DEFAULT 0"),
+        ("auth_level", "ALTER TABLE rdp_profiles ADD COLUMN auth_level INTEGER NOT NULL DEFAULT 2"),
+        ("restricted_admin", "ALTER TABLE rdp_profiles ADD COLUMN restricted_admin INTEGER NOT NULL DEFAULT 0"),
+        ("audio_playback", "ALTER TABLE rdp_profiles ADD COLUMN audio_playback TEXT NOT NULL DEFAULT 'off'"),
+        ("microphone", "ALTER TABLE rdp_profiles ADD COLUMN microphone INTEGER NOT NULL DEFAULT 0"),
+        ("printers", "ALTER TABLE rdp_profiles ADD COLUMN printers INTEGER NOT NULL DEFAULT 0"),
+        ("smartcards", "ALTER TABLE rdp_profiles ADD COLUMN smartcards INTEGER NOT NULL DEFAULT 0"),
+        ("keyboard_hook", "ALTER TABLE rdp_profiles ADD COLUMN keyboard_hook TEXT NOT NULL DEFAULT 'fullscreen'"),
+        ("drive_redirection", "ALTER TABLE rdp_profiles ADD COLUMN drive_redirection INTEGER NOT NULL DEFAULT 0"),
+        ("experience_profile", "ALTER TABLE rdp_profiles ADD COLUMN experience_profile TEXT NOT NULL DEFAULT 'auto'"),
+        ("auto_reconnect", "ALTER TABLE rdp_profiles ADD COLUMN auto_reconnect INTEGER NOT NULL DEFAULT 0"),
+        ("notes", "ALTER TABLE rdp_profiles ADD COLUMN notes TEXT"),
+        ("identity_profile_id", "ALTER TABLE rdp_profiles ADD COLUMN identity_profile_id TEXT"),
+    ] {
+        if !cols.contains(col) {
+            conn.execute_batch(ddl)?;
         }
-    };
-    if !(640..=7680).contains(&input.width) || !(480..=4320).contains(&input.height) {
-        return Err(AppError::bad_request(
-            "invalidRdpDisplay",
-            "Display resolution must be between 640x480 and 7680x4320.",
-        ));
     }
-    Ok(ValidatedRdp {
-        name,
-        bastion_server_id,
-        target_host,
-        target_port: input.target_port,
-        local_port,
-        username,
-        domain,
-        screen_mode,
-        width: input.width,
-        height: input.height,
-        admin_session: input.admin_session,
-        clipboard: input.clipboard,
-    })
+    Ok(())
 }
 
 fn map_rdp_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<RdpProfile> {
+    let auth_raw = u8::try_from(r.get::<_, i64>(14).unwrap_or(2)).unwrap_or(2);
     Ok(RdpProfile {
         id: r.get(0)?,
         name: r.get(1)?,
@@ -211,10 +102,25 @@ fn map_rdp_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<RdpProfile> {
         screen_mode: r.get(8)?,
         width: u16::try_from(r.get::<_, i64>(9)?).unwrap_or(1600),
         height: u16::try_from(r.get::<_, i64>(10)?).unwrap_or(900),
-        admin_session: r.get::<_, i32>(11)? != 0,
-        clipboard: r.get::<_, i32>(12)? != 0,
-        created_at: r.get(13)?,
-        updated_at: r.get(14)?,
+        resize_mode: r.get::<_, Option<String>>(11).ok().flatten().unwrap_or_else(|| "dynamic".into()),
+        color_depth: u8::try_from(r.get::<_, i64>(12).unwrap_or(32)).unwrap_or(32),
+        scale_factor: u16::try_from(r.get::<_, i64>(13).unwrap_or(0)).unwrap_or(0),
+        auth_level: if auth_raw == 1 { 1 } else { 2 },
+        restricted_admin: r.get::<_, i32>(15).unwrap_or(0) != 0,
+        admin_session: r.get::<_, i32>(16)? != 0,
+        clipboard: r.get::<_, i32>(17)? != 0,
+        audio_playback: r.get::<_, Option<String>>(18).ok().flatten().unwrap_or_else(|| "off".into()),
+        microphone: r.get::<_, i32>(19).unwrap_or(0) != 0,
+        printers: r.get::<_, i32>(20).unwrap_or(0) != 0,
+        smartcards: r.get::<_, i32>(21).unwrap_or(0) != 0,
+        keyboard_hook: r.get::<_, Option<String>>(22).ok().flatten().unwrap_or_else(|| "fullscreen".into()),
+        drive_redirection: r.get::<_, i32>(23).unwrap_or(0) != 0,
+        experience_profile: r.get::<_, Option<String>>(24).ok().flatten().unwrap_or_else(|| "auto".into()),
+        auto_reconnect: r.get::<_, i32>(25).unwrap_or(0) != 0,
+        notes: r.get::<_, Option<String>>(26).ok().flatten(),
+        identity_profile_id: r.get::<_, Option<String>>(27).ok().flatten(),
+        created_at: r.get(28)?,
+        updated_at: r.get(29)?,
     })
 }
 
@@ -238,24 +144,14 @@ impl RdpStore {
         let conn = self.conn()?;
         let mut out = Vec::new();
         if let Some(bid) = bastion_server_id {
-            let mut stmt = conn.prepare(
-                "SELECT id, name, bastion_server_id, target_host, target_port, local_port,
-                        username, domain, screen_mode, width, height, admin_session, clipboard,
-                        created_at, updated_at
-                 FROM rdp_profiles WHERE bastion_server_id = ?1
-                 ORDER BY name COLLATE NOCASE ASC, created_at ASC",
-            )?;
+            let sql = format!("SELECT {RDP_SELECT_COLUMNS} FROM rdp_profiles WHERE bastion_server_id = ?1 ORDER BY name COLLATE NOCASE ASC, created_at ASC");
+            let mut stmt = conn.prepare(&sql)?;
             for row in stmt.query_map(params![bid], map_rdp_row)? {
                 out.push(row?);
             }
         } else {
-            let mut stmt = conn.prepare(
-                "SELECT id, name, bastion_server_id, target_host, target_port, local_port,
-                        username, domain, screen_mode, width, height, admin_session, clipboard,
-                        created_at, updated_at
-                 FROM rdp_profiles
-                 ORDER BY name COLLATE NOCASE ASC, created_at ASC",
-            )?;
+            let sql = format!("SELECT {RDP_SELECT_COLUMNS} FROM rdp_profiles ORDER BY name COLLATE NOCASE ASC, created_at ASC");
+            let mut stmt = conn.prepare(&sql)?;
             for row in stmt.query_map([], map_rdp_row)? {
                 out.push(row?);
             }
@@ -265,16 +161,10 @@ impl RdpStore {
 
     pub fn get_profile(&self, id: &str) -> AppResult<RdpProfile> {
         let conn = self.conn()?;
-        conn.query_row(
-            "SELECT id, name, bastion_server_id, target_host, target_port, local_port,
-                    username, domain, screen_mode, width, height, admin_session, clipboard,
-                    created_at, updated_at
-             FROM rdp_profiles WHERE id = ?1",
-            params![id],
-            map_rdp_row,
-        )
-        .optional()?
-        .ok_or_else(|| AppError::not_found("rdpProfileNotFound", "RDP profile not found."))
+        let sql = format!("SELECT {RDP_SELECT_COLUMNS} FROM rdp_profiles WHERE id = ?1");
+        conn.query_row(&sql, params![id], map_rdp_row)
+            .optional()?
+            .ok_or_else(|| AppError::not_found("rdpProfileNotFound", "RDP profile not found."))
     }
 
     pub fn save_profile(&self, id: Option<&str>, input: RdpProfileInput) -> AppResult<RdpProfile> {
@@ -288,19 +178,33 @@ impl RdpStore {
                 return Err(AppError::not_found("serverNotFound", "Selected SSH bastion server not found."));
             }
         }
+        if let Some(ref ident_id) = v.identity_profile_id {
+            let kind: Option<String> = conn
+                .query_row("SELECT kind FROM identity_profiles WHERE id = ?1", params![ident_id], |r| r.get(0))
+                .optional()?;
+            if kind.as_deref() != Some("rdp") {
+                return Err(AppError::bad_request("invalidIdentityProfile", "Selected identity profile does not exist or is not an RDP identity."));
+            }
+        }
         let now = Utc::now().to_rfc3339();
         let target_id = if let Some(existing_id) = id.map(str::trim).filter(|s| !s.is_empty()) {
             let updated = conn.execute(
-                "UPDATE rdp_profiles
-                 SET name=?1, bastion_server_id=?2, target_host=?3, target_port=?4, local_port=?5,
-                     username=?6, domain=?7, screen_mode=?8, width=?9, height=?10,
-                     admin_session=?11, clipboard=?12, updated_at=?13
-                 WHERE id=?14",
+                "UPDATE rdp_profiles SET
+                    name=?1, bastion_server_id=?2, target_host=?3, target_port=?4, local_port=?5,
+                    username=?6, domain=?7, screen_mode=?8, width=?9, height=?10,
+                    resize_mode=?11, color_depth=?12, scale_factor=?13, auth_level=?14, restricted_admin=?15,
+                    admin_session=?16, clipboard=?17, audio_playback=?18, microphone=?19, printers=?20,
+                    smartcards=?21, keyboard_hook=?22, drive_redirection=?23, experience_profile=?24,
+                    auto_reconnect=?25, notes=?26, identity_profile_id=?27, updated_at=?28
+                 WHERE id=?29",
                 params![
-                    v.name, v.bastion_server_id, v.target_host, i64::from(v.target_port),
-                    i64::from(v.local_port), v.username, v.domain, v.screen_mode,
-                    i64::from(v.width), i64::from(v.height), i32::from(v.admin_session),
-                    i32::from(v.clipboard), now, existing_id
+                    v.name, v.bastion_server_id, v.target_host, i64::from(v.target_port), i64::from(v.local_port),
+                    v.username, v.domain, v.screen_mode, i64::from(v.width), i64::from(v.height),
+                    v.resize_mode, i64::from(v.color_depth), i64::from(v.scale_factor), i64::from(v.auth_level),
+                    i32::from(v.restricted_admin), i32::from(v.admin_session), i32::from(v.clipboard),
+                    v.audio_playback, i32::from(v.microphone), i32::from(v.printers), i32::from(v.smartcards),
+                    v.keyboard_hook, i32::from(v.drive_redirection), v.experience_profile,
+                    i32::from(v.auto_reconnect), v.notes, v.identity_profile_id, now, existing_id
                 ],
             )?;
             if updated == 0 {
@@ -310,16 +214,25 @@ impl RdpStore {
         } else {
             let new_id = Uuid::new_v4().to_string();
             conn.execute(
-                "INSERT INTO rdp_profiles
-                 (id, name, bastion_server_id, target_host, target_port, local_port,
-                  username, domain, screen_mode, width, height, admin_session, clipboard,
-                  created_at, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+                "INSERT INTO rdp_profiles (
+                    id, name, bastion_server_id, target_host, target_port, local_port,
+                    username, domain, screen_mode, width, height,
+                    resize_mode, color_depth, scale_factor, auth_level, restricted_admin,
+                    admin_session, clipboard, audio_playback, microphone, printers, smartcards,
+                    keyboard_hook, drive_redirection, experience_profile, auto_reconnect,
+                    notes, identity_profile_id, created_at, updated_at
+                 ) VALUES (
+                    ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15,
+                    ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30
+                 )",
                 params![
-                    new_id, v.name, v.bastion_server_id, v.target_host, i64::from(v.target_port),
-                    i64::from(v.local_port), v.username, v.domain, v.screen_mode,
-                    i64::from(v.width), i64::from(v.height), i32::from(v.admin_session),
-                    i32::from(v.clipboard), now, now
+                    new_id, v.name, v.bastion_server_id, v.target_host, i64::from(v.target_port), i64::from(v.local_port),
+                    v.username, v.domain, v.screen_mode, i64::from(v.width), i64::from(v.height),
+                    v.resize_mode, i64::from(v.color_depth), i64::from(v.scale_factor), i64::from(v.auth_level),
+                    i32::from(v.restricted_admin), i32::from(v.admin_session), i32::from(v.clipboard),
+                    v.audio_playback, i32::from(v.microphone), i32::from(v.printers), i32::from(v.smartcards),
+                    v.keyboard_hook, i32::from(v.drive_redirection), v.experience_profile,
+                    i32::from(v.auto_reconnect), v.notes, v.identity_profile_id, now, now
                 ],
             )?;
             new_id
@@ -344,20 +257,14 @@ mod tests {
             name: name.into(),
             bastion_server_id: bastion,
             target_host: host.into(),
-            target_port: 3389,
-            local_port: 0,
             username: Some("Administrator".into()),
             domain: Some("CORP".into()),
-            screen_mode: "windowed".into(),
-            width: 1600,
-            height: 900,
-            admin_session: false,
-            clipboard: true,
+            ..Default::default()
         }
     }
 
     #[test]
-    fn rdp_store_supports_unlimited_profiles_update_filter_and_delete() {
+    fn rdp_store_supports_unlimited_profiles_v2_fields_and_delete() {
         let dir = tempfile::tempdir().unwrap();
         let db = dir.path().join("control.sqlite3");
         let store = Store::open(&db).unwrap();
@@ -375,23 +282,38 @@ mod tests {
         let first = &scoped[0];
         let mut edit = sample_input("Win-Primary", Some(bastion.id.clone()), "127.0.0.1");
         edit.local_port = 13389;
-        edit.screen_mode = "fullscreen".into();
+        edit.screen_mode = "multimon".into();
+        edit.resize_mode = "smartSizing".into();
+        edit.color_depth = 24;
+        edit.scale_factor = 125;
+        edit.auth_level = 1;
+        edit.restricted_admin = true;
+        edit.audio_playback = "local".into();
+        edit.drive_redirection = true;
+        edit.experience_profile = "lowBandwidth".into();
+        edit.auto_reconnect = true;
+        edit.notes = Some("xrdp dev box".into());
         let updated = rdp.save_profile(Some(&first.id), edit).unwrap();
-        assert_eq!(updated.name, "Win-Primary");
-        assert_eq!(updated.local_port, 13389);
-        assert_eq!(updated.screen_mode, "fullscreen");
+        assert_eq!(updated.screen_mode, "multimon");
+        assert_eq!(updated.auth_level, 1);
+        assert!(updated.restricted_admin && updated.drive_redirection && updated.auto_reconnect);
+        assert_eq!(updated.notes.as_deref(), Some("xrdp dev box"));
 
         assert!(rdp.delete_profile(&first.id).unwrap());
         assert_eq!(rdp.list_profiles(None).unwrap().len(), 41);
     }
 
     #[test]
-    fn rdp_store_blocks_directive_injection_invalid_host_ports_and_unknown_bastion() {
+    fn rdp_store_forbids_level_0_injection_invalid_host_ports_and_unknown_bastion() {
         let dir = tempfile::tempdir().unwrap();
         let db = dir.path().join("control.sqlite3");
         let store = Store::open(&db).unwrap();
         let rdp = RdpStore::open(&db).unwrap();
         let bastion = store.add_server("Bastion", "bst-1").unwrap();
+
+        let mut lvl0 = sample_input("Insecure", None, "10.0.1.25");
+        lvl0.auth_level = 0;
+        assert_eq!(rdp.save_profile(None, lvl0).unwrap_err().code, "invalidRdpSecurity");
 
         let mut bad_user = sample_input("Inject", None, "10.0.1.25");
         bad_user.username = Some("ops\r\nredirectdrives:i:1".into());

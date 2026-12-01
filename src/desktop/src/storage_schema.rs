@@ -53,6 +53,8 @@ pub struct ServerProfile {
     pub direct: Option<DirectSshConfig>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notes: Option<String>,
+    #[serde(default)]
+    pub ssh_options: crate::storage_v3::ServerSshOptions,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -186,6 +188,7 @@ pub fn init_schema(conn: &Connection) -> AppResult<()> {
     )?;
     ensure_direct_columns(conn)?;
     crate::storage_v3::ensure_v3_columns(conn)?;
+    crate::identity_store::ensure_identity_schema(conn)?;
     crate::rdp_store::ensure_rdp_schema(conn)?;
     if version < CURRENT_SCHEMA_VERSION {
         conn.pragma_update(None, "user_version", CURRENT_SCHEMA_VERSION)?;
@@ -332,6 +335,7 @@ pub fn map_server_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<ServerProfile> 
         target,
         direct,
         notes: r.get::<_, Option<String>>(17).ok().flatten(),
+        ssh_options: crate::storage_v3::map_server_ssh_options(r),
     })
 }
 

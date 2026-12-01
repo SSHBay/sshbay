@@ -1,6 +1,51 @@
 import { api, copyTextSafe, errMsg } from "../app-actions";
 import { el, icon, statusPill } from "../dom";
-import type { DirectSshConfig, SshConnectionDiagnostic } from "../types";
+import { t } from "../i18n";
+import type { DirectSshConfig, SshConnectionDiagnostic, SshKexDiagnostic } from "../types";
+
+function renderKexRow(kex: SshKexDiagnostic): HTMLElement {
+  const pillTone = kex.status === "pqHybrid" ? "ok" : kex.status === "classical" ? "warn" : "muted";
+  const pillLabel =
+    kex.status === "pqHybrid"
+      ? t("kex.statusPq")
+      : kex.status === "classical"
+        ? t("kex.statusClassical")
+        : t("kex.statusUnknown");
+
+  let guidance: string;
+  if (kex.status === "pqHybrid") {
+    guidance = t("kex.pqDetail");
+  } else if (kex.cause === "clientUnsupported") {
+    guidance = t("kex.causeClient");
+  } else if (kex.cause === "serverUnsupported") {
+    guidance = t("kex.causeServerOld");
+  } else if (kex.cause === "serverConfigOverride") {
+    guidance = t("kex.causeServerOverride");
+  } else {
+    guidance = t("kex.causeUnknown");
+  }
+
+  const versions = [
+    kex.clientVersion ? `Client: ${kex.clientVersion}` : null,
+    kex.serverSshVersion ? `Server: ${kex.serverSshVersion}` : null,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+
+  return el(
+    "div",
+    { className: "kex-box" },
+    el(
+      "div",
+      { className: "row-actions", style: "flex-wrap:wrap;" },
+      el("strong", null, `${t("kex.label")}:`),
+      statusPill(pillTone, pillLabel),
+      kex.algorithm ? el("code", null, kex.algorithm) : null,
+    ),
+    el("div", { className: "muted" }, guidance),
+    versions ? el("div", { className: "muted", style: "font-size:11.5px;" }, versions) : null,
+  );
+}
 
 export function renderSshDiagBanner(res: SshConnectionDiagnostic): HTMLElement {
   const tone = res.reachable ? "ok" : "warn";
@@ -40,6 +85,7 @@ export function renderSshDiagBanner(res: SshConnectionDiagnostic): HTMLElement {
       ),
     ),
     el("div", null, res.detail),
+    res.kex ? renderKexRow(res.kex) : null,
     res.remediation ? el("pre", { className: "command-box" }, res.remediation) : null,
     copyBtn ? el("div", { className: "row-actions" }, copyBtn) : null,
   );

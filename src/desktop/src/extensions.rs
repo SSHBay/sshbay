@@ -77,6 +77,27 @@ pub struct MetricAlertEvent {
     pub observed_at: String,
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct RdpLaunchAugment {
+    pub extra_directives: Vec<String>,
+    pub gateway_label: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct RdpAuditEvent {
+    pub session_id: String,
+    pub profile_id: String,
+    pub profile_name: String,
+    pub target_host: String,
+    pub target_port: u16,
+    pub bastion_alias: Option<String>,
+    pub gateway_hostname: Option<String>,
+    pub username: Option<String>,
+    pub auth_level: u8,
+    pub drive_redirection: bool,
+    pub started_at: String,
+}
+
 pub type ExtFuture = Pin<Box<dyn Future<Output = AppResult<Value>> + Send>>;
 
 pub trait SshbayExtension: Send + Sync {
@@ -99,6 +120,16 @@ pub trait SshbayExtension: Send + Sync {
     }
 
     fn on_metric_sample(&self, _ctx: ExtensionContext, _event: MetricAlertEvent) {}
+
+    fn augment_rdp_launch(
+        &self,
+        _ctx: &ExtensionContext,
+        _profile: &crate::rdp_types::RdpProfile,
+    ) -> Option<RdpLaunchAugment> {
+        None
+    }
+
+    fn on_rdp_session_started(&self, _ctx: ExtensionContext, _event: RdpAuditEvent) {}
 
     fn start_background(&self, _ctx: ExtensionContext) {}
 }
@@ -153,6 +184,29 @@ impl ExtensionRegistry {
     pub fn notify_metric_sample(&self, ctx: ExtensionContext, event: MetricAlertEvent) {
         for ext in &self.items {
             ext.on_metric_sample(ctx.clone(), event.clone());
+        }
+    }
+
+    pub fn augment_rdp_launch(
+        &self,
+        ctx: &ExtensionContext,
+        profile: &crate::rdp_types::RdpProfile,
+    ) -> RdpLaunchAugment {
+        let mut combined = RdpLaunchAugment::default();
+        for ext in &self.items {
+            if let Some(aug) = ext.augment_rdp_launch(ctx, profile) {
+                combined.extra_directives.extend(aug.extra_directives);
+                if combined.gateway_label.is_none() {
+                    combined.gateway_label = aug.gateway_label;
+                }
+            }
+        }
+        combined
+    }
+
+    pub fn notify_rdp_session_started(&self, ctx: ExtensionContext, event: RdpAuditEvent) {
+        for ext in &self.items {
+            ext.on_rdp_session_started(ctx.clone(), event.clone());
         }
     }
 

@@ -44,8 +44,8 @@ export function handleBackendEvent(bridge: EventBridge, event: string, payload: 
     return;
   }
   if (event === "terminal-closed" && payload && typeof payload === "object") {
-    const p = payload as { sessionId?: string };
-    if (p.sessionId) bridge.terminalCtrl.remove(p.sessionId);
+    const p = payload as { sessionId?: string; exitCode?: number | null; cleanExit?: boolean; userClosed?: boolean };
+    if (p.sessionId) bridge.terminalCtrl.handleSessionClosed(p.sessionId, p);
     return;
   }
   if (event === "web-access-changed" && payload) {
@@ -61,6 +61,13 @@ export function handleBackendEvent(bridge: EventBridge, event: string, payload: 
     void loadRdpStateOp(bridge.ctx).then(() => {
       if (bridge.ctx.view === "fleet" || bridge.ctx.view === "network") bridge.renderBody();
     });
+    return;
+  }
+  if (event === "identities-changed") {
+    void api.listIdentityProfiles().then((list) => {
+      bridge.ctx.identities = Array.isArray(list) ? list : [];
+      if (bridge.ctx.view === "settings") bridge.renderBody();
+    }).catch(() => {});
     return;
   }
   if (event === "snippets-changed") {

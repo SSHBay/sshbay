@@ -4,7 +4,7 @@ import { api, errMsg } from "./app-actions";
 import * as appOps from "./app-ops";
 import { renderSidebar, renderTopbar, type ThemePref, type ViewId } from "./chrome";
 import { setTimezonePref } from "./dom";
-import { setLocale } from "./i18n";
+import { hydrateCustomLocalesFromMap, setLocale } from "./i18n";
 import { loadRdpStateOp } from "./rdp-ops";
 import type { CommandSnippet, LiveServerSnapshot, ServerProfile } from "./types";
 import type { UiExtensionHost } from "./ui-extensions";
@@ -87,12 +87,13 @@ export function renderAppChrome(host: ChromeRenderHost): void {
 }
 
 export async function loadAppSettings(ctx: RouterContext): Promise<void> {
-  const [web, ret, ed, ui, upd] = await Promise.allSettled([
+  const [web, ret, ed, ui, upd, ids] = await Promise.allSettled([
     api.getWebAccess(),
     api.getRetention(),
     api.getEditionInfo(),
     api.getUiPrefs(),
     api.getUpdateSettings(),
+    api.listIdentityProfiles(),
   ]);
   if (web.status === "fulfilled") ctx.webAccess = web.value;
   if (ret.status === "fulfilled") ctx.retention = ret.value;
@@ -100,26 +101,32 @@ export async function loadAppSettings(ctx: RouterContext): Promise<void> {
   if (ui.status === "fulfilled") {
     ctx.timezone = ui.value.timezone;
     setTimezonePref(ui.value.timezone);
+    if (ui.value.customLocales) hydrateCustomLocalesFromMap(ui.value.customLocales);
     if (ui.value.locale) ctx.locale = setLocale(ui.value.locale);
+    if (ui.value.theme) ctx.theme = ui.value.theme;
+    if (typeof ui.value.terminalFontSize === "number") ctx.terminalFontSize = ui.value.terminalFontSize;
   }
   if (upd.status === "fulfilled") ctx.updateSettings = upd.value;
+  if (ids.status === "fulfilled" && Array.isArray(ids.value)) ctx.identities = ids.value;
 }
 
 export async function loadAppWorkspacePrefs(
   ctx: RouterContext,
   onSnippets: (snippets: CommandSnippet[]) => void,
 ): Promise<void> {
-  const [snips, thresh, tags, tuns] = await Promise.allSettled([
+  const [snips, thresh, tags, tuns, ids] = await Promise.allSettled([
     api.listSnippets(),
     api.getThresholds(),
     api.listTags(),
     api.listTunnels(),
+    api.listIdentityProfiles(),
     loadRdpStateOp(ctx),
   ]);
   if (snips.status === "fulfilled") onSnippets(snips.value);
   if (thresh.status === "fulfilled") ctx.thresholds = thresh.value;
   if (tags.status === "fulfilled") ctx.serverTags = tags.value;
   if (tuns.status === "fulfilled") ctx.tunnels = tuns.value;
+  if (ids.status === "fulfilled" && Array.isArray(ids.value)) ctx.identities = ids.value;
 }
 
 export function shouldSkipBackgroundRender(ctx: RouterContext, contentSlot: HTMLElement): boolean {

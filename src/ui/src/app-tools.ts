@@ -1,8 +1,8 @@
 import { api, errMsg } from "./app-actions";
 import { setTimezonePref } from "./dom";
-import { importCustomLocaleJson, setLocale } from "./i18n";
+import { exportCustomLocalesMap, importCustomLocaleJson, setLocale } from "./i18n";
 import type { RouterContext } from "./view-router";
-import type { TimezonePref } from "./types";
+import type { BackupSections, IdentityProfileInput, TimezonePref } from "./types";
 
 export interface ToolsHost {
   ctx: RouterContext;
@@ -57,20 +57,38 @@ export async function importCustomLocaleOp(host: ToolsHost, jsonText: string): P
     host.ctx.locale = pack.code;
     host.flash("ok", `Loaded language "${pack.nativeName}" (${pack.code}).`);
     host.render();
-    await api.setUiPrefs({ locale: pack.code }).catch(() => {});
+    await api.setUiPrefs({ locale: pack.code, customLocales: exportCustomLocalesMap() }).catch(() => {});
   } catch (err) {
     host.flash("err", errMsg(err), err);
   }
 }
 
-export async function exportWorkspaceBackupOp(host: ToolsHost): Promise<void> {
+export async function saveIdentityOp(host: ToolsHost, input: IdentityProfileInput, id?: string): Promise<void> {
+  const saved = await api.saveIdentityProfile(input, id);
+  host.ctx.identities = await api.listIdentityProfiles().catch(() => host.ctx.identities);
+  host.flash("ok", `Saved ${saved.kind.toUpperCase()} identity "${saved.name}".`);
+  host.renderBody();
+}
+
+export async function deleteIdentityOp(host: ToolsHost, id: string, name: string): Promise<void> {
+  try {
+    await api.deleteIdentityProfile(id);
+    host.ctx.identities = await api.listIdentityProfiles().catch(() => host.ctx.identities);
+    host.flash("ok", `Deleted identity "${name}".`);
+    host.renderBody();
+  } catch (err) {
+    host.flash("err", errMsg(err), err);
+  }
+}
+
+export async function exportWorkspaceBackupOp(host: ToolsHost, sections?: BackupSections): Promise<void> {
   host.ctx.backupBusy = true;
   host.renderBody();
   try {
-    const doc = await api.exportWorkspaceBackup();
+    const doc = await api.exportWorkspaceBackup(sections);
     const date = new Date().toISOString().slice(0, 10);
     triggerTextDownload(`sshbay-workspace-backup-${date}.json`, JSON.stringify(doc, null, 2), "application/json");
-    host.flash("ok", "Exported secret-free workspace backup JSON.");
+    host.flash("ok", "Exported secret-free workspace backup v2 JSON.");
   } catch (err) {
     host.flash("err", errMsg(err), err);
   } finally {
@@ -79,12 +97,17 @@ export async function exportWorkspaceBackupOp(host: ToolsHost): Promise<void> {
   }
 }
 
-export async function importWorkspaceBackupOp(host: ToolsHost, jsonText: string): Promise<void> {
+export async function importWorkspaceBackupOp(
+  host: ToolsHost,
+  jsonText: string,
+  sections?: BackupSections,
+  conflictMode: "skip" | "update" = "skip",
+): Promise<void> {
   host.ctx.backupBusy = true;
   host.renderBody();
   try {
     const payload: unknown = JSON.parse(jsonText);
-    const res = await api.importWorkspaceBackup(payload);
+    const res = await api.importWorkspaceBackup(payload, sections, conflictMode);
     host.ctx.lastBackupImport = res;
     await Promise.all([
       host.loadFleet(),
@@ -127,6 +150,33 @@ export async function checkUpdateOp(host: ToolsHost, silentIfCurrent = false): P
   } finally {
     host.ctx.updateChecking = false;
     host.renderBody();
+  }
+}
+
+export async function exportSnippetsCatalogOp(
+  flash: ToolsHost["flash"],
+): Promise<void> {
+  try {
+    const doc = await api.exportSnippetsCatalog();
+    const date = new Date().toISOString().slice(0, 10);
+    triggerTextDownload(`sshbay-snippets-${date}.json`, JSON.stringify(doc, null, 2), "application/json");
+    flash("ok", "Exported snippets catalog JSON.");
+  } catch (err) {
+    flash("err", errMsg(err), err);
+  }
+}
+
+export async function importSnippetsCatalogOp(
+  jsonText: string,
+  reloadSnippets: () => Promise<void>,
+  flash: ToolsHost["flash"],
+): Promise<void> {
+  try {
+    const res = await api.importSnippetsCatalog(JSON.parse(jsonText), "skip");
+    await reloadSnippets();
+    flash("ok", `Imported ${res.snippetsImported} snippet(s).`);
+  } catch (err) {
+    flash("err", errMsg(err), err);
   }
 }
 

@@ -1,3 +1,5 @@
+import { call } from "./ipc";
+
 export interface LocalRootInfo {
   label: string;
   path: string;
@@ -142,9 +144,11 @@ export function loadHotlist(): HotlistBookmark[] {
 }
 
 export function saveHotlist(items: HotlistBookmark[]): void {
+  const bounded = items.slice(0, 64);
   try {
-    localStorage.setItem(HOTLIST_KEY, JSON.stringify(items.slice(0, 64)));
+    localStorage.setItem(HOTLIST_KEY, JSON.stringify(bounded));
   } catch { /* ignore storage quota */ }
+  void call("set_ui_prefs", { patch: { commanderHotlist: bounded.map((b) => ({ label: b.label, path: b.path })) } }).catch(() => {});
 }
 
 let tabCounter = 1;

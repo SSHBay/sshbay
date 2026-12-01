@@ -19,7 +19,7 @@ Status values: `Implemented (OS)`, `Planned (OS)`, `Planned (Pro)`, `Planned (OS
 
 | Capability | Open Source (Apache-2.0) | SSHBay Pro | Status |
 | --- | --- | --- | --- |
-| Server registry (4-way onboarding: `~/.ssh/config` + `Include` discovery, Direct OpenSSH `-F none` / `ProxyJump`, manual alias, CSV/JSON import), search, environment tags | Yes (up to 128 servers) | Same | Implemented (OS) |
+| Server registry (5-way onboarding: `~/.ssh/config` + `Include` discovery, Direct OpenSSH `-F none` / `ProxyJump`, manual alias, read-only PuTTY registry import, CSV/JSON import), search, environment tags, notes, MAC/Wake-on-LAN & reusable Zero-Secret Identity Profiles | Yes (up to 128 servers) | Same | Implemented (OS) |
 | Pinned host-key trust, per-server View / Guided actions / Shell permissions | Yes | Same | Implemented (OS) |
 | Fleet-wide bulk operations with staged rollout (canary, tag groups) | No | Yes | Planned (Pro) |
 | Client / project workspaces | No | Yes | Planned (Pro) |
@@ -58,7 +58,7 @@ Status values: `Implemented (OS)`, `Planned (OS)`, `Planned (Pro)`, `Planned (OS
 
 | Capability | Open Source (Apache-2.0) | SSHBay Pro | Status |
 | --- | --- | --- | --- |
-| On-demand diagnostics: listening ports, firewall, sessions, top processes, container stats | Yes | Same | Implemented (OS) |
+| On-demand diagnostics: listening ports, firewall, sessions, top processes, container stats, and SSH Post-Quantum KEX (`OS-15` client/connection & read-only host check) | Yes | Same | Implemented (OS) |
 | Windows lock/suspend closes sessions, terminals and tunnels | Yes | Same | Implemented (OS) |
 | Scheduled security posture audits, drift detection, CVE correlation | No | Yes | Planned (Pro) |
 
@@ -66,7 +66,7 @@ Status values: `Implemented (OS)`, `Planned (OS)`, `Planned (Pro)`, `Planned (OS
 
 | Capability | Open Source (Apache-2.0) | SSHBay Pro | Status |
 | --- | --- | --- | --- |
-| Native ConPTY + OpenSSH terminal, saved command snippets | Yes | Same | Implemented (OS) |
+| Native ConPTY + OpenSSH terminal (per-server Close-on-Exit, Keepalive, default directory), saved command snippets (up to 200 custom, JSON export/import) | Yes | Same | Implemented (OS) |
 | Terminal Split-Broadcast Mode & Drag-and-Drop File Upload (`OS-11`) | Yes | Same | Implemented (OS) |
 | SSH tunnel manager (`-N -L`, `-R`, `-D` SOCKS5, up to 32 presets per server) | Yes | Same | Implemented (OS) |
 | Dual-Pane SFTP Commander ("SSHBay Commander", `OS-08`: Local <-> Remote & Remote <-> Remote, keyboard-first, F3 Text/Hex viewer, SHA-256 transfers, chmod) | Yes | Same (plus Pro Commander Power-Tools) | Implemented (OS) / Planned (PRO-15) |
@@ -78,8 +78,8 @@ Status values: `Implemented (OS)`, `Planned (OS)`, `Planned (Pro)`, `Planned (OS
 
 | Capability | Open Source (Apache-2.0) | SSHBay Pro | Status |
 | --- | --- | --- | --- |
-| Native RDP launcher & 1-click RDP-over-SSH tunnel (`-L`) with strict NLA, zero stored passwords, session control & lock teardown (`OS-13`) | Yes | Same | Implemented (OS) |
-| Embedded multi-session Rust `IronRDP` workspace (tabs/split-view, SSPI auth, RD Gateway, session audit) & agentless Windows Server telemetry over native Windows OpenSSH (`PRO-16`) | No | Yes | Planned (Pro) |
+| Native RDP launcher & 1-click RDP-over-SSH tunnel (`-L`) with 5-page Display/Security/Redirection/Experience modal, strict NLA (Level 2 default, optional Level 1 warn), zero stored passwords (CredMan/CredSSP), opt-in Drive Redirection warning, standalone JSON export/import, session control & lock teardown (`OS-13`) | Yes | Same | Implemented (OS) |
+| RD Gateway launch augmentation, parent/child policy template inheritance, RDP session audit reports, plus embedded multi-session Rust `IronRDP` workspace & agentless Windows Server telemetry over native Windows OpenSSH (`PRO-16`) | No | Yes | Planned (Pro) |
 
 ### Reporting and exports
 
@@ -87,7 +87,7 @@ Status values: `Implemented (OS)`, `Planned (OS)`, `Planned (Pro)`, `Planned (OS
 | --- | --- | --- | --- |
 | Operation activity log (90-day local history) | Yes | Same | Implemented (OS) |
 | Manual backup and restore-drill attestations (up to 8 per server) | Yes | Same | Implemented (OS) |
-| Per-server operator notes & secret-free JSON workspace backup/restore | Yes | Same | Implemented (OS) |
+| Per-server operator notes & selective secret-free JSON workspace backup v2 (`Skip`/`Update` conflict mode) | Yes | Same | Implemented (OS) |
 | Client-ready reports and exports (PDF / Markdown / CSV / JSON) | No | Yes | Planned (Pro) |
 
 ### Workspace and team

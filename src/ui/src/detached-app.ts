@@ -49,8 +49,6 @@ export async function startDetachedApp(root: HTMLElement): Promise<void> {
   let presets: TunnelPreset[] = [];
   let rdpProfiles: RdpProfile[] = [];
   let rdpSessions: RdpSessionInfo[] = [];
-  let rdpFormOpen = false;
-  let rdpEditingId: string | null = null;
   let hostDiag: HostDiagnostics | null = null;
   let diagLoading = false;
   let notice: NoticeState | null = null;
@@ -197,17 +195,13 @@ export async function startDetachedApp(root: HTMLElement): Promise<void> {
         profiles: rdpProfiles,
         sessions: rdpSessions,
         fleet: [snap],
+        identities: [],
         serverTags,
         scopedServerId: snap.profile.id,
-        formOpen: rdpFormOpen,
-        editingId: rdpEditingId,
         cb: {
-          onToggleForm: (open, eid = null) => { rdpFormOpen = open; rdpEditingId = eid; renderBody(); },
           onSaveProfile: async (input, id) => {
             await api.saveRdpProfile(input, id);
             rdpProfiles = await api.listRdpProfiles().catch(() => rdpProfiles);
-            rdpFormOpen = false;
-            rdpEditingId = null;
             renderBody();
           },
           onDeleteProfile: async (id) => {
@@ -332,6 +326,7 @@ export async function startDetachedApp(root: HTMLElement): Promise<void> {
         connected: detail.snapshot.connection.state === "connected",
         interactiveShell: detail.snapshot.profile.access.interactiveShell,
         isProd: isProductionTag(serverTags[params.serverId]),
+        defaultRemoteDir: detail.snapshot.profile.sshOptions?.defaultRemoteDir,
         state: commanderState,
         render: renderBody,
         flash,
@@ -370,8 +365,8 @@ export async function startDetachedApp(root: HTMLElement): Promise<void> {
       const p = payload as { sessionId?: string; data?: string; seq?: number };
       if (p.sessionId && p.data) termCtrl.writeBase64(p.sessionId, p.data, p.seq);
     } else if (event === "terminal-closed" && payload && typeof payload === "object") {
-      const p = payload as { sessionId?: string };
-      if (p.sessionId) termCtrl.remove(p.sessionId);
+      const p = payload as { sessionId?: string; exitCode?: number | null; cleanExit?: boolean; userClosed?: boolean };
+      if (p.sessionId) termCtrl.handleSessionClosed(p.sessionId, p);
     } else if (event === "log-stream-data" && payload && typeof payload === "object") {
       const p = payload as { streamId?: string; lines?: string[] };
       if (p.streamId && Array.isArray(p.lines) && appendLogLines(liveLogState, p.streamId, p.lines)) {

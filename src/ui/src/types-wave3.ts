@@ -1,0 +1,112 @@
+export type CloseOnExitPolicy = "always" | "cleanOnly" | "keep";
+
+export interface ServerSshOptions {
+  closeOnExit: CloseOnExitPolicy;
+  keepaliveInterval: number;
+  defaultRemoteDir?: string | null;
+  macAddress?: string | null;
+  identityProfileId?: string | null;
+}
+
+export type IdentityKind = "ssh" | "rdp";
+
+export interface IdentityProfile {
+  id: string;
+  name: string;
+  kind: IdentityKind;
+  username: string | null;
+  domain: string | null;
+  identityFile: string | null;
+  keyFingerprint: string | null;
+  authMode: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface IdentityProfileInput {
+  name: string;
+  kind: IdentityKind;
+  username?: string | null;
+  domain?: string | null;
+  identityFile?: string | null;
+  keyFingerprint?: string | null;
+  authMode?: string | null;
+}
+
+export interface DiscoveredLocalSshKey {
+  fileName: string;
+  path: string;
+  keyType: string | null;
+  fingerprint: string | null;
+  loadedInAgent: boolean;
+}
+
+export interface SshAddKeyResult {
+  status: "loaded" | "promptOpened" | string;
+  detail: string;
+}
+
+export interface PuttySessionCandidate {
+  name: string;
+  alias: string;
+  host: string;
+  user: string;
+  port: number;
+  keepaliveInterval: number;
+  ppkNotice: boolean;
+  agentFwdStripped: boolean;
+}
+
+export interface PuttySkippedSession {
+  name: string;
+  protocol: string;
+}
+
+export interface PuttyDiscoveryResult {
+  sessions: PuttySessionCandidate[];
+  skippedUnsupported: PuttySkippedSession[];
+}
+
+export interface WakeOnLanResult {
+  macAddress: string;
+  target: string;
+  bytesSent: number;
+}
+
+export interface SshKexDiagnostic {
+  status: "pqHybrid" | "classical" | "unknown" | string;
+  algorithm: string | null;
+  cause: "clientUnsupported" | "serverUnsupported" | "serverConfigOverride" | "unknown" | null;
+  clientVersion: string | null;
+  serverSshVersion: string | null;
+  clientSupportsPq: boolean;
+  clientPqAlgorithms: string[];
+}
+
+export interface ClientKexCapabilities {
+  clientPath: string;
+  clientVersion: string | null;
+  supportedKex: string[];
+  pqAlgorithms: string[];
+  supportsPqHybrid: boolean;
+}
+
+export interface BackupSections {
+  servers: boolean;
+  identities: boolean;
+  rdpProfiles: boolean;
+  snippets: boolean;
+  tunnelPresets: boolean;
+  checksAndRecovery: boolean;
+  commanderHotlist: boolean;
+  uiAndThresholds: boolean;
+}
+
+export interface UiPrefsPayload {
+  timezone: "local" | "utc";
+  locale: string;
+  theme?: "dark" | "light" | "system";
+  terminalFontSize?: number;
+  commanderHotlist?: { label: string; path: string }[];
+  customLocales?: Record<string, unknown>;
+}

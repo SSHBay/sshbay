@@ -44,8 +44,8 @@ const HELP_DOCS: HelpTopicDoc[] = [
         summary: "Click Inspect on any process to view cmdline, cgroup, and open sockets. Use SIGTERM first to stop cleanly, SIGHUP to reload configs, and SIGKILL only when hung. PID 1, sshd, and core system daemons are hard-protected.",
       },
       {
-        heading: "1-Click RDP-over-SSH (-L) & native mstsc.exe (OS-13)",
-        summary: "Save unlimited RDP profiles on Fleet or Network & tunnels. SSHBay automatically connects your pinned SSH bastion, opens a loopback 127.0.0.1 -L tunnel, writes a user-DACL ephemeral .rdp file with strict NLA/TLS (authentication level 2, disabled drive redirection), delegates login to native Windows CredSSP with zero stored passwords, and tears down the tunnel when mstsc closes or Windows locks.",
+        heading: "1-Click RDP-over-SSH (-L), Display Options & Windows Credential Manager (OS-13)",
+        summary: "Add RDP profiles from + Add server -> Remote Desktop (RDP) or + New RDP profile. Configure Display Options (Dynamic Resolution, presets up to 4K, Multi-Monitor, DPI scaling), Security (Strict NLA+TLS Level 2 default, optional Level 1 warning for xrdp/self-signed LAN, Restricted Admin), opt-in Redirection with explicit drive warnings (raw USB/COM/POS stay permanently disabled), and Windows Credential Manager (TERMSRV) auto-logon.",
         example: "ssh -N -L 127.0.0.1:13389:10.0.1.25:3389 user@bastion",
       },
       {
@@ -165,8 +165,12 @@ const HELP_DOCS: HelpTopicDoc[] = [
         summary: "Click Export EN template in Settings -> Appearance, translate the strings JSON for any language code, and import it back via Import language JSON.",
       },
       {
-        heading: "Secret-free workspace backup & opt-in signed updates",
-        summary: "Export backup saves servers, Direct/ProxyJump settings, operator notes, tags, custom snippets, tunnel presets, RDP profiles, alert thresholds, language, and timezone to JSON while stripping any password, key, or token fields. Automatic startup update checks are off by default (zero background network calls unless checked manually or opted in).",
+        heading: "PuTTY import, SSH keys, Wake-on-LAN & Post-Quantum KEX diagnostics",
+        summary: "Import SSH sessions read-only from HKCU\\Software\\SimonTatham\\PuTTY\\Sessions (Telnet/Rlogin and -A are blocked), browse ~/.ssh/ keys and load them via Windows ssh-add, configure Close on Exit, Keepalive, default remote directory, and Wake-on-LAN MAC per server, and inspect negotiated PQ-Hybrid vs. Classical KEX in Test SSH & agent.",
+      },
+      {
+        heading: "Secret-free Workspace Backup v2, Zero-Secret Identities & opt-in updates",
+        summary: "Create reusable Zero-Secret Identity Profiles (usernames, domains, key paths, fingerprints) in Settings. Workspace Backup v2 supports selective section checkboxes and Skip/Update conflict modes, plus direct Export/Import JSON buttons on Saved Snippets (up to 200) and Remote Desktop cards. Passwords, private keys, and tokens are never exported or imported.",
       },
       {
         heading: "Loopback Web access (127.0.0.1) & desktop-only boundaries",

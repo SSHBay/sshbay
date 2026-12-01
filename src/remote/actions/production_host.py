@@ -50,6 +50,7 @@ class ProductionHost:
                 root_path(candidate)
 
     def capabilities(self) -> dict:
+        from sshd_kex import inspect_sshd_kex
         apt = self.policy["apt"]
         return {
             "allowedServices": list(self.allowed_services),
@@ -58,8 +59,9 @@ class ProductionHost:
             "maxPackagesPerOperation": apt["maxPackagesPerOperation"],
             "policyHash": self.policy_hash,
             "capabilityVersion": 2,
-            "features": ["serviceRestart", "aptRefresh", "packageUpdate", "localProbe"],
+            "features": ["serviceRestart", "aptRefresh", "packageUpdate", "localProbe", "sshdKexReadOnly"],
             "allowedLocalProbes": list(self.allowed_local_probes),
+            "sshdKex": inspect_sshd_kex(),
         }
 
     def local_probe(self, url: str) -> dict:

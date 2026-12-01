@@ -81,8 +81,8 @@ export const PRO_HIGHLIGHTS: ProHighlight[] = [
 export const EDITION_COMPARISON: ComparisonRow[] = [
   {
     area: "Server registry & OpenSSH trust",
-    openSource: "Up to 128 servers via ~/.ssh/config auto-discovery, Direct OpenSSH (-F none / ProxyJump), manual aliases & CSV/JSON import, tags, strict pinned known_hosts, per-server capability gates",
-    pro: "Client/project workspaces & encrypted BYO-storage workspace sync",
+    openSource: "Up to 128 servers via ~/.ssh/config auto-discovery, Direct OpenSSH (-F none / ProxyJump), manual aliases, read-only PuTTY SSH import & CSV/JSON import, Zero-Secret Identity Profiles, Wake-on-LAN, tags, strict pinned known_hosts, per-server capability gates",
+    pro: "Client/project workspaces, parent/child policy templates & encrypted BYO-storage workspace sync",
     proStatus: "planned",
   },
   {
@@ -105,26 +105,26 @@ export const EDITION_COMPARISON: ComparisonRow[] = [
   },
   {
     area: "Security & posture",
-    openSource: "On-demand ports, structured UFW rules, systemd timers, cron, local ssh-agent inspector, sessions, processes & lock teardown",
+    openSource: "On-demand ports, structured UFW rules, systemd timers, cron, local ssh-agent inspector & key picker, Post-Quantum SSH KEX diagnostics (OS-15), sessions, processes & lock teardown",
     pro: "Scheduled fleet posture audits, listener/SSH drift detection & CVE correlation",
     proStatus: "planned",
   },
   {
     area: "Terminal, files & tunnels",
-    openSource: "Native ConPTY terminal with split-broadcast & drag-and-drop upload, saved snippets, -L/-R/-D tunnels, dual-pane SSHBay Commander, live logs (-f) & detachable tool panes",
+    openSource: "Native ConPTY terminal (Close-on-Exit, Keepalive, default directory, split-broadcast, drag-and-drop upload), up to 200 saved snippets, -L/-R/-D tunnels, dual-pane SSHBay Commander, live logs (-f) & detachable tool panes",
     pro: "Pro Commander Power-Tools (sync, multi-rename, server-to-server, F4 diff edit, queues, archives, FTP/FTPS) & validated remote config editing",
     proStatus: "planned",
   },
   {
     area: "Remote desktop & hybrid Windows fleets",
-    openSource: "Native RDP launcher & 1-click RDP-over-SSH tunnel (-L) with strict NLA, zero stored passwords, session control & lock teardown (OS-13)",
-    pro: "Embedded multi-session IronRDP workspace (tabs/split-view, SSPI auth, RD Gateway, session audit) & agentless Windows Server telemetry over native OpenSSH (PRO-16)",
+    openSource: "Native RDP launcher & 1-click RDP-over-SSH tunnel (-L) with 5-page Display/Security/Redirection modal, strict NLA, zero stored passwords (CredSSP/CredMan), session control & lock teardown (OS-13)",
+    pro: "RD Gateway integration, policy template inheritance, RDP session audit reports, embedded multi-session IronRDP workspace & agentless Windows Server telemetry over native OpenSSH (PRO-16)",
     proStatus: "planned",
   },
   {
     area: "Reporting & recovery records",
-    openSource: "90-day local operation log, operator notes, secret-free JSON backup & backup attestations",
-    pro: "Exportable PDF/Markdown/CSV maintenance reports, verified snapshots & shareable zero-secret baseline packs",
+    openSource: "90-day local operation log, operator notes, selective secret-free JSON backup v2 & backup attestations",
+    pro: "Exportable PDF/Markdown/CSV maintenance & RDP audit reports, verified snapshots & shareable zero-secret baseline packs",
     proStatus: "planned",
   },
   {

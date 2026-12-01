@@ -13,6 +13,7 @@ export function el<K extends keyof HTMLElementTagNameMap>(
     for (const [key, val] of Object.entries(attrs)) {
       if (val === undefined || val === null || val === false) continue;
       if (key === "className") node.className = String(val);
+      else if (key === "htmlFor") node.setAttribute("for", String(val));
       else if (key === "textContent") node.textContent = String(val);
       else if (key === "value" && "value" in node) deferredValue = String(val);
       else if (key === "checked" && "checked" in node) (node as HTMLInputElement).checked = Boolean(val);

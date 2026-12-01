@@ -1,6 +1,7 @@
 import { api, errMsg } from "./app-actions";
 import * as appOpsExtra from "./app-ops-extra";
 import type { ViewId } from "./chrome";
+import { loadRdpStateOp } from "./rdp-ops";
 import { humanizeAlias, type AddServerTab } from "./server-import";
 import type {
   ChangePlan,
@@ -34,19 +35,38 @@ export interface OpsHost {
 }
 
 export async function openAddServerModal(host: OpsHost, initialTab: AddServerTab = "discover"): Promise<void> {
-  const [discovered, aliases] = await Promise.all([
+  const [discovered, aliases, rawIdentities] = await Promise.all([
     api.discoverSshHosts().catch(() => host.ctx.discoveredHosts),
     api.listSshAliases().catch(() => [] as string[]),
+    api.listIdentityProfiles().catch(() => host.ctx.identities),
   ]);
-  host.ctx.discoveredHosts = discovered;
+  const identities = Array.isArray(rawIdentities) ? rawIdentities : host.ctx.identities;
+  host.ctx.discoveredHosts = Array.isArray(discovered) ? discovered : host.ctx.discoveredHosts;
+  host.ctx.identities = identities;
   openAddServerDialog(discovered, aliases, initialTab, {
+    fleet: host.ctx.fleet,
+    identities,
     onAddOne: async (draft) => {
-      const saved = await api.addServer(draft.displayName, draft.alias, draft.direct, draft.tag, draft.interactiveShell);
+      const saved = await api.addServer(
+        draft.displayName,
+        draft.alias,
+        draft.direct,
+        draft.tag,
+        draft.interactiveShell,
+        draft.notes,
+        draft.sshOptions,
+      );
       host.flash("ok", `Added ${saved.displayName} (${saved.direct ? `${saved.direct.user}@${saved.direct.host}:${saved.direct.port}` : saved.alias}).`);
       await host.loadFleet();
       host.navigate("overview", saved.id);
     },
     onImportBatch: (items) => importBatchOp(host, items),
+    onSaveRdp: async (input) => {
+      const saved = await api.saveRdpProfile(input);
+      await loadRdpStateOp(host.ctx);
+      host.flash("ok", `Saved RDP profile "${saved.name}".`);
+      host.renderBody();
+    },
     onRefreshDiscovery: async () => {
       const next = await api.discoverSshHosts();
       host.ctx.discoveredHosts = next;

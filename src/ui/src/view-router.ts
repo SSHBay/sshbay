@@ -86,10 +86,9 @@ export function renderActiveView(ctx: RouterContext, act: RouterActions): HTMLEl
       profiles: ctx.rdpProfiles,
       sessions: ctx.rdpSessions,
       fleet: ctx.fleet,
+      identities: ctx.identities,
       serverTags: ctx.serverTags,
       scopedServerId,
-      formOpen: ctx.rdpFormOpen,
-      editingId: ctx.rdpEditingId,
       cb: buildRdpPanelCallbacks({
         ctx,
         flash: act.flash,
@@ -145,7 +144,7 @@ export function renderActiveView(ctx: RouterContext, act: RouterActions): HTMLEl
     };
     return renderSettingsView(
       ctx.webAccess, ctx.retention, ctx.thresholds, ctx.theme, ctx.edition, ctx.proStatus, ctx.proWebhooks, ctx.proLastExport,
-      { timezone: ctx.timezone, locale: ctx.locale, updateSettings: ctx.updateSettings, updateResult: ctx.updateResult, updateChecking: ctx.updateChecking, updateInstalling: ctx.updateInstalling, lastBackupImport: ctx.lastBackupImport, backupBusy: ctx.backupBusy },
+      { timezone: ctx.timezone, locale: ctx.locale, identities: ctx.identities, updateSettings: ctx.updateSettings, updateResult: ctx.updateResult, updateChecking: ctx.updateChecking, updateInstalling: ctx.updateInstalling, lastBackupImport: ctx.lastBackupImport, backupBusy: ctx.backupBusy },
       {
         onToggleWebAccess: async (enabled, port) => {
           try {
@@ -174,8 +173,10 @@ export function renderActiveView(ctx: RouterContext, act: RouterActions): HTMLEl
         onToggleAutoUpdate: (en) => appTools.toggleAutoUpdateOp(toolsHost, en),
         onCheckUpdate: () => appTools.checkUpdateOp(toolsHost),
         onInstallUpdate: () => appTools.installUpdateOp(toolsHost),
-        onExportBackup: () => appTools.exportWorkspaceBackupOp(toolsHost),
-        onImportBackup: (txt) => appTools.importWorkspaceBackupOp(toolsHost, txt),
+        onExportBackup: (sec) => appTools.exportWorkspaceBackupOp(toolsHost, sec),
+        onImportBackup: (txt, sec, mode) => appTools.importWorkspaceBackupOp(toolsHost, txt, sec, mode),
+        onSaveIdentity: (input, id) => appTools.saveIdentityOp(toolsHost, input, id),
+        onDeleteIdentity: (id, name) => appTools.deleteIdentityOp(toolsHost, id, name),
         onSaveThresholds: async (next) => {
           try {
             ctx.thresholds = await api.setThresholds(next);
@@ -369,6 +370,7 @@ export function renderActiveView(ctx: RouterContext, act: RouterActions): HTMLEl
       connected,
       interactiveShell: p.access.interactiveShell,
       isProd: isProductionTag(ctx.serverTags[p.id]),
+      defaultRemoteDir: p.sshOptions?.defaultRemoteDir,
       state: ctx.commanderState,
       render: act.renderBody,
       flash: act.flash,
@@ -413,12 +415,12 @@ export function renderActiveView(ctx: RouterContext, act: RouterActions): HTMLEl
           .catch((err) => act.flash("err", errMsg(err), err))
           .finally(() => { ctx.sshAgentLoading = false; act.renderBody(); });
       },
-      onEditProfile: (prof) => openEditProfileDialog(prof, ctx.discoveredHosts.map((d) => d.alias), async (name, alias, direct) => {
-        await api.editServer(prof, name, alias, direct);
+      onEditProfile: (prof) => openEditProfileDialog(prof, ctx.discoveredHosts.map((d) => d.alias), async (name, alias, direct, notes, sshOptions) => {
+        await api.editServer(prof, name, alias, direct, notes, sshOptions);
         act.flash("ok", `Updated profile for ${name}.`);
         await act.loadFleet();
         if (ctx.serverId) await act.loadDetail(ctx.serverId);
-      }),
+      }, ctx.identities),
       onSetTag: async (sid, tag) => {
         try {
           ctx.serverTags = await api.setTag(sid, tag);

@@ -7,17 +7,23 @@ import type {
   AppUpdateCheckResult,
   AppUpdateSettings,
   AuditExportResult,
+  BackupSections,
   ChangeOperation,
   ChangePlan,
+  ClientKexCapabilities,
   CommandSnippet,
   ContainerInspect,
   ContainerInventory,
   ContainerLogs,
   DirectSshConfig,
+  DiscoveredLocalSshKey,
   DiscoveredSshHost,
   EditionInfo,
   ExtensionDescriptor,
   HostDiagnostics,
+  IdentityKind,
+  IdentityProfile,
+  IdentityProfileInput,
   ImportServersResult,
   LiveServerSnapshot,
   LocalProbeResult,
@@ -30,6 +36,7 @@ import type {
   ProductionHelperStatus,
   ProStatus,
   ProWebhook,
+  PuttyDiscoveryResult,
   RdpProfile,
   RdpProfileInput,
   RdpSessionInfo,
@@ -43,6 +50,8 @@ import type {
   ServerDetailPayload,
   ServerImportDraft,
   ServerProfile,
+  ServerSshOptions,
+  SshAddKeyResult,
   SshAgentInspectResult,
   SshConnectionDiagnostic,
   SystemScheduleFirewallReport,
@@ -51,6 +60,8 @@ import type {
   TunnelInfo,
   TunnelMode,
   TunnelPreset,
+  UiPrefsPayload,
+  WakeOnLanResult,
   WebAccessStatus,
   WorkloadItem,
   WorkloadLogs,
@@ -79,17 +90,42 @@ export const api = {
   discoverSshHosts: () => call<DiscoveredSshHost[]>("discover_ssh_hosts"),
   testSshConnection: (alias: string, direct?: DirectSshConfig | null) =>
     call<SshConnectionDiagnostic>("test_ssh_connection", { alias, ...(direct ? { direct } : {}) }),
-  addServer: (displayName: string, alias: string, direct?: DirectSshConfig | null, tag?: string, interactiveShell?: boolean) =>
+  addServer: (
+    displayName: string,
+    alias: string,
+    direct?: DirectSshConfig | null,
+    tag?: string,
+    interactiveShell?: boolean,
+    notes?: string | null,
+    sshOptions?: ServerSshOptions,
+  ) =>
     call<ServerProfile>("add_server", {
       displayName,
       alias,
       ...(direct ? { direct } : {}),
       ...(tag ? { tag } : {}),
       ...(interactiveShell ? { interactiveShell: true } : {}),
+      ...(notes !== undefined ? { notes } : {}),
+      ...(sshOptions ? { sshOptions } : {}),
     }),
   importServers: (items: ServerImportDraft[]) => call<ImportServersResult>("import_servers", { items }),
-  editServer: (p: ServerProfile, displayName: string, alias: string, direct?: DirectSshConfig | null) =>
-    call("edit_server", { serverId: p.id, generation: p.generation, displayName, alias, ...(direct ? { direct } : {}) }),
+  editServer: (
+    p: ServerProfile,
+    displayName: string,
+    alias: string,
+    direct?: DirectSshConfig | null,
+    notes?: string | null,
+    sshOptions?: ServerSshOptions,
+  ) =>
+    call<ServerProfile>("edit_server", {
+      serverId: p.id,
+      generation: p.generation,
+      displayName,
+      alias,
+      ...(direct ? { direct } : {}),
+      ...(notes !== undefined ? { notes } : {}),
+      ...(sshOptions ? { sshOptions } : {}),
+    }),
   deleteServer: (p: ServerProfile) => call("delete_server", { serverId: p.id, generation: p.generation }),
   setAccess: (p: ServerProfile, access: ServerAccess) =>
     call("set_access", { serverId: p.id, generation: p.generation, policyRevision: p.policyRevision, access }),
@@ -150,11 +186,33 @@ export const api = {
   previewRemoteFile: (serverId: string, path: string) => call<RemoteFilePreview>("preview_remote_file", { serverId, path }),
   downloadRemoteFile: (serverId: string, path: string) => call<RemoteFileDownloadResult>("download_remote_file", { serverId, path }),
   setServerNotes: (serverId: string, notes: string) => call<ServerProfile>("set_server_notes", { serverId, notes }),
-  exportWorkspaceBackup: () => call<Record<string, unknown>>("export_workspace_backup"),
-  importWorkspaceBackup: (payload: unknown) => call<WorkspaceBackupImportResult>("import_workspace_backup", payload as Record<string, unknown>),
-  getUiPrefs: () => call<{ timezone: TimezonePref; locale?: string }>("get_ui_prefs"),
-  setUiPrefs: (patch: { timezone?: TimezonePref; locale?: string }) =>
-    call<{ timezone: TimezonePref; locale: string }>("set_ui_prefs", patch),
+  setServerSshOptions: (serverId: string, options: ServerSshOptions) =>
+    call<ServerProfile>("set_server_ssh_options", { serverId, ...options }),
+  sendWakeOnLan: (serverId?: string, macAddress?: string) =>
+    call<WakeOnLanResult>("send_wake_on_lan", { ...(serverId ? { serverId } : {}), ...(macAddress ? { macAddress } : {}) }),
+  listIdentityProfiles: (kind?: IdentityKind) =>
+    call<IdentityProfile[]>("list_identity_profiles", kind ? { kind } : {}),
+  saveIdentityProfile: (input: IdentityProfileInput, id?: string) =>
+    call<IdentityProfile>("save_identity_profile", id ? { id, ...input } : { ...input }),
+  deleteIdentityProfile: (id: string) => call<{ deleted: boolean }>("delete_identity_profile", { id }),
+  scanLocalSshKeys: () => call<DiscoveredLocalSshKey[]>("scan_local_ssh_keys"),
+  browseSshKeyFile: () => call<{ path: string | null }>("browse_ssh_key_file"),
+  sshAgentAddKey: (path: string) => call<SshAddKeyResult>("ssh_agent_add_key", { path }),
+  openWindowsCredman: () => call<{ opened: boolean }>("open_windows_credman"),
+  discoverPuttySessions: () => call<PuttyDiscoveryResult>("discover_putty_sessions"),
+  getSshClientKexInfo: () => call<ClientKexCapabilities>("get_ssh_client_kex_info"),
+  exportWorkspaceBackup: (sections?: BackupSections) =>
+    call<Record<string, unknown>>("export_workspace_backup", sections ? { sections } : {}),
+  importWorkspaceBackup: (payload: unknown, sections?: BackupSections, conflictMode: "skip" | "update" = "skip") =>
+    call<WorkspaceBackupImportResult>("import_workspace_backup", { backup: payload, ...(sections ? { sections } : {}), conflictMode }),
+  exportSnippetsCatalog: () => call<Record<string, unknown>>("export_snippets_catalog"),
+  importSnippetsCatalog: (catalog: unknown, conflictMode: "skip" | "update" = "skip") =>
+    call<WorkspaceBackupImportResult>("import_snippets_catalog", { catalog, conflictMode }),
+  exportRdpCatalog: () => call<Record<string, unknown>>("export_rdp_catalog"),
+  importRdpCatalog: (catalog: unknown, conflictMode: "skip" | "update" = "skip") =>
+    call<WorkspaceBackupImportResult>("import_rdp_catalog", { catalog, conflictMode }),
+  getUiPrefs: () => call<UiPrefsPayload>("get_ui_prefs"),
+  setUiPrefs: (patch: Partial<UiPrefsPayload>) => call<UiPrefsPayload>("set_ui_prefs", patch),
   inspectProcess: (serverId: string, pid: number) =>
     call<ProcessDetail>("inspect_process", { serverId, pid }),
   signalProcess: (

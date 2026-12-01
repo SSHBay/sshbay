@@ -35,35 +35,28 @@ impl Store {
         Ok(store)
     }
 
+    pub fn db_path(&self) -> &Path {
+        &self.path
+    }
+
     fn conn(&self) -> AppResult<Connection> {
         crate::storage_v3::open_hardened_connection(&self.path)
     }
 
     fn fetch_server_on(conn: &Connection, id: &str) -> AppResult<ServerProfile> {
-        conn.query_row(
-            "SELECT id, display_name, alias, generation, policy_revision,
-                    access_view, access_guided, access_shell,
-                    target_host_key, target_machine_id, target_account, target_endpoint,
-                    direct_host, direct_user, direct_port, direct_identity_file,
-                    direct_proxy_jump, notes
-             FROM servers WHERE id = ?1",
-            params![id],
-            map_server_row,
-        )
-        .optional()?
-        .ok_or_else(|| AppError::not_found("serverNotFound", "Server profile not found."))
+        let sql = format!("SELECT {} FROM servers WHERE id = ?1", crate::storage_v3::SERVER_SELECT_COLUMNS);
+        conn.query_row(&sql, params![id], map_server_row)
+            .optional()?
+            .ok_or_else(|| AppError::not_found("serverNotFound", "Server profile not found."))
     }
 
     pub fn list_servers(&self) -> AppResult<Vec<ServerProfile>> {
         let conn = self.conn()?;
-        let mut stmt = conn.prepare(
-            "SELECT id, display_name, alias, generation, policy_revision,
-                    access_view, access_guided, access_shell,
-                    target_host_key, target_machine_id, target_account, target_endpoint,
-                    direct_host, direct_user, direct_port, direct_identity_file,
-                    direct_proxy_jump, notes
-             FROM servers ORDER BY created_at ASC, id ASC",
-        )?;
+        let sql = format!(
+            "SELECT {} FROM servers ORDER BY created_at ASC, id ASC",
+            crate::storage_v3::SERVER_SELECT_COLUMNS
+        );
+        let mut stmt = conn.prepare(&sql)?;
         let rows = stmt.query_map([], map_server_row)?;
         let mut out = Vec::new();
         for r in rows {

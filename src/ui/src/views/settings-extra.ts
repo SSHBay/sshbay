@@ -1,12 +1,15 @@
 import { triggerTextDownload } from "../app-tools";
 import { el, formatTimestamp, icon, statusPill } from "../dom";
 import { exportEnglishTemplateJson, listLocales, t } from "../i18n";
+import { FALLBACK_EDITION_INFO } from "../pro-catalog";
 import type {
   AppUpdateCheckResult,
   AppUpdateSettings,
+  BackupSections,
   TimezonePref,
   WorkspaceBackupImportResult,
 } from "../types";
+import { defaultBackupSections } from "./settings-identities";
 
 export interface UpdaterCallbacks {
   onToggleAutoUpdate: (enabled: boolean) => Promise<void>;
@@ -15,8 +18,8 @@ export interface UpdaterCallbacks {
 }
 
 export interface BackupCallbacks {
-  onExportBackup: () => Promise<void>;
-  onImportBackup: (jsonText: string) => Promise<void>;
+  onExportBackup: (sections: BackupSections) => Promise<void>;
+  onImportBackup: (jsonText: string, sections: BackupSections, conflictMode: "skip" | "update") => Promise<void>;
 }
 
 export function renderLanguageRow(
@@ -183,7 +186,7 @@ export function renderUpdaterGroup(
         "div",
         { className: "settings-meta" },
         el("strong", null, "Signed GitHub Releases"),
-        el("small", null, `Current v${settings?.currentVersion ?? "0.1.2"}${lastChecked} · Verified via Ed25519 signature`),
+        el("small", null, `Current v${settings?.currentVersion ?? FALLBACK_EDITION_INFO.version}${lastChecked} · Verified via Ed25519 signature`),
       ),
       el(
         "div",
@@ -221,6 +224,8 @@ export function renderWorkspaceBackupGroup(
   busy: boolean,
   cb: BackupCallbacks,
 ): HTMLElement {
+  const sections: BackupSections = defaultBackupSections();
+  let conflictMode: "skip" | "update" = "skip";
   const err = el("div", { className: "banner err", style: "margin:10px 16px 14px;", role: "alert", hidden: true });
   const fileIn = el("input", {
     type: "file",
@@ -236,12 +241,47 @@ export function renderWorkspaceBackupGroup(
         err.hidden = false;
         return;
       }
-      void f.text().then((txt) => cb.onImportBackup(txt)).catch((e) => {
+      void f.text().then((txt) => cb.onImportBackup(txt, { ...sections }, conflictMode)).catch((e) => {
         err.textContent = e instanceof Error ? e.message : String(e);
         err.hidden = false;
       });
     },
   });
+
+  const sectionDefs: [keyof BackupSections, string][] = [
+    ["servers", t("backup.secServers")],
+    ["identities", t("backup.secIdentities")],
+    ["rdpProfiles", t("backup.secRdp")],
+    ["snippets", t("backup.secSnippets")],
+    ["tunnelPresets", t("backup.secPresets")],
+    ["checksAndRecovery", t("backup.secChecks")],
+    ["commanderHotlist", t("backup.secHotlist")],
+    ["uiAndThresholds", t("backup.secUi")],
+  ];
+
+  const checksGrid = el(
+    "div",
+    { className: "backup-checks-grid" },
+    ...sectionDefs.map(([key, label]) => {
+      const chk = el("input", {
+        type: "checkbox",
+        checked: true,
+        onChange: () => { sections[key] = chk.checked; },
+      }) as HTMLInputElement;
+      return el("label", { className: "check-item", style: "padding:2px 4px;font-size:12.5px;" }, chk, el("span", null, label));
+    }),
+  );
+
+  const conflictSel = el(
+    "select",
+    {
+      className: "select",
+      "aria-label": t("backup.conflictLabel"),
+      onChange: () => { conflictMode = conflictSel.value === "update" ? "update" : "skip"; },
+    },
+    el("option", { value: "skip", selected: true }, t("backup.conflictSkip")),
+    el("option", { value: "update" }, t("backup.conflictUpdate")),
+  ) as HTMLSelectElement;
 
   const importSummary = lastImport
     ? el(
@@ -250,12 +290,21 @@ export function renderWorkspaceBackupGroup(
         el(
           "div",
           null,
-          `Imported ${lastImport.serversImported} server(s), ${lastImport.snippetsImported} snippet(s), ${lastImport.presetsImported} preset(s)` +
-            (typeof lastImport.rdpProfilesImported === "number" && lastImport.rdpProfilesImported > 0
-              ? `, ${lastImport.rdpProfilesImported} RDP profile(s)`
-              : "") +
-            (lastImport.serversSkipped > 0 ? ` (${lastImport.serversSkipped} duplicate skipped)` : "") +
-            (lastImport.strippedSecretFields > 0 ? ` · Stripped ${lastImport.strippedSecretFields} secret field(s)` : "."),
+          [
+            `Imported ${lastImport.serversImported} server(s)`,
+            lastImport.serversUpdated ? `${lastImport.serversUpdated} updated` : null,
+            lastImport.identitiesImported ? `${lastImport.identitiesImported} identity(s)` : null,
+            `${lastImport.snippetsImported} snippet(s)`,
+            `${lastImport.presetsImported} preset(s)`,
+            lastImport.rdpProfilesImported ? `${lastImport.rdpProfilesImported} RDP profile(s)` : null,
+            lastImport.rdpProfilesUpdated ? `${lastImport.rdpProfilesUpdated} RDP updated` : null,
+            lastImport.checksImported ? `${lastImport.checksImported} check config(s)` : null,
+            lastImport.hotlistImported ? `${lastImport.hotlistImported} hotlist item(s)` : null,
+            lastImport.serversSkipped > 0 ? `${lastImport.serversSkipped} duplicate skipped` : null,
+            lastImport.strippedSecretFields > 0 ? `Stripped ${lastImport.strippedSecretFields} secret field(s)` : null,
+          ]
+            .filter(Boolean)
+            .join(" · "),
         ),
       )
     : null;
@@ -271,16 +320,18 @@ export function renderWorkspaceBackupGroup(
       el(
         "div",
         { className: "settings-meta" },
-        el("strong", null, "Secret-free JSON configuration backup"),
-        el("small", null, "Exports servers, notes, tags, custom snippets, tunnel presets, RDP profiles, thresholds, language, and timezone. Passwords and tokens are never exported or imported."),
+        el("strong", null, t("backup.v2Heading")),
+        el("small", null, "Backward-compatible with v1 backups. Passwords, private keys, and tokens are never exported or imported."),
       ),
       el(
         "div",
-        { className: "settings-ctrl" },
-        el("button", { type: "button", className: "btn sm", disabled: busy, onClick: () => { void cb.onExportBackup(); } }, "Export backup"),
+        { className: "settings-ctrl", style: "flex-wrap:wrap;" },
+        conflictSel,
+        el("button", { type: "button", className: "btn sm", disabled: busy, onClick: () => { void cb.onExportBackup({ ...sections }); } }, "Export backup"),
         el("button", { type: "button", className: "btn sm", disabled: busy, onClick: () => fileIn.click() }, "Import backup"),
       ),
     ),
+    checksGrid,
     importSummary,
     err,
   );

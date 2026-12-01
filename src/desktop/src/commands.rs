@@ -31,6 +31,9 @@ pub async fn dispatch_command(state: Arc<AppState>, cmd: &str, args: Value) -> A
     if let Some(res) = crate::commands_wave2::dispatch_wave2(state.clone(), cmd, args.clone()).await {
         return res;
     }
+    if let Some(res) = crate::commands_wave3::dispatch_wave3(state.clone(), cmd, args.clone()).await {
+        return res;
+    }
     match cmd {
         "list_ssh_aliases" => {
             let list = tokio::task::spawn_blocking(list_ssh_config_aliases)
@@ -109,16 +112,16 @@ pub async fn dispatch_command(state: Arc<AppState>, cmd: &str, args: Value) -> A
             #[derive(Deserialize)]
             #[serde(rename_all = "camelCase")]
             struct Input {
-                display_name: String,
-                alias: String,
-                direct: Option<DirectSshConfig>,
-                tag: Option<String>,
-                #[serde(default)]
-                interactive_shell: bool,
+                display_name: String, alias: String, direct: Option<DirectSshConfig>, tag: Option<String>,
+                #[serde(default)] interactive_shell: bool,
+                notes: Option<String>, ssh_options: Option<crate::storage_v3::ServerSshOptions>,
             }
             let input: Input = parse_args(args)?;
             let created = state.store.add_server_with_direct(&input.display_name, &input.alias, input.direct)?;
-            let profile = apply_initial_shell(&state.store, created, input.interactive_shell)?;
+            let mut profile = apply_initial_shell(&state.store, created, input.interactive_shell)?;
+            if let Some(updated) = crate::storage_v3::apply_optional_server_extras(
+                state.store.db_path(), &profile.id, input.notes.as_deref(), input.ssh_options.as_ref(),
+            )? { profile = updated; }
             if let Some(tag) = input.tag.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
                 let _ = state.prefs.set_tag(&profile.id, tag);
             }
@@ -129,18 +132,13 @@ pub async fn dispatch_command(state: Arc<AppState>, cmd: &str, args: Value) -> A
             #[derive(Deserialize)]
             #[serde(rename_all = "camelCase")]
             struct ImportItem {
-                display_name: String,
-                alias: String,
-                direct: Option<DirectSshConfig>,
-                tag: Option<String>,
-                #[serde(default)]
-                interactive_shell: bool,
+                display_name: String, alias: String, direct: Option<DirectSshConfig>, tag: Option<String>,
+                #[serde(default)] interactive_shell: bool,
+                notes: Option<String>, ssh_options: Option<crate::storage_v3::ServerSshOptions>,
             }
             #[derive(Deserialize)]
             #[serde(rename_all = "camelCase")]
-            struct Input {
-                items: Vec<ImportItem>,
-            }
+            struct Input { items: Vec<ImportItem> }
             let input: Input = parse_args(args)?;
             if input.items.is_empty() || input.items.len() > 128 {
                 return Err(AppError::bad_request("invalidImportBatch", "Provide between 1 and 128 servers to import."));
@@ -150,7 +148,10 @@ pub async fn dispatch_command(state: Arc<AppState>, cmd: &str, args: Value) -> A
             for item in input.items {
                 match state.store.add_server_with_direct(&item.display_name, &item.alias, item.direct) {
                     Ok(created) => {
-                        let prof = apply_initial_shell(&state.store, created, item.interactive_shell)?;
+                        let mut prof = apply_initial_shell(&state.store, created, item.interactive_shell)?;
+                        if let Ok(Some(updated)) = crate::storage_v3::apply_optional_server_extras(
+                            state.store.db_path(), &prof.id, item.notes.as_deref(), item.ssh_options.as_ref(),
+                        ) { prof = updated; }
                         if let Some(tag) = item.tag.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
                             let _ = state.prefs.set_tag(&prof.id, tag);
                         }
@@ -168,20 +169,17 @@ pub async fn dispatch_command(state: Arc<AppState>, cmd: &str, args: Value) -> A
             #[derive(Deserialize)]
             #[serde(rename_all = "camelCase")]
             struct Input {
-                server_id: String,
-                generation: i64,
-                display_name: String,
-                alias: String,
+                server_id: String, generation: i64, display_name: String, alias: String,
                 direct: Option<DirectSshConfig>,
+                notes: Option<String>, ssh_options: Option<crate::storage_v3::ServerSshOptions>,
             }
             let input: Input = parse_args(args)?;
-            let (profile, alias_changed) = state.store.edit_server_with_direct(
-                &input.server_id,
-                input.generation,
-                &input.display_name,
-                &input.alias,
-                input.direct,
+            let (mut profile, alias_changed) = state.store.edit_server_with_direct(
+                &input.server_id, input.generation, &input.display_name, &input.alias, input.direct,
             )?;
+            if let Some(updated) = crate::storage_v3::apply_optional_server_extras(
+                state.store.db_path(), &profile.id, input.notes.as_deref(), input.ssh_options.as_ref(),
+            )? { profile = updated; }
             if alias_changed {
                 state.teardown_server_sessions(&input.server_id);
             }

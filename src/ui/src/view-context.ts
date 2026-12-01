@@ -16,6 +16,7 @@ import type {
   EditionInfo,
   ExtensionDescriptor,
   HostDiagnostics,
+  IdentityProfile,
   LiveServerSnapshot,
   LocalProbeResult,
   MetricHistoryResponse,
@@ -72,6 +73,8 @@ export interface RouterContext {
   rdpSessions: RdpSessionInfo[];
   rdpFormOpen: boolean;
   rdpEditingId: string | null;
+  identities: IdentityProfile[];
+  terminalFontSize: number;
   metricRange: MetricRange;
   metricHistory: MetricHistoryResponse | null;
   metricHistoryLoading: boolean;
@@ -187,6 +190,8 @@ export function createInitialContext(theme: ThemePref, timezone: TimezonePref = 
     rdpSessions: [],
     rdpFormOpen: false,
     rdpEditingId: null,
+    identities: [],
+    terminalFontSize: 14,
     metricRange: "1h",
     metricHistory: null,
     metricHistoryLoading: false,

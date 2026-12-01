@@ -16,8 +16,21 @@ export function renderTerminalSnippets(
     onSend: (command: string, execute: boolean) => void;
     onSave: (title: string, category: string, command: string) => Promise<void>;
     onDelete: (id: string) => Promise<void>;
+    onExport?: () => Promise<void>;
+    onImport?: (jsonText: string) => Promise<void>;
   },
 ): HTMLElement {
+  const importFileIn = el("input", {
+    type: "file",
+    accept: "application/json,.json",
+    hidden: true,
+    onChange: () => {
+      const f = importFileIn.files?.[0];
+      importFileIn.value = "";
+      if (!f || !cb.onImport) return;
+      void f.text().then((txt) => cb.onImport?.(txt));
+    },
+  }) as HTMLInputElement;
   const titleIn = el("input", {
     className: "input",
     placeholder: "Title (e.g. Tail nginx)",
@@ -120,6 +133,7 @@ export function renderTerminalSnippets(
   return el(
     "section",
     { className: "card" },
+    importFileIn,
     el(
       "div",
       { className: "card-head" },
@@ -134,6 +148,16 @@ export function renderTerminalSnippets(
             ? "Insert lets you inspect a command before pressing Enter; Run executes it immediately."
             : "Open a terminal session above to insert or run snippets.",
         ),
+      ),
+      el(
+        "div",
+        { className: "row-actions" },
+        cb.onExport
+          ? el("button", { type: "button", className: "btn sm", onClick: () => { void cb.onExport?.(); } }, t("snippets.exportJson"))
+          : null,
+        cb.onImport
+          ? el("button", { type: "button", className: "btn sm", onClick: () => importFileIn.click() }, t("snippets.importJson"))
+          : null,
       ),
     ),
     el(

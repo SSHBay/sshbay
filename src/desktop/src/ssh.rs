@@ -62,6 +62,10 @@ pub struct SshAliasBinding {
     pub proxy_jump: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub jump_hops: Vec<ResolvedJumpHop>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub identity_override: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user_override: Option<String>,
 }
 
 impl SshAliasBinding {
@@ -76,11 +80,17 @@ impl SshAliasBinding {
     pub fn push_target_args(&self, args: &mut Vec<String>) {
         if let Some(ref d) = self.direct {
             args.extend(["-F".into(), "none".into(), "-p".into(), d.port.to_string(), "-l".into(), d.user.clone()]);
-            if let Some(ref key) = d.identity_file {
+            if let Some(key) = d.identity_file.as_deref().or(self.identity_override.as_deref()) {
                 args.extend(["-o".into(), "IdentitiesOnly=yes".into(), "-i".into(), expand_ssh_path(key).to_string_lossy().into_owned()]);
             }
             args.extend(["--".into(), d.host.clone()]);
         } else {
+            if let Some(ref u) = self.user_override {
+                args.extend(["-l".into(), u.clone()]);
+            }
+            if let Some(ref key) = self.identity_override {
+                args.extend(["-o".into(), "IdentitiesOnly=yes".into(), "-i".into(), expand_ssh_path(key).to_string_lossy().into_owned()]);
+            }
             args.extend(["--".into(), self.alias.clone()]);
         }
     }
@@ -161,18 +171,34 @@ pub fn is_valid_host(host: &str) -> bool {
 }
 
 pub async fn resolve_alias(alias: &str) -> AppResult<SshAliasBinding> {
-    resolve_target(alias, None).await
+    resolve_target(alias, None, None, None).await
 }
 
 pub async fn resolve_profile(profile: &ServerProfile) -> AppResult<SshAliasBinding> {
-    resolve_target(&profile.alias, profile.direct.as_ref()).await
+    resolve_target(&profile.alias, profile.direct.as_ref(), None, None).await
+}
+
+pub async fn resolve_profile_with_identity(profile: &ServerProfile, db_path: &Path) -> AppResult<SshAliasBinding> {
+    let (direct_eff, id_override, user_override) = crate::identity_store::apply_ssh_identity(db_path, profile);
+    resolve_target(&profile.alias, direct_eff.as_ref(), id_override.as_deref(), user_override.as_deref()).await
 }
 
 pub async fn resolve_binding(binding: &SshAliasBinding) -> AppResult<SshAliasBinding> {
-    resolve_target(&binding.alias, binding.direct.as_ref()).await
+    resolve_target(
+        &binding.alias,
+        binding.direct.as_ref(),
+        binding.identity_override.as_deref(),
+        binding.user_override.as_deref(),
+    )
+    .await
 }
 
-async fn resolve_target(alias: &str, direct: Option<&DirectSshConfig>) -> AppResult<SshAliasBinding> {
+async fn resolve_target(
+    alias: &str,
+    direct: Option<&DirectSshConfig>,
+    identity_override: Option<&str>,
+    user_override: Option<&str>,
+) -> AppResult<SshAliasBinding> {
     if !is_valid_alias(alias) {
         return Err(AppError::bad_request("invalidAlias", "Enter a single literal OpenSSH alias."));
     }
@@ -192,6 +218,8 @@ async fn resolve_target(alias: &str, direct: Option<&DirectSshConfig>) -> AppRes
         direct: validated_direct.clone(),
         proxy_jump: None,
         jump_hops: vec![],
+        identity_override: identity_override.map(str::to_string),
+        user_override: user_override.map(str::to_string),
     };
     probe_binding.push_target_args(&mut args);
 
@@ -256,7 +284,10 @@ async fn resolve_target(alias: &str, direct: Option<&DirectSshConfig>) -> AppRes
         .as_ref()
         .and_then(|d| d.proxy_jump.clone())
         .or(config_proxy_jump);
-    let fallback_id = validated_direct.as_ref().and_then(|d| d.identity_file.as_deref());
+    let fallback_id = validated_direct
+        .as_ref()
+        .and_then(|d| d.identity_file.as_deref())
+        .or(identity_override);
     let jump_hops = match proxy_jump.as_deref() {
         Some(raw) => resolve_jump_chain(raw, fallback_id).await?,
         None => Vec::new(),
@@ -271,6 +302,8 @@ async fn resolve_target(alias: &str, direct: Option<&DirectSshConfig>) -> AppRes
         direct: validated_direct,
         proxy_jump,
         jump_hops,
+        identity_override: identity_override.map(str::to_string),
+        user_override: user_override.map(str::to_string),
     })
 }
 
@@ -431,6 +464,8 @@ debug1: Host '203.0.113.10' is known and matches the ED25519 host key.\n";
             direct: Some(DirectSshConfig { host: "203.0.113.10".into(), user: "ops".into(), port: 2222, identity_file: Some("/keys/id_ed25519".into()), proxy_jump: None }),
             proxy_jump: None,
             jump_hops: vec![],
+            identity_override: None,
+            user_override: None,
         };
         let mut args = Vec::new();
         direct_binding.push_target_args(&mut args);

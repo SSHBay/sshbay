@@ -1,12 +1,26 @@
 import { el, icon, showManagedModal } from "../dom";
+import { t } from "../i18n";
 import { humanizeAlias, parseSshCommand, slugifyHandle, type AddServerTab } from "../server-import";
-import type { DiscoveredSshHost, ImportServersResult, ServerImportDraft } from "../types";
+import type {
+  DiscoveredSshHost,
+  IdentityProfile,
+  ImportServersResult,
+  LiveServerSnapshot,
+  RdpProfileInput,
+  ServerImportDraft,
+} from "../types";
+import { renderPuttyModalTab } from "./add-server-putty";
+import { createSshExtraControls } from "./add-server-ssh-extra";
 import { renderDiscoverModalTab, renderImportModalTab } from "./add-server-tabs";
+import { createRdpTabbedForm } from "./rdp-modal";
 import { createConnectionTester } from "./ssh-diag-panel";
 
 export interface AddServerCallbacks {
+  fleet?: LiveServerSnapshot[];
+  identities?: IdentityProfile[];
   onAddOne: (draft: ServerImportDraft) => Promise<void>;
   onImportBatch: (items: ServerImportDraft[]) => Promise<ImportServersResult>;
+  onSaveRdp?: (input: RdpProfileInput) => Promise<void>;
   onRefreshDiscovery?: () => Promise<DiscoveredSshHost[]>;
 }
 
@@ -59,19 +73,14 @@ export function openAddServerDialog(
     errBox.hidden = false;
   }
 
-  function buildDraft(displayName: string, alias: string, tag: string, direct?: ServerImportDraft["direct"]): ServerImportDraft {
-    return { displayName, alias, ...(direct ? { direct } : {}), ...(tag ? { tag } : {}), interactiveShell: allowShell.checked };
-  }
-
-  // Shared direct-mode inputs
-  const pasteCmd = el("input", { className: "input", style: "flex:1;", placeholder: "ssh -p 2222 -i ~/.ssh/id_ed25519 ops@203.0.113.10", "aria-label": "Paste ssh command" });
-  const dName = el("input", { className: "input", required: true, maxLength: 80, placeholder: "e.g. Production EU" });
-  const dHandle = el("input", { className: "input", required: true, maxLength: 63, placeholder: "e.g. prod-eu" });
-  const dHost = el("input", { className: "input", required: true, maxLength: 253, placeholder: "e.g. 203.0.113.10 or vps.example.com" });
-  const dUser = el("input", { className: "input", required: true, maxLength: 64, placeholder: "e.g. ops", value: "ubuntu" });
-  const dPort = el("input", { className: "input", type: "number", min: 1, max: 65535, required: true, value: "22" });
-  const dKey = el("input", { className: "input", maxLength: 260, placeholder: "Optional, e.g. ~/.ssh/id_ed25519" });
-  const dJump = el("input", { className: "input", maxLength: 253, placeholder: "Optional, e.g. bastion or ops@jump:22" });
+  const pasteCmd = el("input", { className: "input", style: "flex:1;", placeholder: "ssh -p 2222 -i ~/.ssh/id_ed25519 ops@203.0.113.10", "aria-label": "Paste ssh command" }) as HTMLInputElement;
+  const dName = el("input", { className: "input", required: true, maxLength: 80, placeholder: "e.g. Production EU" }) as HTMLInputElement;
+  const dHandle = el("input", { className: "input", required: true, maxLength: 63, placeholder: "e.g. prod-eu" }) as HTMLInputElement;
+  const dHost = el("input", { className: "input", required: true, maxLength: 253, placeholder: "e.g. 203.0.113.10 or vps.example.com" }) as HTMLInputElement;
+  const dUser = el("input", { className: "input", required: true, maxLength: 64, placeholder: "e.g. ops", value: "ubuntu" }) as HTMLInputElement;
+  const dPort = el("input", { className: "input", type: "number", min: 1, max: 65535, required: true, value: "22" }) as HTMLInputElement;
+  const dKey = el("input", { className: "input", maxLength: 260, placeholder: "Optional, e.g. ~/.ssh/id_ed25519" }) as HTMLInputElement;
+  const dJump = el("input", { className: "input", maxLength: 253, placeholder: "Optional, e.g. bastion or ops@jump:22" }) as HTMLInputElement;
   const dTag = tagSelect("Direct connection environment tag");
   let handleEdited = false;
   let nameEdited = false;
@@ -93,19 +102,25 @@ export function openAddServerDialog(
     pinPreview.textContent = p === 22 ? `ssh ${u}@${h}` : `ssh -p ${p} ${u}@${h}`;
   }
 
-  // Shared alias-mode inputs
-  const aName = el("input", { className: "input", required: true, maxLength: 80, placeholder: "e.g. Production EU" });
-  const aAlias = el("input", { className: "input", required: true, maxLength: 63, placeholder: "e.g. prod-web-01" });
+  const aName = el("input", { className: "input", required: true, maxLength: 80, placeholder: "e.g. Production EU" }) as HTMLInputElement;
+  const aAlias = el("input", { className: "input", required: true, maxLength: 63, placeholder: "e.g. prod-web-01" }) as HTMLInputElement;
   const aTag = tagSelect("OpenSSH alias environment tag");
   const discTag = tagSelect("Discovered hosts environment tag");
   let importRaw = "";
 
+  const identities = cb.identities ?? [];
+  const directExtras = createSshExtraControls({ identities, keyInput: dKey, userInput: dUser });
+  const aliasExtras = createSshExtraControls({ identities });
+
   function renderTabs(): void {
+    const unregCount = discovered.filter((d) => !d.alreadyRegistered).length;
     const defs: [AddServerTab, string][] = [
-      ["discover", `From ~/.ssh/config${discovered.filter((d) => !d.alreadyRegistered).length > 0 ? ` (${discovered.filter((d) => !d.alreadyRegistered).length})` : ""}`],
+      ["discover", `From ~/.ssh/config${unregCount > 0 ? ` (${unregCount})` : ""}`],
       ["direct", "Quick connect"],
       ["alias", "OpenSSH alias"],
+      ["putty", t("add.tabPutty")],
       ["import", "Import CSV / JSON"],
+      ["rdp", t("add.tabRdp")],
     ];
     tabBar.replaceChildren(
       ...defs.map(([id, label]) =>
@@ -125,42 +140,43 @@ export function openAddServerDialog(
 
   function renderTab(): void {
     renderTabs();
+    shellRow.hidden = activeTab === "rdp";
     if (activeTab === "discover") {
       renderDiscoverModalTab({
-        discovered,
-        selected,
-        discTag,
-        getInteractiveShell: () => allowShell.checked,
-        onAddOne: cb.onAddOne,
-        onImportBatch: cb.onImportBatch,
+        discovered, selected, discTag, getInteractiveShell: () => allowShell.checked,
+        onAddOne: cb.onAddOne, onImportBatch: cb.onImportBatch,
         onRefresh: async () => {
           if (!cb.onRefreshDiscovery) return;
-          try {
-            discovered = await cb.onRefreshDiscovery();
-            renderTab();
-          } catch (err) {
-            showErr(err);
-          }
+          try { discovered = await cb.onRefreshDiscovery(); renderTab(); } catch (err) { showErr(err); }
         },
-        onClose: closeDialog,
-        onClearErr: () => { errBox.hidden = true; },
-        onError: showErr,
-        bodyHost,
-        footHost,
+        onClose: closeDialog, onClearErr: () => { errBox.hidden = true; }, onError: showErr, bodyHost, footHost,
       });
     } else if (activeTab === "direct") renderDirectTab();
     else if (activeTab === "alias") renderAliasTab();
-    else {
-      renderImportModalTab({
-        getRaw: () => importRaw,
-        setRaw: (r) => { importRaw = r; },
+    else if (activeTab === "putty") {
+      renderPuttyModalTab({
         getInteractiveShell: () => allowShell.checked,
-        onImportBatch: cb.onImportBatch,
-        onClose: closeDialog,
-        onClearErr: () => { errBox.hidden = true; },
+        onAddOne: cb.onAddOne, onImportBatch: cb.onImportBatch,
+        onClose: closeDialog, onClearErr: () => { errBox.hidden = true; }, onError: showErr, bodyHost, footHost,
+      });
+    } else if (activeTab === "rdp") {
+      const rdpForm = createRdpTabbedForm({
+        editing: null,
+        fleet: cb.fleet ?? [],
+        identities,
+        onSave: async (input) => {
+          if (cb.onSaveRdp) await cb.onSaveRdp(input);
+          closeDialog();
+        },
+        onCancel: closeDialog,
         onError: showErr,
-        bodyHost,
-        footHost,
+      });
+      bodyHost.replaceChildren(rdpForm.body);
+      footHost.replaceChildren(...Array.from(rdpForm.footer.childNodes));
+    } else {
+      renderImportModalTab({
+        getRaw: () => importRaw, setRaw: (r) => { importRaw = r; }, getInteractiveShell: () => allowShell.checked,
+        onImportBatch: cb.onImportBatch, onClose: closeDialog, onClearErr: () => { errBox.hidden = true; }, onError: showErr, bodyHost, footHost,
       });
     }
   }
@@ -172,10 +188,7 @@ export function openAddServerDialog(
       onClick: () => {
         errBox.hidden = true;
         const parsed = parseSshCommand(pasteCmd.value);
-        if (!parsed.ok) {
-          showErr(parsed.error);
-          return;
-        }
+        if (!parsed.ok) { showErr(parsed.error); return; }
         if (parsed.value.kind === "alias") {
           aAlias.value = parsed.value.alias;
           aName.value = parsed.value.displayName;
@@ -183,10 +196,8 @@ export function openAddServerDialog(
           renderTab();
           return;
         }
-        dName.value = parsed.value.displayName;
-        nameEdited = true;
-        dHandle.value = parsed.value.alias;
-        handleEdited = true;
+        dName.value = parsed.value.displayName; nameEdited = true;
+        dHandle.value = parsed.value.alias; handleEdited = true;
         dHost.value = parsed.value.direct.host;
         dUser.value = parsed.value.direct.user;
         dPort.value = String(parsed.value.direct.port);
@@ -199,15 +210,12 @@ export function openAddServerDialog(
     const diag = createConnectionTester(() => ({
       alias: dHandle.value.trim() || "direct-probe",
       direct: {
-        host: dHost.value.trim(),
-        user: dUser.value.trim() || "ubuntu",
-        port: Number(dPort.value) || 22,
-        identityFile: dKey.value.trim() || null,
-        proxyJump: dJump.value.trim() || null,
+        host: dHost.value.trim(), user: dUser.value.trim() || "ubuntu", port: Number(dPort.value) || 22,
+        identityFile: dKey.value.trim() || null, proxyJump: dJump.value.trim() || null,
       },
     }));
 
-    const submitBtn = el("button", { type: "submit", className: "btn primary" }, "Add server");
+    const submitBtn = el("button", { type: "submit", className: "btn primary" }, "Add server") as HTMLButtonElement;
     const form = el(
       "form",
       {
@@ -220,13 +228,19 @@ export function openAddServerDialog(
           try {
             const port = Number(dPort.value);
             if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("Port must be between 1 and 65535.");
-            await cb.onAddOne(buildDraft(dName.value.trim(), dHandle.value.trim(), dTag.value, {
-              host: dHost.value.trim(),
-              user: dUser.value.trim(),
-              port,
-              identityFile: dKey.value.trim() || null,
-              proxyJump: dJump.value.trim() || null,
-            }));
+            const extra = directExtras.getValues();
+            await cb.onAddOne({
+              displayName: dName.value.trim(),
+              alias: dHandle.value.trim(),
+              direct: {
+                host: dHost.value.trim(), user: dUser.value.trim(), port,
+                identityFile: dKey.value.trim() || null, proxyJump: dJump.value.trim() || null,
+              },
+              ...(dTag.value ? { tag: dTag.value } : {}),
+              interactiveShell: allowShell.checked,
+              notes: extra.notes || null,
+              sshOptions: extra.sshOptions,
+            });
             closeDialog();
           } catch (err) {
             showErr(err);
@@ -245,6 +259,7 @@ export function openAddServerDialog(
         el("label", { className: "field" }, "Jump host -J (optional)", dJump),
         el("label", { className: "field" }, "Environment tag (optional)", dTag),
       ),
+      directExtras.element,
       el("div", { className: "row-actions" }, diag.button),
       diag.resultHost,
       el("div", { className: "banner" },
@@ -276,7 +291,7 @@ export function openAddServerDialog(
       : null;
 
     const diag = createConnectionTester(() => ({ alias: aAlias.value.trim() }));
-    const saveBtn = el("button", { type: "submit", className: "btn primary" }, "Add server");
+    const saveBtn = el("button", { type: "submit", className: "btn primary" }, "Add server") as HTMLButtonElement;
     const form = el(
       "form",
       {
@@ -287,7 +302,15 @@ export function openAddServerDialog(
           errBox.hidden = true;
           saveBtn.disabled = true;
           try {
-            await cb.onAddOne(buildDraft(aName.value.trim(), aAlias.value.trim(), aTag.value));
+            const extra = aliasExtras.getValues();
+            await cb.onAddOne({
+              displayName: aName.value.trim(),
+              alias: aAlias.value.trim(),
+              ...(aTag.value ? { tag: aTag.value } : {}),
+              interactiveShell: allowShell.checked,
+              notes: extra.notes || null,
+              sshOptions: extra.sshOptions,
+            });
             closeDialog();
           } catch (err) {
             showErr(err);
@@ -301,6 +324,7 @@ export function openAddServerDialog(
         el("label", { className: "field" }, "OpenSSH alias", aAlias),
       ),
       el("label", { className: "field" }, "Environment tag (optional)", aTag),
+      aliasExtras.element,
       el("div", { className: "row-actions" }, diag.button),
       diag.resultHost,
       el("div", { className: "banner" },
@@ -323,6 +347,6 @@ function tagSelect(ariaLabel: string): HTMLSelectElement {
   return el(
     "select",
     { className: "select", "aria-label": ariaLabel },
-    ...ENV_TAGS.map((t) => el("option", { value: t }, t || "None")),
+    ...ENV_TAGS.map((tVal) => el("option", { value: tVal }, tVal || "None")),
   ) as HTMLSelectElement;
 }

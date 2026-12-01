@@ -29,6 +29,20 @@ pub struct TerminalSessionInfo {
     pub alias: String,
     pub account: String,
     pub endpoint: String,
+    pub close_on_exit: String,
+}
+
+fn build_default_dir_command(dir: &str) -> String {
+    let trimmed = dir.trim();
+    if trimmed == "~" {
+        return "cd -- \"$HOME\" 2>/dev/null || true; exec \"${SHELL:-/bin/sh}\" -l".into();
+    }
+    if let Some(rest) = trimmed.strip_prefix("~/") {
+        let escaped = rest.replace('\'', "'\\''");
+        return format!("cd -- \"$HOME\"/'{escaped}' 2>/dev/null || true; exec \"${{SHELL:-/bin/sh}}\" -l");
+    }
+    let escaped = trimmed.replace('\'', "'\\''");
+    format!("cd -- '{escaped}' 2>/dev/null || true; exec \"${{SHELL:-/bin/sh}}\" -l")
 }
 
 struct ActiveTerminal {
@@ -160,9 +174,16 @@ impl TerminalManager {
         cmd.arg(format!("UserKnownHostsFile=\"{kh}\""));
         cmd.arg("-o");
         cmd.arg("GlobalKnownHostsFile=none");
-        for opt in ["LogLevel=ERROR", "ServerAliveInterval=15", "ServerAliveCountMax=2"] {
+        cmd.arg("-o");
+        cmd.arg("LogLevel=ERROR");
+        if profile.ssh_options.keepalive_interval > 0 {
             cmd.arg("-o");
-            cmd.arg(opt);
+            cmd.arg(format!("ServerAliveInterval={}", profile.ssh_options.keepalive_interval));
+            cmd.arg("-o");
+            cmd.arg("ServerAliveCountMax=2");
+        } else {
+            cmd.arg("-o");
+            cmd.arg("ServerAliveInterval=0");
         }
         cmd.arg("-tt");
         let mut target_args = Vec::new();
@@ -172,6 +193,8 @@ impl TerminalManager {
         }
         if let Some(rc) = remote_cmd {
             cmd.arg(rc);
+        } else if let Some(ref dir) = profile.ssh_options.default_remote_dir {
+            cmd.arg(build_default_dir_command(dir));
         }
         cmd.env_remove("SSH_ASKPASS");
         cmd.env_remove("SSH_SK_PROVIDER");
@@ -212,6 +235,7 @@ impl TerminalManager {
             alias: profile.alias,
             account: target.account,
             endpoint: target.endpoint,
+            close_on_exit: profile.ssh_options.close_on_exit.clone(),
         };
 
         let killer = child.clone_killer();
@@ -256,11 +280,13 @@ impl TerminalManager {
             }
         });
 
+        let exit_code_slot: Arc<Mutex<Option<i32>>> = Arc::new(Mutex::new(None));
+        let exit_code_wait = exit_code_slot.clone();
         let sessions_wait = self.sessions.clone();
         let sid_wait = session_id.clone();
         std::thread::spawn(move || {
-            let _ = child.wait();
-            // Allow ConPTY to flush final output bytes ("logout\r\n") before closing HPCON.
+            let code = child.wait().ok().map(|s| s.exit_code() as i32);
+            *exit_code_wait.lock().unwrap() = code;
             std::thread::sleep(std::time::Duration::from_millis(40));
             let pair_handles = sessions_wait
                 .lock()
@@ -297,9 +323,11 @@ impl TerminalManager {
             if let Some(mut active) = removed {
                 let _ = active.killer.kill();
                 drop(active.master.take());
+                let exit_code = *exit_code_slot.lock().unwrap();
+                let clean_exit = exit_code == Some(0);
                 let _ = events_tx.send((
                     "terminal-closed".into(),
-                    json!({ "sessionId": sid_thread }),
+                    json!({ "sessionId": sid_thread, "exitCode": exit_code, "cleanExit": clean_exit, "userClosed": false }),
                 ));
             }
         });
@@ -350,7 +378,7 @@ impl TerminalManager {
             drop(sess.master.take());
             let _ = self.events_tx.send((
                 "terminal-closed".into(),
-                json!({ "sessionId": session_id }),
+                json!({ "sessionId": session_id, "exitCode": Value::Null, "cleanExit": true, "userClosed": true }),
             ));
         }
         Ok(())

@@ -1,6 +1,7 @@
 /** Frontend orchestration helpers for OS-13 native RDP profiles and sessions. */
 
 import { api, errMsg } from "./app-actions";
+import { triggerTextDownload } from "./app-tools";
 import type { RdpProfileInput } from "./types";
 import type { RouterContext } from "./view-context";
 import type { RdpPanelCallbacks } from "./views/rdp-panel";
@@ -48,11 +49,6 @@ export async function launchRdpProfileOp(host: RdpOpsHost, profileId: string): P
 
 export function buildRdpPanelCallbacks(host: RdpOpsHost): RdpPanelCallbacks {
   return {
-    onToggleForm: (open, editId = null) => {
-      host.ctx.rdpFormOpen = open;
-      host.ctx.rdpEditingId = editId;
-      host.renderBody();
-    },
     onSaveProfile: async (input: RdpProfileInput, id?: string) => {
       try {
         const saved = await api.saveRdpProfile(input, id);
@@ -70,10 +66,6 @@ export function buildRdpPanelCallbacks(host: RdpOpsHost): RdpPanelCallbacks {
       try {
         await api.deleteRdpProfile(id);
         await Promise.all([loadRdpStateOp(host.ctx), host.loadTunnels()]);
-        if (host.ctx.rdpEditingId === id) {
-          host.ctx.rdpEditingId = null;
-          host.ctx.rdpFormOpen = false;
-        }
         host.flash("ok", `Deleted RDP profile "${name}".`);
         host.renderBody();
       } catch (err) {
@@ -102,6 +94,27 @@ export function buildRdpPanelCallbacks(host: RdpOpsHost): RdpPanelCallbacks {
           host.ctx.serverId && host.loadDetail ? host.loadDetail(host.ctx.serverId) : Promise.resolve(),
         ]);
         host.flash("ok", "Disconnected RDP session and cleaned up tunnel.");
+        host.renderBody();
+      } catch (err) {
+        host.flash("err", errMsg(err), err);
+      }
+    },
+    onExportCatalog: async () => {
+      try {
+        const doc = await api.exportRdpCatalog();
+        const date = new Date().toISOString().slice(0, 10);
+        triggerTextDownload(`sshbay-rdp-profiles-${date}.json`, JSON.stringify(doc, null, 2), "application/json");
+        host.flash("ok", "Exported secret-free RDP profiles JSON.");
+      } catch (err) {
+        host.flash("err", errMsg(err), err);
+      }
+    },
+    onImportCatalog: async (jsonText: string) => {
+      try {
+        const parsed: unknown = JSON.parse(jsonText);
+        const res = await api.importRdpCatalog(parsed, "skip");
+        await loadRdpStateOp(host.ctx);
+        host.flash("ok", `Imported ${res.rdpProfilesImported ?? 0} RDP profile(s).`);
         host.renderBody();
       } catch (err) {
         host.flash("err", errMsg(err), err);
