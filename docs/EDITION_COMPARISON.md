@@ -106,7 +106,7 @@ Status values: `Implemented (OS)`, `Planned (OS)`, `Planned (Pro)`, `Planned (OS
 
 | Capability | Open Source (Apache-2.0) | SSHBay Pro | Status |
 | --- | --- | --- | --- |
-| Opt-in assistant with bring-your-own model and redaction preview | No | Yes | Planned (Pro, low priority) |
+| Opt-in assistant (`PRO-12`) with local/BYOK model, explicit redaction preview, and streamed read-only diagnostic cards + safe in-app view jumps (zero shell execution, zero telemetry) | No | Yes | Planned (Pro, low priority) |
 
 ### Licensing and support
 
