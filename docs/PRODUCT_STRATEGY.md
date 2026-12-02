@@ -14,7 +14,7 @@ Status legend used in all strategy docs: **Proposed** = written by the agent, no
 
 ## 1. Two editions
 
-- **SSHBay Open Source** (Apache-2.0, public GitHub): a complete, professional product. It is not a trial and not crippleware. Essential security fixes always ship to both editions.
+- **SSHBay Open Source** (Apache-2.0, public GitHub): a complete, standalone professional workspace with zero trial timers or crippled features. Essential security fixes always ship to both editions.
 - **SSHBay Pro** (commercial): substantial extra value that saves recurring time: automation, fleet efficiency, deeper analysis, reporting and professional workflows. People buy it because it is worth it, not because Open Source was made worse.
 
 Rules that bind both editions:
@@ -34,7 +34,9 @@ Rules that bind both editions:
 
 ## 3. Positioning (Approved)
 
-SSHBay is a calm, native Windows workspace that manages Linux (Ubuntu) servers over the OpenSSH setup users already have - whether cloud VPS, bare-metal, or homelab. Differentiators: no agent or daemon on the server, no credential capture, pinned host keys, and every server change goes through dry-run preview, SHA-256 manifest, approval and verified outcome via a root-owned allowlisted helper (`/usr/local/libexec/sshbay-action`). In SSHBay Pro, this architecture also plans a controlled local interface (`sshbay-mcp`, `ADR-007`) between external AI agents and SSH infrastructure so operators can inspect pseudonymized fleet state and review dry-run change proposals without handing AI tools credentials or shell execution. Competitors are mostly SSH clients with cloud vaults (Termius, Royal TS, MobaXterm), Apple-only monitors (ServerCat), or server-side dashboards (Cockpit, Netdata).
+SSHBay is a calm, native Windows workspace that manages Linux (Ubuntu) servers over the OpenSSH setup users already have (cloud VPS, bare-metal, or homelab) alongside native Windows RDP access (`OS-13`). Differentiators: no agent or daemon on the server, no credential capture, pinned host keys, and every Ubuntu server change goes through dry-run preview, SHA-256 manifest, approval and verified outcome via a root-owned allowlisted helper (`/usr/local/libexec/sshbay-action`).
+
+Planned cross-platform direction (`ADR-008`, scheduled starting with `WP-1b` and gated on truthful `Planned` lifecycle labels until shipped): Open Source adds the Unified Asset Model (`OS-16` / `AR-05`) so each managed Linux, Windows, or macOS system can group multiple SSH and RDP profiles under one stable asset identity while keeping transport and management capabilities distinct. On top of that shared foundation, SSHBay Pro evolves into a local-first, agentless infrastructure management and security platform covering remote access, fleet monitoring, local-first vulnerability and advisory intelligence (`PRO-19`), cross-platform posture audits (`PRO-03`), client reports (`PRO-04`), and a controlled local AI/MCP security boundary (`PRO-17` `sshbay-mcp` and `PRO-12`, `ADR-007`) without handing AI tools credentials or shell execution. Explicit scope boundary: SSHBay must never bloat into an agent-based RMM, MDM, or endpoint-security (EDR) suite; its focus remains remote access, infrastructure visibility, security transparency, and controlled automation. Competitors are mostly SSH clients with cloud vaults (Termius, Royal TS, MobaXterm), Apple-only monitors (ServerCat), or server-side dashboards (Cockpit, Netdata).
 
 ## 4. In-app SSHBay Pro presentation (Implemented in Milestone 1)
 
@@ -43,12 +45,12 @@ Locations matching `src/ui/src/chrome.ts`, `view-router.ts`, `views/settings.ts`
 1. **Dedicated "SSHBay Pro" view** (`ViewId = "pro"`, `views/pro.ts`): value overview, Open Source vs. Pro comparison, Pro feature overview with practical value, and "Learn more about SSHBay Pro".
 2. **Quiet sidebar entry** in the sidebar footer above Settings.
 3. **Command palette** entry ("Explore SSHBay Pro").
-4. **Settings → "Edition & licensing" card**, alongside runtime extension status when Pro modules are composed (`views/pro-settings.ts`).
+4. **Settings -> "Edition & licensing" card**, alongside runtime extension status when Pro modules are composed (`views/pro-settings.ts`).
 5. **Contextual notes** only once the referenced Pro feature really exists (e.g., 30d/90d history charts).
 
 Guardrails: no pop-ups or modals, no recurring upgrade prompts, no banners, no disabled "locked" controls, no limits on existing features, no tracking, WCAG 2.2 AA (`0` axe violations). The comparison is rendered from `src/ui/src/pro-catalog.ts` where unbuilt Pro items stay `Planned`.
 
-The link opens the central URL (see §5) through `open_external_link` (allowlisted `"pro"` key over `https://`). The existing `open_url_in_browser` in `src/desktop/src/commands_extra.rs` accepts only `http://127.0.0.1:` (ADR-003).
+The link opens the central URL (see §5) through desktop-only `open_external_link` (allowlisted `"pro"` key over `https://`, returning `403 desktopOnlyCommand` over loopback Web Access per `ADR-003`). The existing `open_url_in_browser` in `src/desktop/src/commands_extra.rs` accepts only `http://127.0.0.1:` (ADR-003).
 
 ## 5. Website and URL policy
 

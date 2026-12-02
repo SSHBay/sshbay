@@ -21,6 +21,7 @@ Status values: `Implemented (OS)`, `Planned (OS)`, `Planned (Pro)`, `Planned (OS
 | --- | --- | --- | --- |
 | Server registry (5-way onboarding: `~/.ssh/config` + `Include` discovery, Direct OpenSSH `-F none` / `ProxyJump`, manual alias, read-only PuTTY registry import, CSV/JSON import), search, environment tags, notes, MAC/Wake-on-LAN & reusable Zero-Secret Identity Profiles | Yes (up to 128 servers) | Same | Implemented (OS) |
 | Pinned host-key trust, per-server View / Guided actions / Shell permissions | Yes | Same | Implemented (OS) |
+| Unified Asset Model & multi-transport grouping (`OS-16` / `AR-05`, `ADR-008`: multiple SSH and RDP profiles per system across Linux, Windows, macOS, Other, Unknown; manual Merge/Split; explicit `ManagementState`) | Yes | Same (extended with `(asset_id, identity_epoch)` security inventory, audits, advisories & fleet views) | Planned (OS) |
 | Fleet-wide bulk operations with staged rollout (canary, tag groups) | No | Yes | Planned (Pro) |
 | Client / project workspaces | No | Yes | Planned (Pro) |
 
@@ -41,7 +42,7 @@ Status values: `Implemented (OS)`, `Planned (OS)`, `Planned (Pro)`, `Planned (OS
 | --- | --- | --- | --- |
 | Public HTTPS health checks run on demand (private/loopback targets blocked) | Yes | Same | Implemented (OS) |
 | Helper local loopback HTTP checks (`OS-05` via explicit helper allowlist) | Yes | Same | Implemented (OS) |
-| Scheduled background checks and external alerts (toast, webhook, email) | No | Yes | Planned (Pro) |
+| Scheduled background checks and external alerts (HTTPS webhooks for Discord, Slack, Telegram, ntfy & generic HMAC-SHA256, plus Windows notifications & SMTP email) | No | Yes | Planned (Pro) |
 
 ### Guided operations, processes, containers and automation
 
@@ -60,7 +61,8 @@ Status values: `Implemented (OS)`, `Planned (OS)`, `Planned (Pro)`, `Planned (OS
 | --- | --- | --- | --- |
 | On-demand diagnostics: listening ports, firewall, sessions, top processes, container stats, and SSH Post-Quantum KEX (`OS-15` client/connection diagnostics, verified Win32-OpenSSH opt-in & guided `sshd` PQ-KEX drop-in) | Yes | Same | Implemented (OS) |
 | Windows lock/suspend closes sessions, terminals and tunnels | Yes | Same | Implemented (OS) |
-| Scheduled security posture audits, drift detection, CVE correlation | No | Yes | Planned (Pro) |
+| Cross-platform agentless security posture audits, hardening checks & drift detection (`PRO-03`: Linux SSH/UFW/ports/containers; Windows Defender/Firewall/BitLocker/NLA/Updates/Secure Boot-TPM/SMB over PowerShell-SSH; macOS FileVault/Gatekeeper/SIP/XProtect/Firewall/Updates over SSH; explicit permission & `ManagementState` distinction) | No | Yes | Planned (Pro) |
+| Cross-platform Security & Advisories workspace & local vulnerability/lifecycle correlation (`PRO-19`: opt-in searchable/filterable/sortable feed across Ubuntu USN/OVAL, MSRC CSAF v3.0, Apple GDMF + Apache-2.0 SOFA, Homebrew, CISA KEV, FIRST EPSS, license-filtered OSV; zero inventory upload, zero HTML scraping, desktop-only allowlisted source links) | No | Yes | Planned (Pro) |
 
 ### Terminal, files and tunnels
 
@@ -100,14 +102,14 @@ Status values: `Implemented (OS)`, `Planned (OS)`, `Planned (Pro)`, `Planned (OS
 | Signed, opt-in GitHub Releases updater (off by default, zero background phone-home) | Yes | Same (Pro channel) | Implemented (OS) |
 | Encrypted multi-device settings sync (E2EE), shared zero-secret baseline/policy packs | No | Yes | Planned (Pro) |
 | Self-hosted 24/7 headless monitor & team RBAC server + external HTTPS probes | No | Yes | Planned (Pro) |
-| Local CLI (`sshbay-cli`) and opt-in loopback automation API | Single-server connection, status, SSH tunnel control, and machine-readable JSON output (disabled by default, `127.0.0.1`-only, authenticated; `OS-14`) | Extends the shared CLI/API core with fleet batch operations, scheduled workflows, advanced policy templates, compliance checks, and extended audit exports (`PRO-11`) | Planned (OS & Pro) |
+| Local CLI (`sshbay-cli`) and opt-in loopback automation API | Single-asset connection, `os_family`/`management_state` status, SSH tunnel control, and machine-readable JSON output atop Unified Assets (disabled by default, `127.0.0.1`-only, authenticated; `OS-14`) | Extends the shared CLI/API core with fleet batch operations, cross-platform posture/advisory queries, scheduled workflows, advanced policy templates, compliance checks, and extended audit exports (`PRO-11`) | Planned (OS & Pro) |
 
 ### AI assistance and controlled AI-agent integration
 
 | Capability | Open Source (Apache-2.0) | SSHBay Pro | Status |
 | --- | --- | --- | --- |
-| Controlled local MCP gateway for external AI agents (`PRO-17`, `sshbay-mcp`, `ADR-007`): opt-in `stdio`-only server over User-SID + session-authenticated local IPC with architecturally enforced read-only telemetry/log/posture tools, dry-run-only `propose_change_plan` (re-validated and manually approved solely in SSHBay UI), default pseudonymization with consistent aliases, and zero secret or shell exposure | No | Yes | Planned (Pro) |
-| Phased opt-in in-app AI operations assistant (`PRO-12`, `ADR-007`): BYOK API keys (with static `https://` key-page links) & local models, central pseudonymization and explicit pre-send redaction preview, Phase 1 read-only diagnostic/triage cards + safe in-app view jumps, and Phase 2 update/report summaries + separately opt-in Copy-only command drafts in `pro_ai_command_drafts` (zero shell execution, zero PTY write, zero telemetry) | No | Yes | Planned (Pro) |
+| Controlled local MCP gateway for external AI agents (`PRO-17`, `sshbay-mcp`, `ADR-007` & `ADR-008`): opt-in `stdio`-only server over User-SID + session-authenticated local IPC with architecturally enforced read-only Unified Asset telemetry/log/posture/advisory tools (explicit `os_family`, `identity_epoch`, and `management_state`), dry-run-only `propose_change_plan` for eligible Linux helper targets (re-validated and manually approved solely in SSHBay UI), default cross-platform pseudonymization with consistent aliases, and zero secret or shell exposure | No | Yes | Planned (Pro) |
+| Phased opt-in in-app AI operations assistant (`PRO-12`, `ADR-007` & `ADR-008`): BYOK API keys (with desktop-only static `https://` key-page links) & local models, central cross-platform pseudonymization and explicit pre-send redaction preview, Phase 1 read-only log/error/advisory/posture diagnostic cards + safe in-app view jumps, and Phase 2 update/advisory/report summaries + separately opt-in Copy-only command drafts (`bash`/`sh`/`zsh`/`pwsh`/`powershell`/`cmd`) in additive `pro_ai_command_drafts` (zero shell execution, zero PTY write, zero telemetry) | No | Yes | Planned (Pro) |
 
 ### Licensing and support
 
