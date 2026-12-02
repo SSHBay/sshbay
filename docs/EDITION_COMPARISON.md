@@ -13,7 +13,7 @@ Authoritative source for what each edition contains. Priorities and effort live 
 
 ## Comparison
 
-Status values: `Implemented (OS)`, `Planned (OS)`, `Planned (Pro)`, `Planned (OS & Pro)`.
+Status values: `Implemented (OS)`, `Planned (OS)`, `Planned (Pro)`, `Planned (OS & Pro)`. Public product catalog and website disclosures follow a strict four-stage lifecycle (`Planned` -> `In Development` -> `Preview` -> `Available`); features move to `Available` only after implementation, automated testing, independent security review, and release approval.
 
 ### Server management and fleet
 
@@ -102,11 +102,12 @@ Status values: `Implemented (OS)`, `Planned (OS)`, `Planned (Pro)`, `Planned (OS
 | Self-hosted 24/7 headless monitor & team RBAC server + external HTTPS probes | No | Yes | Planned (Pro) |
 | Local CLI (`sshbay-cli`) and opt-in loopback automation API | Single-server connection, status, SSH tunnel control, and machine-readable JSON output (disabled by default, `127.0.0.1`-only, authenticated; `OS-14`) | Extends the shared CLI/API core with fleet batch operations, scheduled workflows, advanced policy templates, compliance checks, and extended audit exports (`PRO-11`) | Planned (OS & Pro) |
 
-### AI assistance
+### AI assistance and controlled AI-agent integration
 
 | Capability | Open Source (Apache-2.0) | SSHBay Pro | Status |
 | --- | --- | --- | --- |
-| Opt-in assistant (`PRO-12`) with local/BYOK model, explicit redaction preview, and streamed read-only diagnostic cards + safe in-app view jumps (zero shell execution, zero telemetry) | No | Yes | Planned (Pro, low priority) |
+| Controlled local MCP gateway for external AI agents (`PRO-17`, `sshbay-mcp`, `ADR-007`): opt-in `stdio`-only server over User-SID + session-authenticated local IPC with architecturally enforced read-only telemetry/log/posture tools, dry-run-only `propose_change_plan` (re-validated and manually approved solely in SSHBay UI), default pseudonymization with consistent aliases, and zero secret or shell exposure | No | Yes | Planned (Pro) |
+| Phased opt-in in-app AI operations assistant (`PRO-12`, `ADR-007`): BYOK API keys (with static `https://` key-page links) & local models, central pseudonymization and explicit pre-send redaction preview, Phase 1 read-only diagnostic/triage cards + safe in-app view jumps, and Phase 2 update/report summaries + separately opt-in Copy-only command drafts in `pro_ai_command_drafts` (zero shell execution, zero PTY write, zero telemetry) | No | Yes | Planned (Pro) |
 
 ### Licensing and support
 

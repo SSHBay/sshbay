@@ -92,3 +92,51 @@ Do not implement licensing code in the public Apache-2.0 repo. When implementing
 - **Phase 2 (`%ProgramFiles%\OpenSSH` optional verified client switch):** Accepted & Implemented.
 - **Phase 3 (read-only `sshd -T` posture + opt-in allowlisted `configureSshdPqKex` helper action):** Accepted & Implemented.
 - **Phase 4 (Pro fleet PQ-KEX posture table, RPCs & client report exports in `sshbay-pro`):** Accepted & Implemented in private `sshbay-pro`.
+
+## ADR-007: AI Assistant, Provider Key-Page Links, Local Inference, and Controlled MCP Gateway Boundaries (Approved)
+
+### Context
+
+Several approved security boundaries in `SSHBay` interact directly with planned Pro AI capabilities (`PRO-12`) and the controlled local Model Context Protocol gateway (`PRO-17`, `sshbay-mcp`):
+
+- **ADR-003 external link restriction:** `open_external_link` in `src/desktop/src/edition.rs` permits only the `"pro"` enum key (`https://sshbay.com/pro`), while `open_url_in_browser` accepts only `http://127.0.0.1:<port>`.
+- **Outbound SSRF protection (`SECURITY.md`, `checks.rs`):** Health checks and Pro alert webhooks block loopback, RFC1918 private, and link-local destinations and pin resolved public IPs. Local model servers (`Ollama` on `127.0.0.1:11434`, `LM Studio` on `127.0.0.1:1234`) intentionally run on loopback.
+- **SQLite compatibility (`ADR-002`):** Open Source storage is pinned to `PRAGMA user_version = 3` (`snippets` has no untrusted/origin flag and renders an immediate `Run` button in `terminal-snippets.ts`). Pro may only add additive `pro_*` tables without mutating core tables.
+- **Terminal PTY blindness & extension isolation (`terminal.ts`, `extensions.rs`, `ui-extensions.ts`):** `ExtensionContext` holds no `TerminalManager` handle, and over remote SSH ConPTY SSHBay cannot reliably tell whether the remote foreground process is a shell prompt, `vim`, a REPL, a password prompt, or whether Split-Broadcast mode is active.
+
+### Evaluated Options & Rejected Alternatives
+
+| Area | Rejected Alternative | Reason Rejected | Approved Decision (`ADR-007`) |
+| --- | --- | --- | --- |
+| **Provider auth & key onboarding** | Consumer subscription OAuth routing (Anthropic/Google/OpenAI) or ephemeral localhost OAuth callback listeners in Phase 1 | Consumer subscription terms for third-party loops forbid Anthropic and Google routing and gate commercial OpenAI plan usage behind waitlist approval; OAuth listeners expand local port exposure unnecessarily | **Manual BYOK API keys + compiled-in static `https://` provider key-page links + opt-in local loopback inference (`Ollama` / `LM Studio`)**; zero OAuth callback listeners |
+| **Terminal command suggestions (`PRO-12` Phase 2)** | Direct PTY write (`terminal_write`), auto-insert hooks in `terminal.ts`, or saving AI drafts into core `snippets` (`PRAGMA user_version = 3`) | Remote SSH PTY cannot detect `vim`/REPL/password prompts or Split-Broadcast safely; core `snippets` always exposes a `Run` button and cannot be altered by Pro (`ADR-002`) | **Strictly Copy-only validated draft area** stored in additive `pro_ai_command_drafts` (no `Run` button, permanent AI-generated badge, zero PTY write, zero core terminal hooks); manual snippet promotion deferred to separate gated Work Package (`PRO-18`) |
+| **External AI agent integration (`PRO-17`)** | Generic shell/SSH execution tools over MCP, remote/TCP MCP listeners, forwarding raw `invoke_cmd`, or trusting Windows User-SID DACL alone | Turns indirect prompt injection in server logs into immediate remote command execution; same-user local processes could spoof IPC access without per-client auth | **Opt-in `stdio`-only `sshbay-mcp`** talking over a **dedicated typed local IPC channel** protected by Windows User-SID DACL **plus** per-client session authentication; architectural read-only tools + dry-run-only `propose_change_plan` approved solely in SSHBay UI |
+| **Core UI extension point (`AR-02`)** | Hardcoding AI provider UI or Pro logic inside Apache-2.0 core views | Violates `ADR-001` repo separation and bloats Open Source with unused commercial logic | **Minimal generic, provider-agnostic contextual action/panel slot** in `ui-extensions.ts` (`UX-09`), leaving Open Source 100% standalone without Pro |
+
+### Binding Trust Boundaries & Security Invariants
+
+1. **Static Provider Key-Page Opener (`ADR-003` Extension):**
+   - Core `open_external_link("pro")` and loopback-only `open_url_in_browser` remain unchanged.
+   - Pro AI settings may open only a closed, compiled-in static `PresetId -> &'static str` allowlist of `https://` provider key-management pages via native `ShellExecuteW` after explicit desktop user click. The command returns `403` over loopback Web Access and is never reachable from model output or arbitrary IPC URLs.
+2. **Scoped BYOK Outbound & Local Loopback Inference Policy:**
+   - Existing SSRF private/loopback blocks remain mandatory for health checks (`checks.rs`) and Pro webhooks.
+   - The dedicated Pro AI HTTP client permits only: (a) validated public `https://` endpoints with OS-protected (Windows DPAPI) API keys bound to `(preset_id, origin)` at storage time and re-verified before every request (no redirects, no key read-back IPC), or (b) explicit opt-in numeric loopback HTTP (`127.0.0.1:<port>` or `[::1]:<port>`, rejecting DNS `localhost` against DNS rebinding) for local inference (`Ollama`, `LM Studio`), desktop-only.
+3. **Minimal Generic `AR-02` Contextual UI Slot:**
+   - `ui-extensions.ts` adds only a small, provider-agnostic contextual action/panel registration hook (`UX-09`) so extensions can attach read-only explain/diagnostic actions to core views without placing proprietary business logic or AI dependencies in the Apache-2.0 core.
+4. **Copy-Only Terminal Drafts & Additive `pro_ai_*` Storage (`ADR-002`):**
+   - `PRO-12` Phase 2 introduces zero core terminal hooks and zero PTY writes.
+   - Before any draft is copied or saved, a deterministic Rust validator checks for CR/LF, C0/C1 control characters, ANSI/OSC/CSI escape sequences, NUL bytes, and hidden/bidi/zero-width Unicode characters, **rejecting** unsafe drafts instead of silently mutating them. Multiline constructs, command chaining, command substitution, and destructive targets (firewall, SSH config, user permissions, filesystems, running services) are explicitly flagged alongside target server, user context, OS, shell, required privileges, and impact.
+   - Saved drafts live exclusively in additive `pro_ai_command_drafts` (with permanent untrusted AI badge, zero secrets, retention/delete controls, and no `Run` action), keeping `PRAGMA user_version = 3` intact and verified by OSS <-> Pro round-trip migration tests (`QA-04`).
+5. **Controlled `stdio` MCP Gateway (`PRO-17`, `sshbay-mcp`) & Authenticated Local IPC:**
+   - Disabled by default (explicit opt-in); `stdio` transport only; zero public or remote network listeners.
+   - Communicates with the running SSHBay Pro desktop process exclusively over a dedicated typed local IPC channel (never forwarding generic `invoke_cmd`), enforcing both OS user isolation (Windows User-SID DACL) and per-MCP-client cryptographic session authentication/authorization; fails closed when the desktop process is unavailable or the session is invalid.
+   - Enforces read-only permissions at the data-access/service layer (not only in tool descriptions), exposes only an explicit allowlist of read-only tools plus dry-run-only `propose_change_plan`, and requires manual review plus live re-validation of permissions, parameters, target host, and current state inside the SSHBay desktop UI before execution.
+6. **Central Server-Side Pseudonymization, Input/Output Validation & Audit Trail:**
+   - Shared security components (`redactor`, schema/grammar `validator`, and secret-free `audit_log` in `pro_ai_audit_log`) are built once and reused across both `PRO-17` and `PRO-12`.
+   - Hostnames, IPs, usernames, internal domains, and infrastructure metadata are pseudonymized server-side by default using consistent alias IDs (`srv-01`, `acct-01`, `ip4-01`) across telemetry, logs, errors, and plan proposals; revealing real non-secret identifiers requires explicit user opt-in (granularly per MCP client in `PRO-17`, or via explicit pre-send preview in `PRO-12`).
+   - Passwords, private keys, passphrases, API keys, and tokens are stripped unconditionally under every setting.
+   - Separate Threat Models, OWASP MCP Security and OWASP AI Agent Security Cheat Sheet controls, automated security/regression suites, and independent read-only review gates are mandatory before moving across Work Packages or enabling Phase 2.
+
+### Decision status
+
+- **ADR-007 (Architecture & Security Contract):** Approved. Implementation proceeds step by step under Track A (`WP-1` through `WP-5`) with explicit review gates between Work Packages.

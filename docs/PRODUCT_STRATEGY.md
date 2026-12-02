@@ -20,7 +20,7 @@ Status legend used in all strategy docs: **Proposed** = written by the agent, no
 Rules that bind both editions:
 
 1. No existing Open Source capability is removed, throttled or hidden behind Pro to push upgrades.
-2. A feature is advertised as available only after it is implemented and verified. Everything else is labelled **Planned**.
+2. Public status follows a strict lifecycle (**Planned**, **In Development**, **Preview**, **Available**). A feature is marked **Available** only after it is implemented, tested, security-reviewed, and approved for release. Everything unshipped stays labelled truthfully.
 3. Upgrading Open Source to Pro keeps all settings and data (see ADR-002).
 4. SSHBay is local-first with zero telemetry. Pro must not break the security invariants in [SECURITY.md](../SECURITY.md) (no credential capture, pinned host keys, loopback-only web access, allowlisted root helper).
 
@@ -34,7 +34,7 @@ Rules that bind both editions:
 
 ## 3. Positioning (Approved)
 
-SSHBay is a calm, native Windows workspace that manages Linux (Ubuntu) servers over the OpenSSH setup users already have - whether cloud VPS, bare-metal, or homelab. Differentiators: no agent or daemon on the server, no credential capture, pinned host keys, and every server change goes through dry-run preview, SHA-256 manifest, approval and verified outcome via a root-owned allowlisted helper (`/usr/local/libexec/sshbay-action`). Competitors are mostly SSH clients with cloud vaults (Termius, Royal TS, MobaXterm), Apple-only monitors (ServerCat), or server-side dashboards (Cockpit, Netdata).
+SSHBay is a calm, native Windows workspace that manages Linux (Ubuntu) servers over the OpenSSH setup users already have - whether cloud VPS, bare-metal, or homelab. Differentiators: no agent or daemon on the server, no credential capture, pinned host keys, and every server change goes through dry-run preview, SHA-256 manifest, approval and verified outcome via a root-owned allowlisted helper (`/usr/local/libexec/sshbay-action`). In SSHBay Pro, this architecture also plans a controlled local interface (`sshbay-mcp`, `ADR-007`) between external AI agents and SSH infrastructure so operators can inspect pseudonymized fleet state and review dry-run change proposals without handing AI tools credentials or shell execution. Competitors are mostly SSH clients with cloud vaults (Termius, Royal TS, MobaXterm), Apple-only monitors (ServerCat), or server-side dashboards (Cockpit, Netdata).
 
 ## 4. In-app SSHBay Pro presentation (Implemented in Milestone 1)
 
@@ -70,4 +70,4 @@ The owner and agents refine the roadmap together. For every milestone:
 8. Update the roadmap and these docs.
 9. Recommend the next milestone.
 
-Agents must not finalize the commercial strategy, pricing, license model, activation rules or an irreversible architecture choice on their own, and must not implement the whole roadmap at once.
+Agents must not finalize the commercial strategy, pricing, license model, activation rules or an irreversible architecture choice on their own, and must not implement the whole roadmap at once. Completing a Work Package must never auto-start the next Work Package; every Work Package concludes with an independent read-only review whose findings are resolved or explicitly owner-dispositioned before dependent Work Packages begin.
