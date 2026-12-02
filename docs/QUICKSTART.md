@@ -18,19 +18,19 @@ To install the `.msi` package instead of the per-user NSIS `.exe` setup:
 $env:SSHBAY_FORMAT = "msi"; irm https://sshbay.com/install.ps1 | iex
 ```
 
-Prefer a direct file download? Download **`SSHBay_0.1.2_x64-setup.exe`** (NSIS) or **`SSHBay_0.1.2_x64_en-US.msi`** (WiX) alongside `SHA256SUMS.txt` from [GitHub Releases](https://github.com/SSHBay/sshbay/releases). From WSL, `curl -fsSL https://sshbay.com/install.sh | bash` verifies and launches the Windows installer on your host. Native macOS and Linux desktop builds are **Planned** (`Milestone 6`).
+Prefer a direct file download? Download **`SSHBay_0.1.3_x64-setup.exe`** (NSIS) or **`SSHBay_0.1.3_x64_en-US.msi`** (WiX) alongside `SHA256SUMS.txt` from [GitHub Releases](https://github.com/SSHBay/sshbay/releases). From WSL, `curl -fsSL https://sshbay.com/install.sh | bash` verifies and launches the Windows installer on your host. Native macOS and Linux desktop builds are **Planned** (`Milestone 7`).
 
 ---
 
 ## 2. Prerequisites on Windows
 
-1. **Windows Native OpenSSH Client** (`C:\Windows\System32\OpenSSH\ssh.exe` - built into Windows 10/11).
+1. **Windows Native OpenSSH Client** (`C:\Windows\System32\OpenSSH\ssh.exe` - built into Windows 10/11; optional Microsoft-signed `C:\Program Files\OpenSSH\ssh.exe` from Win32-OpenSSH 9.8+/10.x can be enabled in Settings for Post-Quantum Hybrid KEX).
 2. **Microsoft Edge WebView2 Runtime** (pre-installed on Windows 11 and modern Windows 10).
 3. **SSH key authentication** configured on your Ubuntu server (`ssh-agent` or `~/.ssh/id_ed25519` - SSHBay never prompts for or stores SSH passwords).
 
 ---
 
-## 3. Add Your First Server (4 Ways)
+## 3. Add Your First Server or RDP Profile (6 Tabs)
 
 Click **Add server** (or choose directly from the empty-fleet screen):
 
@@ -39,21 +39,27 @@ Click **Add server** (or choose directly from the empty-fleet screen):
    - Click **Add** for one host or select multiple hosts and click **Import selected**.
 
 2. **Quick Connect (Direct OpenSSH Profile)**
-   - Enter `Host`, `User`, `Port`, optional `IdentityFile`, and optional `Jump host -J` (`ProxyJump`), or paste an existing command like:
+   - Enter `Host`, `User`, `Port`, optional `IdentityFile` (or pick from `~/.ssh/` / a reusable Zero-Secret Identity Profile), and optional `Jump host -J` (`ProxyJump`), or paste an existing command like:
      ```powershell
      ssh -J bastion@203.0.113.2 -p 2222 -i ~/.ssh/id_ed25519 ops@203.0.113.10
      ```
      and click **Parse**.
-   - Click **Test SSH & agent** to verify handshake latency, `known_hosts` pinning, and local Windows `ssh-agent` keys before saving.
+   - Click **Test SSH & agent** to verify handshake latency, `known_hosts` pinning, local Windows `ssh-agent` keys, and negotiated Post-Quantum vs. Classical KEX before saving.
    - Direct profiles pass explicit `-F none` options to native `ssh.exe` and **never modify `~/.ssh/config`**.
    - Keep **Allow interactive SSH terminal** checked if you want terminal, container/Compose actions, process signals, and remote Commander writes enabled right away (you can change permissions anytime under **Access & checks**).
 
 3. **OpenSSH Alias (Manual)**
    - Enter a display name and literal `Host` alias from `~/.ssh/config`.
 
-4. **Import CSV / JSON**
+4. **From PuTTY (Read-Only)**
+   - Imports SSH sessions from `HKCU\Software\SimonTatham\PuTTY\Sessions`, skips legacy Telnet/Rlogin/Raw/Serial entries, strips Agent Forwarding (`-A`), and flags `.ppk` files for conversion.
+
+5. **Import CSV / JSON**
    - Load or paste a local `.csv` or `.json` host inventory (`name,host,user,port,tag`).
    - Any `password`, `passphrase`, or `secret` columns are stripped automatically with a warning.
+
+6. **Remote Desktop (RDP)**
+   - Create a Direct RDP or 1-click `SSH -L` tunneled RDP profile in the shared 5-page RDP modal (Display Options, Security & Auth, Redirection & Experience, Notes) with Windows Credential Manager (`TERMSRV`) delegation.
 
 ---
 
@@ -85,6 +91,7 @@ To enable **two-step previewed systemd service restarts** and **version-pinned A
 2. Open **Access & checks**, enable **Guided actions**, and click **Save permissions**.
 3. Under **Guided action helper setup wizard**, select the specific systemd services you want allowlisted and click **Install action helper** (or **Update helper allowlist** when updating; run the printed PowerShell setup command if interactive `sudo` is needed).
 4. Optional loopback checks (`OS-05`): pass `-LocalProbes 'http://127.0.0.1:8080/healthz'` to `Install-UbuntuProductionActions.ps1` to allowlist read-only localhost HTTP probes inside `/etc/sshbay-actions/policy.json`.
+5. Optional `sshd` Post-Quantum KEX drop-in (`OS-15`): check **Allow guided sshd Post-Quantum KEX drop-in** in the Helper Setup Wizard (or pass `-AllowSshdPqKex` to `Install-UbuntuProductionActions.ps1`) to enable two-step previewed `/etc/ssh/sshd_config.d/05-sshbay-pq-kex.conf` hardening with pre-reload `sshd -t`/`-T` validation and automatic rollback.
 
 ---
 
@@ -101,6 +108,6 @@ To enable **two-step previewed systemd service restarts** and **version-pinned A
 ## 7. Local Data, Backups & Loopback Web Access
 
 - All settings, profiles, operator notes, tags, alert thresholds, tunnel presets, RDP profiles, and metric rollups live locally in `%LOCALAPPDATA%\SSHBay\control.sqlite3`.
-- **Workspace backup & restore (`Settings -> Workspace backup & restore`):** Export and import secret-free JSON backups (passwords, passphrases, keys, and tokens are stripped automatically).
+- **Selective Workspace Backup v2 & Zero-Secret Identities (`Settings`):** Create reusable zero-secret SSH/RDP Identity Profiles, and export or import secret-free JSON backups with selectable sections and `Skip existing` / `Update existing` conflict modes (passwords, passphrases, keys, and tokens are stripped automatically).
 - **Signed application updates (`Settings -> Application updates`):** Off by default so SSHBay makes zero background update requests unless you check manually or opt in.
 - **Serve in browser (`Settings -> Web access`):** Binds strictly to `127.0.0.1` with a rotatable 256-bit ephemeral token. Desktop-only operations (local Commander paths, launching `mstsc.exe`, detaching windows, Web Access config changes, and installing app updates) stay blocked in browser sessions.

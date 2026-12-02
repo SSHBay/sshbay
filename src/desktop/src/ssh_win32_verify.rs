@@ -310,26 +310,22 @@ mod win_verify {
         Ok(())
     }
 
-    pub fn verify_admin_owned(path: &Path) -> Result<(), String> {
+    pub fn is_trusted_owner_sid(sid_str: &str) -> bool {
+        TRUSTED_OWNER_SIDS.iter().any(|allowed| sid_str.eq_ignore_ascii_case(allowed))
+    }
+
+    pub fn read_file_owner_sid(path: &Path) -> Result<String, String> {
         let wide: Vec<u16> = path.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
         let mut owner_sid: PSID = std::ptr::null_mut();
         let mut sec_desc = std::ptr::null_mut();
         let status = unsafe {
             GetNamedSecurityInfoW(
-                wide.as_ptr(),
-                SE_FILE_OBJECT,
-                OWNER_SECURITY_INFORMATION,
-                &mut owner_sid,
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-                &mut sec_desc,
+                wide.as_ptr(), SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION, &mut owner_sid,
+                std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), &mut sec_desc,
             )
         };
         if status != ERROR_SUCCESS || owner_sid.is_null() {
-            if !sec_desc.is_null() {
-                unsafe { LocalFree(sec_desc) };
-            }
+            if !sec_desc.is_null() { unsafe { LocalFree(sec_desc) }; }
             return Err(format!("Could not verify Windows owner SID for {}.", path.display()));
         }
         let mut sid_str_ptr: *mut u16 = std::ptr::null_mut();
@@ -337,25 +333,20 @@ mod win_verify {
         let sid_str = if ok != 0 && !sid_str_ptr.is_null() {
             let mut len = 0usize;
             unsafe {
-                while *sid_str_ptr.add(len) != 0 {
-                    len += 1;
-                }
-                let slice = std::slice::from_raw_parts(sid_str_ptr, len);
-                let s = String::from_utf16_lossy(slice);
+                while *sid_str_ptr.add(len) != 0 { len += 1; }
+                let s = String::from_utf16_lossy(std::slice::from_raw_parts(sid_str_ptr, len));
                 LocalFree(sid_str_ptr.cast());
                 s
             }
-        } else {
-            String::new()
-        };
-        if !sec_desc.is_null() {
-            unsafe { LocalFree(sec_desc) };
-        }
-        if TRUSTED_OWNER_SIDS.iter().any(|allowed| sid_str.eq_ignore_ascii_case(allowed)) {
-            Ok(())
-        } else {
-            Err(format!("{} is owned by non-admin SID ({sid_str}); refusing to execute.", path.display()))
-        }
+        } else { String::new() };
+        if !sec_desc.is_null() { unsafe { LocalFree(sec_desc) }; }
+        Ok(sid_str)
+    }
+
+    pub fn verify_admin_owned(path: &Path) -> Result<(), String> {
+        let sid_str = read_file_owner_sid(path)?;
+        if is_trusted_owner_sid(&sid_str) { Ok(()) }
+        else { Err(format!("{} is owned by non-admin SID ({sid_str}); refusing to execute.", path.display())) }
     }
 
     pub fn verify_microsoft_authenticode(path: &Path) -> Result<String, String> {
@@ -453,15 +444,27 @@ pub use win_verify::verify_program_files_openssh_dir;
 #[cfg(all(test, windows))]
 mod tests {
     use super::*;
-    use super::win_verify::{verify_admin_owned, verify_microsoft_authenticode};
+    use super::win_verify::{is_trusted_owner_sid, read_file_owner_sid, verify_admin_owned, verify_microsoft_authenticode};
 
     #[test]
     fn rejects_unsigned_and_user_owned_binaries() {
+        assert!(!is_trusted_owner_sid("S-1-5-21-1000-2000-3000-1001"));
+        assert!(!is_trusted_owner_sid("S-1-5-11"));
+        assert!(!is_trusted_owner_sid(""));
+        assert!(is_trusted_owner_sid("S-1-5-18"));
+        assert!(is_trusted_owner_sid("S-1-5-32-544"));
+
         let dir = tempfile::tempdir().unwrap();
         let fake_exe = dir.path().join("ssh.exe");
         std::fs::write(&fake_exe, b"MZfake-unsigned-binary").unwrap();
         assert!(verify_microsoft_authenticode(&fake_exe).is_err());
-        assert!(verify_admin_owned(&fake_exe).is_err());
+        let owner = read_file_owner_sid(&fake_exe).unwrap();
+        if is_trusted_owner_sid(&owner) {
+            assert!(verify_admin_owned(&fake_exe).is_ok());
+            assert!(verify_admin_owned(&dir.path().join("missing.exe")).is_err());
+        } else {
+            assert!(verify_admin_owned(&fake_exe).is_err());
+        }
     }
 
     #[test]

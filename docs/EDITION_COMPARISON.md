@@ -51,14 +51,14 @@ Status values: `Implemented (OS)`, `Planned (OS)`, `Planned (Pro)`, `Planned (OS
 | Interactive process management (inspect sockets/cmdline/cgroup, guarded signals protecting system daemons) | Yes | Same (plus fleet bulk signals) | Implemented (OS) |
 | Single-host Docker & Podman management (lifecycle, tail logs, exec shell, inspect, images, volumes, networks, Compose) | Yes | Same (plus multi-host Compose/GitOps rollouts & drift) | Implemented (OS) / Planned (PRO-10) |
 | APT update view (security / Ubuntu / third-party / held) | Yes | Same | Implemented (OS) |
-| Guided allowlisted restarts and version-pinned package updates (up to 20 packages) with dry-run, SHA-256 manifest, approval and verification via the root-owned helper | Yes | Same | Implemented (OS) |
+| Guided allowlisted restarts, version-pinned package updates (up to 20 packages), and opt-in `sshd` Post-Quantum KEX drop-in (`05-sshbay-pq-kex.conf`) with dry-run, SHA-256 manifest, approval and verification via the root-owned helper | Yes | Same | Implemented (OS) |
 | Scheduled maintenance windows and unattended allowlisted automation | No | Yes | Planned (Pro) |
 
 ### Security and compliance
 
 | Capability | Open Source (Apache-2.0) | SSHBay Pro | Status |
 | --- | --- | --- | --- |
-| On-demand diagnostics: listening ports, firewall, sessions, top processes, container stats, and SSH Post-Quantum KEX (`OS-15` client/connection & read-only host check) | Yes | Same | Implemented (OS) |
+| On-demand diagnostics: listening ports, firewall, sessions, top processes, container stats, and SSH Post-Quantum KEX (`OS-15` client/connection diagnostics, verified Win32-OpenSSH opt-in & guided `sshd` PQ-KEX drop-in) | Yes | Same | Implemented (OS) |
 | Windows lock/suspend closes sessions, terminals and tunnels | Yes | Same | Implemented (OS) |
 | Scheduled security posture audits, drift detection, CVE correlation | No | Yes | Planned (Pro) |
 

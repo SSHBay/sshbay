@@ -28,7 +28,7 @@
 </p>
 
 <p>
-  <a href="https://github.com/SSHBay/sshbay/releases"><img height="36" src="https://img.shields.io/badge/Download_for_Windows_x64-v0.1.2-0078D4?style=for-the-badge&logo=windows&logoColor=white" alt="Download for Windows x64" /></a>&nbsp;&nbsp;
+  <a href="https://github.com/SSHBay/sshbay/releases"><img height="36" src="https://img.shields.io/badge/Download_for_Windows_x64-v0.1.3-0078D4?style=for-the-badge&logo=windows&logoColor=white" alt="Download for Windows x64" /></a>&nbsp;&nbsp;
   <a href="docs/FEATURE_ROADMAP.md#11-future-development-opportunities"><img height="36" src="https://img.shields.io/badge/macOS_(Apple_Silicon_%26_Intel)-Planned-1e293b?style=for-the-badge&logo=apple&logoColor=white" alt="macOS Planned" /></a>&nbsp;&nbsp;
   <a href="docs/FEATURE_ROADMAP.md#11-future-development-opportunities"><img height="36" src="https://img.shields.io/badge/Linux_(.deb_%2F_AppImage)-Planned-1e293b?style=for-the-badge&logo=linux&logoColor=white" alt="Linux Planned" /></a>
 </p>
@@ -55,9 +55,9 @@ irm https://sshbay.com/install.ps1 | iex
 curl -fsSL https://sshbay.com/install.sh | bash
 ```
 
-**Direct Windows downloads (`.exe` / `.msi`):** Prefer downloading an installer file directly? Grab either **`SSHBay_0.1.2_x64-setup.exe`** (per-user NSIS setup, no admin prompt required) or **`SSHBay_0.1.2_x64_en-US.msi`** (per-machine `C:\Program Files\SSHBay\` Windows Installer for `msiexec` and managed rollouts) alongside `SHA256SUMS.txt` from **[GitHub Releases](https://github.com/SSHBay/sshbay/releases)**. The `v0.1.2` installers ship unsigned with verified `SHA-256` checksums; Authenticode signing is scheduled for Milestone 5.
+**Direct Windows downloads (`.exe` / `.msi`):** Prefer downloading an installer file directly? Grab either **`SSHBay_0.1.3_x64-setup.exe`** (per-user NSIS setup, no admin prompt required) or **`SSHBay_0.1.3_x64_en-US.msi`** (per-machine `C:\Program Files\SSHBay\` Windows Installer for `msiexec` and managed rollouts) alongside `SHA256SUMS.txt` from **[GitHub Releases](https://github.com/SSHBay/sshbay/releases)**. The `v0.1.3` installers ship unsigned with verified `SHA-256` checksums; Authenticode signing is scheduled for Milestone 5.
 
-**Platform status:** Running `install.sh` inside WSL (or Git Bash) installs the Windows desktop app on your host today. Native macOS (`arm64` & `x64` `.dmg`) and Linux (`x86_64` & `aarch64` `.deb` / `.AppImage`) desktop builds are **Planned** ([Milestone 6 (`FUT-02`)](docs/FEATURE_ROADMAP.md#11-future-development-opportunities)).
+**Platform status:** Running `install.sh` inside WSL (or Git Bash) installs the Windows desktop app on your host today. Native macOS (`arm64` & `x64` `.dmg`) and Linux (`x86_64` & `aarch64` `.deb` / `.AppImage`) desktop builds are **Planned** ([Milestone 7 (`FUT-02`)](docs/FEATURE_ROADMAP.md#11-future-development-opportunities)).
 
 The installer contacts `api.github.com` to resolve the latest release tag and `github.com/SSHBay/sshbay/releases` (following release asset redirects to `*.githubusercontent.com`) to download the package and `SHA256SUMS.txt`. Pinning `SSHBAY_VERSION` (or `--version`) skips the GitHub API lookup, not the release download. See the [privacy policy](https://sshbay.com/privacy/) for the complete network boundaries.
 
@@ -65,30 +65,33 @@ Want the `.msi` package, a pinned version, or a verified download without launch
 
 ```powershell
 # Windows PowerShell: select .msi and pin a release tag (add $env:SSHBAY_DOWNLOAD_ONLY = "1" to save without running)
-$env:SSHBAY_FORMAT = "msi"; $env:SSHBAY_VERSION = "v0.1.2"; irm https://sshbay.com/install.ps1 | iex
+$env:SSHBAY_FORMAT = "msi"; $env:SSHBAY_VERSION = "v0.1.3"; irm https://sshbay.com/install.ps1 | iex
 ```
 
 ---
 
 ## Features
 
-- **Flexible server onboarding (4 workflows)**:
+- **Flexible server & RDP onboarding (6 tabs in `+ Add server`)**:
   1. **OpenSSH auto-discovery**: scans `~/.ssh/config` and `Include` files read-only, displays resolved `user@host:port` endpoints and `~/.ssh/known_hosts` pin status, and supports 1-click or batch import.
-  2. **Quick connect (Direct OpenSSH profiles)**: enter `Host`, `User`, `Port`, optional `IdentityFile`, and optional `ProxyJump (-J)` (or paste an existing `ssh ...` command) with non-mutating **Test connection** latency/host-key/agent diagnostics, executed via native OpenSSH `-F none` flags without touching `~/.ssh/config`.
+  2. **Quick connect (Direct OpenSSH profiles)**: enter `Host`, `User`, `Port`, optional `IdentityFile` (with read-only `~/.ssh/` key scan, native browse dialog, and 1-click `ssh-add`), reusable **Zero-Secret Identity Profiles**, and optional `ProxyJump (-J)` (or paste an existing `ssh ...` command) with non-mutating **Test SSH & agent** latency/host-key/agent/PQ-KEX diagnostics, executed via native OpenSSH `-F none` flags without touching `~/.ssh/config`.
   3. **OpenSSH alias**: add any configured `Host` alias manually.
-  4. **CSV / JSON bulk import**: import local server lists while stripping any password/secret fields automatically.
-- **Fleet overview** with live CPU, memory, disk and uptime metrics, per-server environment tags, local alert thresholds, and secret-free **Operator notes & runbook** per host.
+  4. **From PuTTY (read-only)**: imports SSH sessions from `HKCU\Software\SimonTatham\PuTTY\Sessions` while excluding Telnet/Rlogin/Raw/Serial, stripping `-A` Agent Forwarding, and flagging `.ppk` files.
+  5. **CSV / JSON bulk import**: import local server lists while stripping any password/secret fields automatically.
+  6. **Remote Desktop (RDP)**: configure native Windows `mstsc.exe` profiles directly from the unified 5-page RDP modal.
+- **Fleet overview** with live CPU, memory, disk and uptime metrics, per-server environment tags, local alert thresholds, MAC address + local UDP **Wake-on-LAN**, and secret-free **Operator notes & runbook** per host.
 - **Historical charts** (1h / 24h / 7d) built from local SQLite rollups, with configurable **Local / UTC** timestamp display (`Settings`).
 - **Workloads, containers, live logs & updates**: inspect systemd units, manage single-host Docker and Podman containers and Compose stacks (`up`/`restart`/`down`), stream live logs (`journalctl -f` / `docker logs -f`), and review APT package updates with a pre-check when the remote helper is not yet installed.
-- **Guided actions & 4-step helper setup wizard** showing OS compatibility (`Ubuntu LTS`), exact change plan and SHA-256 verification before anything runs through the root-owned allowlisted helper (`/usr/local/libexec/sshbay-action`), plus actionable 1-click error guidance across common SSH, tunnel, and helper error codes.
-- **Native terminal** (ConPTY + OpenSSH) with saved command snippets, **scrollback search (`Ctrl+Shift+F`)**, **side-by-side split view with opt-in Broadcast Input**, **drag-and-drop remote file upload**, and **transcript `.log.txt` export**.
+- **Guided actions & 4-step helper setup wizard** showing OS compatibility (`Ubuntu LTS`), exact change plan and SHA-256 verification before anything runs through the root-owned allowlisted helper (`/usr/local/libexec/sshbay-action`), including optional opt-in guided `sshd` Post-Quantum KEX drop-in hardening (`05-sshbay-pq-kex.conf`), plus actionable 1-click error guidance across common SSH, tunnel, and helper error codes.
+- **Native terminal** (ConPTY + OpenSSH) with per-server **Close on Exit**, **SSH Keepalive** (`ServerAliveInterval`), and **Default remote directory**, up to 200 saved command snippets (with standalone JSON export/import), **scrollback search (`Ctrl+Shift+F`)**, **side-by-side split view with opt-in Broadcast Input**, **drag-and-drop remote file upload**, and **transcript `.log.txt` export**.
 - **SSHBay Commander (Dual-Pane SFTP File Manager)**: keyboard-first Local <-> Remote and Remote <-> Remote manager (`F2`, `F3`, `F5`-`F9`, `Alt+Enter`, `Ctrl+T`/`Ctrl+W` tabs, `Ctrl+D` Directory Hotlist, `F3` Text/Hex Viewer, `chmod`, symlink inspection, and SHA-256 verified OpenSSH streaming transfers).
-- **SSH tunnels & 1-click RDP-over-SSH (`OS-13`)**: start and stop loopback-only local (`-L`), remote (`-R`), and dynamic SOCKS5 (`-D`) forwards with local port-conflict preflight, JSON preset export/import, and unlimited native Windows RDP (`mstsc.exe`) profiles with automatic pinned SSH `-L` tunnel setup/teardown, strict NLA/TLS (`authentication level:i:2`), disabled drive redirection, zero stored passwords, and Activity Log tracking.
+- **SSH tunnels & 1-click RDP-over-SSH (`OS-13`)**: start and stop loopback-only local (`-L`), remote (`-R`), and dynamic SOCKS5 (`-D`) forwards with local port-conflict preflight, JSON preset export/import, and unlimited native Windows RDP (`mstsc.exe`) profiles via the shared 5-page RDP modal (Display/QHD/4K presets, Dynamic Resolution, strict NLA+TLS `authentication level:i:2` default, optional Level 1 warning mode for xrdp/LAN while Level 0 remains blocked, Restricted Admin, peripheral redirection off by default except clipboard, explicit opt-in with security warning for local drive redirection while raw USB/COM/POS remain permanently disabled, Windows Credential Manager `TERMSRV` delegation, standalone JSON export/import, and Activity Log tracking).
+- **Post-Quantum SSH KEX diagnostics & verified Win32-OpenSSH opt-in (`OS-15`)**: classifies negotiated `PQ-Hybrid` vs. `Classical` KEX (`mlkem768x25519-sha256`, `sntrup761x25519-sha512`), offers an optional Settings toggle preferring `%ProgramFiles%\OpenSSH\` only after offline `WinVerifyTrust` Microsoft Authenticode + admin-owner SID verification (with automatic `System32\OpenSSH` fallback), reports read-only `sshd -T` KEX posture on `Access & checks`, and supports opt-in allowlisted `05-sshbay-pq-kex.conf` hardening with pre-reload `sshd -t`/`-T` validation and automatic rollback.
 - **Detachable multi-window tool panes (`OS-12`)**: pop out Terminal, SSHBay Commander, Live Logs, or Network & Tunnels into independent Tauri desktop windows and dock them back without dropping SSH connections.
-- **Backup attestations & workspace backup**: record backup artifacts/drills per server, and export/import **secret-free JSON workspace backups** (including servers, tags, snippets, tunnel presets, and RDP profiles while automatically stripping any secret fields).
+- **Backup attestations & Selective Workspace Backup v2**: record backup artifacts/drills per server, and export/import **secret-free JSON workspace backups** with 8 selectable sections, `Skip existing` / `Update existing` conflict policy, up to 200 custom snippets, Zero-Secret Identity Profiles, and automatic secret stripping.
 - **Network, security and system inspectors**: read-only listening ports, structured UFW firewall rules, systemd timers, cron jobs, live processes with guarded signals, and local Windows `ssh-agent` public-key inspection.
 - **Signed, opt-in application updater**: off by default (zero background phone-home unless enabled or manually checked in Settings).
-- **Command palette** (`Ctrl+K`), multi-language i18n catalogs, contextual `?` guides, and full dark / light themes tested to zero `axe-core` WCAG 2.2 AA violations.
+- **Command palette** (`Ctrl+K`), built-in English & German (`de`) localization (383 keys + custom JSON language packs), keyboard-accessible `?` contextual field popovers and inline guides, and full dark / light themes tested to zero `axe-core` WCAG 2.2 AA violations.
 - **Serve in browser** (optional): a loopback-only (`127.0.0.1`) web view protected by a 256-bit ephemeral token.
 - Active SSH sessions, terminals, tunnels, transfers, live log streams, and RDP sessions close automatically when Windows locks or suspends.
 

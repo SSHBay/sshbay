@@ -6,6 +6,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.1.3] - 2026-12-02
+
 ### Added
 - **Shared 5-page RDP modal & `+ Add server -> Remote Desktop (RDP)` tab (`src/ui/src/views/rdp-modal.ts`, `rdp-modal-sections.ts`, `src/desktop/src/rdp_types.rs`, `rdp_file.rs`):** Unified RDP creation and editing across `+ Add server -> Remote Desktop (RDP)`, `+ New RDP profile`, and `Edit` with `Connection`, `Display Options` (Windowed `1600x900` default, Full screen, Multi-Monitor, Classic through QHD/Ultrawide/4K presets and Custom `640x480`-`7680x4320`, Dynamic Resolution / Smart Sizing / Scroll Bars, 32/24/16/15-bit Color Depth, Automatic / 100%-200% Scale Factor), `Security & Auth` (Strict NLA+TLS Level 2 default, optional Level 1 with warning banner, Level 0 permanently forbidden, Restricted Admin), `Redirection & Experience` (Clipboard default on, Admin/console, Audio, opt-in Mic/Printers/Smartcards+WebAuthn, Keyboard hook, explicit opt-in Local Drive Redirection with red security warning while raw USB/COM/POS remain permanently disabled, Bandwidth/Experience profiles, Auto-Reconnect), and `Notes`.
 - **Zero-Secret Identity Profiles & OS-native Credential Delegation (`src/desktop/src/identity_store.rs`, `ssh_identities.rs`, `rdp.rs`):** Reusable local SQLite `ssh` and `rdp` identity profiles storing zero passwords or private keys, 1-click Windows Credential Manager launch (`TERMSRV`) with optional fixed local tunnel port, read-only `~/.ssh/` key scan (filenames & SHA-256 fingerprints), native file browse picker, and 1-click `Load into Windows ssh-agent (ssh-add)`.

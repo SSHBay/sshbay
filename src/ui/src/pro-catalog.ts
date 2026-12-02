@@ -21,7 +21,7 @@ export const FALLBACK_EDITION_INFO: EditionInfo = {
   edition: "open-source",
   editionName: "SSHBay Open Source",
   license: "Apache-2.0",
-  version: "0.1.2",
+  version: "0.1.3",
   proUrl: "https://sshbay.com/pro",
   isPlaceholderUrl: false,
 };
@@ -105,7 +105,7 @@ export const EDITION_COMPARISON: ComparisonRow[] = [
   },
   {
     area: "Security & posture",
-    openSource: "On-demand ports, structured UFW rules, systemd timers, cron, local ssh-agent inspector & key picker, Post-Quantum SSH KEX diagnostics (OS-15), sessions, processes & lock teardown",
+    openSource: "On-demand ports, structured UFW rules, systemd timers, cron, local ssh-agent inspector & key picker, Post-Quantum SSH KEX diagnostics, verified Win32-OpenSSH opt-in & guided sshd drop-in (OS-15), sessions, processes & lock teardown",
     pro: "Scheduled fleet posture audits, listener/SSH drift detection & CVE correlation",
     proStatus: "planned",
   },

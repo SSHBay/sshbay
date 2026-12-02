@@ -101,8 +101,8 @@ const HELP_DOCS: HelpTopicDoc[] = [
   {
     id: "fleet",
     tab: "Onboarding & Fleet",
-    title: "4-way SSH onboarding & host keys",
-    intro: "Register hosts via ~/.ssh/config discovery (read-only), Quick connect / ssh command parser, OpenSSH alias, or local CSV/JSON import.",
+    title: "SSH, PuTTY & RDP onboarding & host keys",
+    intro: "Register hosts via ~/.ssh/config discovery (read-only), Quick connect / ssh parser, OpenSSH alias, read-only PuTTY SSH import, CSV/JSON import, or Remote Desktop (RDP).",
     recipes: [
       {
         heading: "Pinning an unknown host key once",
@@ -129,8 +129,8 @@ const HELP_DOCS: HelpTopicDoc[] = [
         summary: "When your SSH user needs an interactive sudo password, SSHBay prints a local PowerShell command (Install-UbuntuProductionActions.ps1). Running it opens native interactive ssh -t in your own terminal so sudo prompts you directly while deploying the helper, unit allowlist, and optional -LocalProbes loopback URLs.",
       },
       {
-        heading: "Loopback helper probes (OS-05)",
-        summary: "Passing -LocalProbes 'http://127.0.0.1:8080/healthz' to the installer allowlists read-only localhost HTTP health checks inside the helper without exposing internal ports publicly.",
+        heading: "Loopback helper probes (OS-05) & sshd PQ-KEX drop-in (OS-15)",
+        summary: "Passing -LocalProbes 'http://127.0.0.1:8080/healthz' allowlists read-only localhost HTTP probes. Enabling the sshd PQ-KEX opt-in in the Helper Setup Wizard (or -AllowSshdPqKex) lets the helper write /etc/ssh/sshd_config.d/05-sshbay-pq-kex.conf, verify sshd -t and sshd -T, and reload sshd (never restart) with automatic rollback on failure.",
       },
       {
         heading: "SSH-Agent key inspector (OS-10), HTTPS checks & backup attestations",
@@ -165,8 +165,8 @@ const HELP_DOCS: HelpTopicDoc[] = [
         summary: "Click Export EN template in Settings -> Appearance, translate the strings JSON for any language code, and import it back via Import language JSON.",
       },
       {
-        heading: "PuTTY import, SSH keys, Wake-on-LAN & Post-Quantum KEX diagnostics",
-        summary: "Import SSH sessions read-only from HKCU\\Software\\SimonTatham\\PuTTY\\Sessions (Telnet/Rlogin and -A are blocked), browse ~/.ssh/ keys and load them via Windows ssh-add, configure Close on Exit, Keepalive, default remote directory, and Wake-on-LAN MAC per server, and inspect negotiated PQ-Hybrid vs. Classical KEX in Test SSH & agent.",
+        heading: "PuTTY import, SSH keys, Wake-on-LAN & Post-Quantum KEX (OS-15)",
+        summary: "Import SSH sessions read-only from HKCU\\Software\\SimonTatham\\PuTTY\\Sessions (Telnet/Rlogin and -A are blocked), browse ~/.ssh/ keys and load them via Windows ssh-add, configure Close on Exit, Keepalive, default remote directory, and Wake-on-LAN MAC per server, inspect negotiated PQ-Hybrid vs. Classical KEX in Test SSH & agent, and optionally opt into Microsoft-signed Win32-OpenSSH in C:\\Program Files\\OpenSSH under Settings.",
       },
       {
         heading: "Secret-free Workspace Backup v2, Zero-Secret Identities & opt-in updates",
