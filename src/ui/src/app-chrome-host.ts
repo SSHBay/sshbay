@@ -147,5 +147,9 @@ export function shouldSkipBackgroundRender(ctx: RouterContext, contentSlot: HTML
     (active.tagName === "INPUT" || active.tagName === "SELECT" || active.tagName === "TEXTAREA");
   const hasDirtyField = contentSlot.querySelector('[data-dirty="true"]') !== null;
   const hasOpenDialog = document.querySelector("dialog[open]") !== null;
-  return editingForm || hasDirtyField || hasOpenDialog;
+  const hasOpenContextPanel = contentSlot.querySelector('[data-context-panel="1"]:not([hidden])') !== null;
+  const hasActiveSlots =
+    contentSlot.querySelector('[data-slot-group="1"][aria-busy="true"]') !== null ||
+    (ctx.view === "access" && contentSlot.querySelector('[data-slot-group="1"]') !== null);
+  return editingForm || hasDirtyField || hasOpenDialog || hasOpenContextPanel || hasActiveSlots;
 }

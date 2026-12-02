@@ -1,8 +1,29 @@
+import {
+  createNamedSlotGroup,
+  renderFindingsStack,
+  type DiagnosticJumpTarget,
+  type DiagnosticSlotSpec,
+} from "../diagnostic-cards";
+import { buildNetworkPostureFindings } from "../diagnostic-nav";
 import { el, formatAge, icon, statusPill } from "../dom";
 import { t } from "../i18n";
 import type { HostDiagnostics, TunnelInfo, TunnelMode, TunnelPreset } from "../types";
+import type { ContextualSlotRenderer } from "../ui-extensions";
 import { renderInlineHelp } from "./help-panel";
 import { renderProcessesPanel, type ProcessPanelCallbacks, type ProcessPanelState } from "./processes-panel";
+
+export interface NetworkDiagOptions {
+  serverId?: string | null;
+  onJump?: (target: DiagnosticJumpTarget) => void;
+  renderSlot?: ContextualSlotRenderer;
+}
+
+const NETWORK_DIAG_SLOTS = (): DiagnosticSlotSpec[] => [
+  { id: "posture", label: t("diag.slotPosture"), pendingHint: t("diag.pendingCheck") },
+  { id: "sockets", label: t("diag.slotSockets"), pendingHint: t("diag.pendingCheck") },
+  { id: "processes", label: t("diag.slotProcesses"), pendingHint: t("diag.pendingCheck") },
+  { id: "containers", label: t("diag.slotContainers"), pendingHint: t("diag.pendingCheck") },
+];
 
 export interface NetworkCallbacks {
   onRefreshDiag: () => void;
@@ -121,6 +142,7 @@ export function renderNetworkView(
   extraHeaderAction?: HTMLElement | null,
   extraBottomCard?: HTMLElement | null,
   rdpCard?: HTMLElement | null,
+  diagOpts?: NetworkDiagOptions,
 ): HTMLElement {
   const helpBox = renderInlineHelp("network");
   if (!connected) {
@@ -243,50 +265,78 @@ export function renderNetworkView(
     el("button", { type: "button", className: "btn sm", disabled: diagLoading, onClick: cb.onRefreshDiag }, icon("refresh", 14), diagLoading ? "Collecting..." : "Refresh diagnostics"),
   );
 
-  const diagBody = !diag
-    ? el("p", { className: "muted" }, diagLoading ? "Collecting host diagnostics..." : "Click Refresh diagnostics to inspect listening ports, top processes, and container stats.")
-    : el(
-        "div",
-        { style: "display:flex;flex-direction:column;gap:14px;" },
-        diag.sessions.length > 0
-          ? el("div", { className: "banner" }, el("div", null, el("strong", null, `Active SSH sessions (${diag.sessions.length}): `), diag.sessions.join(" · ")))
-          : null,
+  let diagBody: HTMLElement;
+  if (!diag && diagLoading) {
+    diagBody = createNamedSlotGroup(NETWORK_DIAG_SLOTS()).element;
+  } else if (!diag) {
+    diagBody = el("p", { className: "muted" }, "Click Refresh diagnostics to inspect listening ports, top processes, and container stats.");
+  } else {
+    const slots = createNamedSlotGroup(NETWORK_DIAG_SLOTS());
+    const postureFindings = buildNetworkPostureFindings(diag, diagOpts?.serverId ?? null);
+    if (diag.sessions.length > 0 || postureFindings.length > 0) {
+      slots.resolveSlot(
+        "posture",
         el(
           "div",
-          { className: "card", style: "background:var(--surface-subtle);padding:12px 14px;" },
-          el("h3", null, `Listening sockets (${diag.ports.length})`),
-          diag.ports.length > 0
-            ? el(
-                "div",
-                { className: "table-wrap" },
-                el(
-                  "table",
-                  { className: "data-table" },
-                  el("thead", null, el("tr", null, el("th", null, "Proto"), el("th", null, "Bind"), el("th", null, "Port"))),
-                  el("tbody", null, ...diag.ports.slice(0, 30).map((p) => el("tr", null, el("td", null, el("code", null, p.proto)), el("td", null, el("code", null, p.address)), el("td", null, el("strong", null, el("code", null, p.port)))))),
-                ),
-              )
-            : el("p", { className: "muted" }, "No listening sockets returned."),
+          { style: "display:flex;flex-direction:column;gap:10px;" },
+          diag.sessions.length > 0
+            ? el("div", { className: "banner" }, el("div", null, el("strong", null, `Active SSH sessions (${diag.sessions.length}): `), diag.sessions.join(" · ")))
+            : null,
+          postureFindings.length > 0
+            ? renderFindingsStack(postureFindings, diagOpts?.onJump, diagOpts?.renderSlot)
+            : null,
         ),
-        renderProcessesPanel(diag.topProcesses, interactiveShell, procState, procCb),
-        diag.containerStats.length > 0
+      );
+    } else {
+      slots.resolveSlot("posture", null);
+    }
+
+    slots.resolveSlot(
+      "sockets",
+      el(
+        "div",
+        { className: "card", style: "background:var(--surface-subtle);padding:12px 14px;" },
+        el("h3", null, `Listening sockets (${diag.ports.length})`),
+        diag.ports.length > 0
           ? el(
               "div",
-              { className: "card", style: "background:var(--surface-subtle);padding:12px 14px;" },
-              el("h3", null, `Docker container resource stats (${diag.containerStats.length})`),
+              { className: "table-wrap" },
               el(
-                "div",
-                { className: "table-wrap" },
-                el(
-                  "table",
-                  { className: "data-table" },
-                  el("thead", null, el("tr", null, el("th", null, "Container"), el("th", null, "CPU"), el("th", null, "Memory"), el("th", null, "Net I/O"))),
-                  el("tbody", null, ...diag.containerStats.map((c) => el("tr", null, el("td", null, el("code", null, c.name)), el("td", null, c.cpuPercent), el("td", null, `${c.memUsage} (${c.memPercent})`), el("td", { className: "muted" }, c.netIo)))),
-                ),
+                "table",
+                { className: "data-table" },
+                el("thead", null, el("tr", null, el("th", null, "Proto"), el("th", null, "Bind"), el("th", null, "Port"))),
+                el("tbody", null, ...diag.ports.slice(0, 30).map((p) => el("tr", null, el("td", null, el("code", null, p.proto)), el("td", null, el("code", null, p.address)), el("td", null, el("strong", null, el("code", null, p.port)))))),
               ),
             )
-          : null,
-      );
+          : el("p", { className: "muted" }, "No listening sockets returned."),
+      ),
+    );
 
-  return el("div", { className: "main-inner" }, helpBox, tunnelsCard, renderPresetsCard(true, tunnels, presets, cb), rdpCard ?? null, el("section", { className: "card" }, diagHeader, diagBody), extraBottomCard ?? null);
+    slots.resolveSlot("processes", renderProcessesPanel(diag.topProcesses, interactiveShell, procState, procCb));
+
+    slots.resolveSlot(
+      "containers",
+      diag.containerStats.length > 0
+        ? el(
+            "div",
+            { className: "card", style: "background:var(--surface-subtle);padding:12px 14px;" },
+            el("h3", null, `Docker container resource stats (${diag.containerStats.length})`),
+            el(
+              "div",
+              { className: "table-wrap" },
+              el(
+                "table",
+                { className: "data-table" },
+                el("thead", null, el("tr", null, el("th", null, "Container"), el("th", null, "CPU"), el("th", null, "Memory"), el("th", null, "Net I/O"))),
+                el("tbody", null, ...diag.containerStats.map((c) => el("tr", null, el("td", null, el("code", null, c.name)), el("td", null, c.cpuPercent), el("td", null, `${c.memUsage} (${c.memPercent})`), el("td", { className: "muted" }, c.netIo)))),
+              ),
+            ),
+          )
+        : null,
+    );
+
+    diagBody = slots.element;
+  }
+
+  return el("div", { className: "main-inner" }, helpBox, tunnelsCard, renderPresetsCard(true, tunnels, presets, cb), rdpCard ?? null, el("section", { id: "network-diag-card", tabIndex: -1, className: "card" }, diagHeader, diagBody), extraBottomCard ?? null);
 }

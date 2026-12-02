@@ -2,6 +2,7 @@ import { copyTextSafe } from "../app-actions";
 import { el, formatAge, icon, statusPill } from "../dom";
 import { t } from "../i18n";
 import type { ServerDetailPayload, WorkloadItem, WorkloadLogs } from "../types";
+import type { ContextualSlotRenderer } from "../ui-extensions";
 import { renderContainersPanel, type ContainerPanelCallbacks, type ContainerPanelState } from "./containers-panel";
 import { renderInlineHelp } from "./help-panel";
 import { renderLiveLogsPanel, type LiveLogCallbacks, type LiveLogState } from "./live-logs-panel";
@@ -22,6 +23,7 @@ export interface WorkloadsCallbacks {
   onFollowWorkload?: (item: WorkloadItem) => void;
   onPreviewRestart: (item: WorkloadItem) => void;
   onOpenAccess?: () => void;
+  renderSlot?: ContextualSlotRenderer;
   containerState?: ContainerPanelState;
   containerCb?: ContainerPanelCallbacks;
   liveLogState?: LiveLogState;
@@ -105,7 +107,14 @@ export function renderWorkloadsView(
     const needle = state.search.trim().toLowerCase();
     const filtered = w.items.filter((item) => {
       if (state.filter !== "all" && item.kind !== state.filter) return false;
-      if (needle && !item.name.toLowerCase().includes(needle) && !item.owner.toLowerCase().includes(needle)) return false;
+      if (
+        needle &&
+        !item.name.toLowerCase().includes(needle) &&
+        !item.owner.toLowerCase().includes(needle) &&
+        !item.id.toLowerCase().includes(needle)
+      ) {
+        return false;
+      }
       return true;
     });
     countHeading.textContent = `Workload inventory (${filtered.length})`;
@@ -123,7 +132,7 @@ export function renderWorkloadsView(
             ? "err"
             : "muted";
       const logState = state.logsByTarget[item.id];
-      const logPanel = renderLogSection(item, logState, () => cb.onLoadLogs(item));
+      const logPanel = renderLogSection(item, logState, () => cb.onLoadLogs(item), snapshot.profile.id, cb.renderSlot);
       const row = el(
         "details",
         { className: "workload-row", open: logState !== undefined || state.openIds.has(item.id) },
@@ -264,6 +273,8 @@ function renderLogSection(
   item: WorkloadItem,
   state: WorkloadLogs | "loading" | string | undefined,
   onReload: () => void,
+  serverId: string,
+  renderSlot?: ContextualSlotRenderer,
 ): HTMLElement | null {
   if (!state) return null;
   if (state === "loading") {
@@ -273,6 +284,16 @@ function renderLogSection(
     return el("div", { className: "banner err", role: "alert" }, state);
   }
   const text = state.lines.length > 0 ? state.lines.join("\n") : "(No recent log lines returned.)";
+  const contextSlot = renderSlot
+    ? renderSlot(() => ({
+        surface: "workload-logs",
+        serverId,
+        targetKind: item.kind === "container" ? "container" : "systemd",
+        targetName: item.name,
+        source: state.source,
+        lines: state.lines,
+      }))
+    : null;
   return el(
     "div",
     { style: "display:flex;flex-direction:column;gap:6px;" },
@@ -302,5 +323,6 @@ function renderLogSection(
       ),
     ),
     el("pre", { className: "log-box" }, text),
+    contextSlot,
   );
 }

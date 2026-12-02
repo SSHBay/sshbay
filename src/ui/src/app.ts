@@ -17,8 +17,10 @@ import {
   loadDetachedPanesOp,
   renderDetachedPlaceholder,
 } from "./detached-pane";
+import { captureFocusedLandmarkId, clearPendingFocus, restoreOrConsumeFocus } from "./diagnostic-cards";
+import { mountAppNotice } from "./diagnostic-nav";
 import { el, isProductionTag, setTimezonePref } from "./dom";
-import { createNotice, renderNoticeBanner, runErrorGuidanceAction, type NoticeState } from "./error-guidance";
+import { createNotice, type NoticeState } from "./error-guidance";
 import { loadStoredLocale } from "./i18n";
 import { initTransport, subscribeEvents } from "./ipc";
 import type { CommandSnippet, LiveServerSnapshot } from "./types";
@@ -32,7 +34,6 @@ import {
   type RouterActions,
   type RouterContext,
 } from "./view-router";
-import { openHelpModal } from "./views/help-panel";
 import { TerminalController } from "./views/terminal";
 import { isPaletteShortcut, isTerminalSearchShortcut } from "./views/terminal-toolbar";
 
@@ -299,6 +300,7 @@ export class App {
   }
 
   private navigate(view: ViewId, serverId?: string): void {
+    clearPendingFocus();
     if (serverId !== undefined && serverId !== this.ctx.serverId) resetServerContext(this.ctx, serverId);
     this.ctx.view = view;
     this.notice = null;
@@ -358,26 +360,15 @@ export class App {
 
   private render(fromBackground = false): void {
     this.renderHeaderAndChrome();
-    this.renderNotice();
+    this.renderNotice(fromBackground);
     this.renderBody(fromBackground);
   }
 
-  private renderNotice(): void {
-    this.noticeSlot.replaceChildren();
-    if (!this.notice) return;
-    this.noticeSlot.appendChild(
-      renderNoticeBanner(this.notice, {
-        onDismiss: () => { this.notice = null; this.renderNotice(); },
-        onAction: (kind) => runErrorGuidanceAction(kind, {
-          navigate: (v) => this.navigate(v),
-          openHelp: (topic) => openHelpModal(topic),
-          currentTarget: () => {
-            const p = this.currentSnapshot()?.profile;
-            return p ? { displayName: p.displayName, alias: p.alias, direct: p.direct } : null;
-          },
-        }),
-      }),
-    );
+  private renderNotice(fromBackground = false): void {
+    mountAppNotice(this.noticeSlot, this.notice, this.ctx, this.routerActions(), () => {
+      this.notice = null;
+      this.renderNotice();
+    }, fromBackground);
   }
 
   private renderHeaderAndChrome(): void {
@@ -484,7 +475,9 @@ export class App {
       return;
     }
     if (fromBackground && shouldSkipBackgroundRender(this.ctx, this.contentSlot)) return;
+    const prevLandmark = captureFocusedLandmarkId(this.contentSlot);
     this.contentSlot.replaceChildren(renderActiveView(this.ctx, this.routerActions()));
+    restoreOrConsumeFocus(this.contentSlot, prevLandmark);
   }
 }
 

@@ -6,6 +6,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Added
+- **Actionable diagnostic & audit finding cards, progressive named slots & generic `AR-02` contextual UI slot (`UX-09` / `ADR-007` `WP-1`; `src/ui/src/diagnostic-cards.ts`, `diagnostic-nav.ts`, `ui-extensions.ts`, `error-guidance.ts`):**
+  - Structured plain-DOM finding cards with `"Why?"` / `"What to do:"` guidance and runtime-validated typed internal view jumps across `Overview` (`Health & findings` jumping directly to bounded workload logs, pre-selected `Updates` dry-run candidates, `Network & tunnels`, `Files`, and `Activity`), `Network & tunnels` (inactive firewall and non-standard wildcard listener posture checks), `Access & checks` (`Test SSH & agent` classical-KEX guidance), and extended `error-guidance.ts` recovery rules (`planNotFound`, `containerNotFound`, `diagnosticsFailed`, etc.).
+  - Progressive named-slot rendering (`createNamedSlotGroup`) with indeterminate `<progress>` indicators (`aria-busy`, `forced-colors: active`, and `prefers-reduced-motion: reduce` support) eliminating layout jumps during multi-step SSH connection tests, host diagnostics, and schedule/firewall inspections.
+  - Minimal, provider-agnostic `contextualActions` / `renderContextualSlot` extension hook in `src/ui/src/ui-extensions.ts` across `error-notice`, `diagnostic-finding`, `workload-logs` (bounded & live stream), and `updates-summary` surfaces with full error isolation and zero extra DOM in standalone Open Source builds.
+
 ## [0.1.3] - 2026-12-02
 
 ### Added

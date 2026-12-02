@@ -1,13 +1,15 @@
 import { api, errMsg } from "./app-actions";
 import { runLocalProbeOp } from "./app-events";
 import * as appOpsExtra from "./app-ops-extra";
-import * as appTools from "./app-tools";
+import { buildSettingsRouteCallbacks } from "./app-tools";
 import type { ViewId } from "./chrome";
 import { findDetachedPane, renderDetachButton, renderDetachedPlaceholder } from "./detached-pane";
+import type { DiagnosticJumpTarget } from "./diagnostic-cards";
+import { executeDiagnosticJump } from "./diagnostic-nav";
 import { el, isProductionTag } from "./dom";
 import { buildRdpPanelCallbacks, loadRdpStateOp } from "./rdp-ops";
-import type { LiveServerSnapshot, MetricHistoryResponse, MetricRange } from "./types";
-import { makeExtensionHost } from "./ui-extensions";
+import type { MetricHistoryResponse, MetricRange } from "./types";
+import { bindContextualSlot, makeExtensionHost } from "./ui-extensions";
 import {
   toExtraHost,
   type RouterActions,
@@ -133,107 +135,29 @@ export function renderActiveView(ctx: RouterContext, act: RouterActions): HTMLEl
   }
 
   if (ctx.view === "settings") {
-    const toolsHost: appTools.ToolsHost = {
-      ctx,
-      flash: act.flash,
-      render: act.render,
-      renderBody: act.renderBody,
-      loadFleet: act.loadFleet,
-      loadSettings: act.loadSettings,
-      loadWorkspacePrefs: act.loadWorkspacePrefs,
-    };
     return renderSettingsView(
-      ctx.webAccess, ctx.retention, ctx.thresholds, ctx.theme, ctx.edition, ctx.proStatus, ctx.proWebhooks, ctx.proLastExport,
-      { timezone: ctx.timezone, locale: ctx.locale, identities: ctx.identities, clientKex: ctx.clientKex, preferProgramFilesOpenSsh: ctx.preferProgramFilesOpenSsh, updateSettings: ctx.updateSettings, updateResult: ctx.updateResult, updateChecking: ctx.updateChecking, updateInstalling: ctx.updateInstalling, lastBackupImport: ctx.lastBackupImport, backupBusy: ctx.backupBusy },
+      ctx.webAccess,
+      ctx.retention,
+      ctx.thresholds,
+      ctx.theme,
+      ctx.edition,
+      ctx.proStatus,
+      ctx.proWebhooks,
+      ctx.proLastExport,
       {
-        onToggleWebAccess: async (enabled, port) => {
-          try {
-            ctx.webAccess = await api.setWebAccess(enabled, port);
-            act.flash("ok", enabled ? `Web access enabled on 127.0.0.1:${ctx.webAccess.activePort}.` : "Web access turned off.");
-            act.render();
-          } catch (err) {
-            act.flash("err", errMsg(err), err);
-            await act.loadSettings();
-            act.render();
-          }
-        },
-        onRotateToken: async () => {
-          try {
-            ctx.webAccess = await api.rotateWebToken();
-            act.flash("ok", "Web access token rotated. Existing browser tabs must re-open the new link.");
-            act.renderBody();
-          } catch (err) { act.flash("err", errMsg(err), err); }
-        },
-        onOpenInBrowser: async () => {
-          try { await api.openWebInBrowser(); } catch (err) { act.flash("err", errMsg(err), err); }
-        },
-        onThemeChange: (t) => act.setTheme(t),
-        onTimezoneChange: (tz) => appTools.setTimezoneOp(toolsHost, tz),
-        onLocaleChange: (loc) => appTools.setLocaleOp(toolsHost, loc), onImportLocale: (txt) => appTools.importCustomLocaleOp(toolsHost, txt),
-        onTogglePreferProgramFilesOpenSsh: (en) => appTools.togglePreferProgramFilesOpenSshOp(toolsHost, en),
-        onToggleAutoUpdate: (en) => appTools.toggleAutoUpdateOp(toolsHost, en),
-        onCheckUpdate: () => appTools.checkUpdateOp(toolsHost),
-        onInstallUpdate: () => appTools.installUpdateOp(toolsHost),
-        onExportBackup: (sec) => appTools.exportWorkspaceBackupOp(toolsHost, sec),
-        onImportBackup: (txt, sec, mode) => appTools.importWorkspaceBackupOp(toolsHost, txt, sec, mode),
-        onSaveIdentity: (input, id) => appTools.saveIdentityOp(toolsHost, input, id),
-        onDeleteIdentity: (id, name) => appTools.deleteIdentityOp(toolsHost, id, name),
-        onSaveThresholds: async (next) => {
-          try {
-            ctx.thresholds = await api.setThresholds(next);
-            act.flash("ok", `Alert thresholds saved (CPU ${ctx.thresholds.cpuPercent}% · RAM ${ctx.thresholds.memoryPercent}% · Disk ${ctx.thresholds.diskPercent}%).`);
-            act.render();
-          } catch (err) { act.flash("err", errMsg(err), err); }
-        },
-        onExplorePro: () => act.navigate("pro"),
-        onOpenProUrl: act.openProUrl,
-        onActivateLicense: async (key) => {
-          ctx.proStatus = await api.proActivateLicense(key);
-          await Promise.all([loadProExtras(ctx, () => {}), act.loadSettings()]);
-          act.flash("ok", "SSHBay Pro license activated.");
-          act.render();
-        },
-        onDeactivateLicense: async () => {
-          ctx.proStatus = await api.proDeactivateLicense();
-          ctx.proWebhooks = [];
-          if (ctx.metricRange === "30d" || ctx.metricRange === "90d") ctx.metricRange = "1h";
-          await act.loadSettings();
-          act.flash("ok", "SSHBay Pro license deactivated.");
-          act.render();
-        },
-        onAddWebhook: async (name, provider, url, chatId, secret) => {
-          await api.proAddWebhook(name, provider, url, chatId, secret);
-          ctx.proWebhooks = await api.proListWebhooks();
-          act.flash("ok", `Added webhook "${name}".`);
-          act.renderBody();
-        },
-        onToggleWebhook: async (id, enabled) => {
-          await api.proToggleWebhook(id, enabled);
-          ctx.proWebhooks = await api.proListWebhooks();
-          act.renderBody();
-        },
-        onTestWebhook: async (id) => {
-          const updated = await api.proTestWebhook(id);
-          ctx.proWebhooks = ctx.proWebhooks.map((w) => (w.id === id ? updated : w));
-          act.flash(updated.lastStatus === "ok" ? "ok" : "err", `Test sent to "${updated.name}" (${updated.lastDetail ?? "OK"}).`);
-          act.renderBody();
-        },
-        onDeleteWebhook: async (id) => {
-          await api.proDeleteWebhook(id);
-          ctx.proWebhooks = await api.proListWebhooks();
-          act.flash("ok", "Webhook removed.");
-          act.renderBody();
-        },
-        onExportAudit: async (format) => {
-          try {
-            const res = await api.proExportAudit(format);
-            ctx.proLastExport = res;
-            appTools.triggerTextDownload(res.filename, res.content, format === "json" ? "application/json" : "text/csv");
-            act.flash("ok", `Exported ${res.operationCount} operations (${res.filename}).`);
-            act.renderBody();
-          } catch (err) { act.flash("err", errMsg(err), err); }
-        },
+        timezone: ctx.timezone,
+        locale: ctx.locale,
+        identities: ctx.identities,
+        clientKex: ctx.clientKex,
+        preferProgramFilesOpenSsh: ctx.preferProgramFilesOpenSsh,
+        updateSettings: ctx.updateSettings,
+        updateResult: ctx.updateResult,
+        updateChecking: ctx.updateChecking,
+        updateInstalling: ctx.updateInstalling,
+        lastBackupImport: ctx.lastBackupImport,
+        backupBusy: ctx.backupBusy,
       },
+      buildSettingsRouteCallbacks(ctx, act, () => loadProExtras(ctx, () => {})),
       ctx.uiExtensions.settingsSections(extHost),
     );
   }
@@ -245,33 +169,44 @@ export function renderActiveView(ctx: RouterContext, act: RouterActions): HTMLEl
 
   const p = detail.snapshot.profile;
   const connected = detail.snapshot.connection.state === "connected";
+  const renderSlot = bindContextualSlot(ctx, act);
+  const onJump = (target: DiagnosticJumpTarget) => executeDiagnosticJump(target, ctx, act);
 
   if (ctx.view === "overview") {
-    return renderOverviewView(detail, ctx.thresholds, (v) => act.navigate(v as ViewId), {
-      history: ctx.metricHistory,
-      range: ctx.metricRange,
-      loading: ctx.metricHistoryLoading,
-      retentionDays: ctx.retention?.minuteAggregateDays ?? (ctx.proStatus?.licensed ? ctx.proStatus.retentionDays : 7),
-      onSelectRange: (r) => {
-        ctx.metricHistory = null;
-        ctx.metricRange = r;
-        ctx.metricHistoryLoading = true;
-        act.renderBody();
-        void loadMetricHistory(ctx, p.id, r, () => act.renderBody());
+    return renderOverviewView(
+      detail,
+      ctx.thresholds,
+      (v) => act.navigate(v as ViewId),
+      {
+        history: ctx.metricHistory,
+        range: ctx.metricRange,
+        loading: ctx.metricHistoryLoading,
+        retentionDays: ctx.retention?.minuteAggregateDays ?? (ctx.proStatus?.licensed ? ctx.proStatus.retentionDays : 7),
+        onSelectRange: (r) => {
+          ctx.metricHistory = null;
+          ctx.metricRange = r;
+          ctx.metricHistoryLoading = true;
+          act.renderBody();
+          void loadMetricHistory(ctx, p.id, r, () => act.renderBody());
+        },
+        onSaveNotes: async (notes) => {
+          await api.setServerNotes(p.id, notes);
+          await Promise.all([act.loadFleet(), act.loadDetail(p.id)]);
+          act.flash("ok", "Operator notes saved.");
+        },
       },
-      onSaveNotes: async (notes) => {
-        await api.setServerNotes(p.id, notes);
-        await Promise.all([act.loadFleet(), act.loadDetail(p.id)]);
-        act.flash("ok", "Operator notes saved.");
-      },
-    });
+      { onJump, renderSlot },
+    );
   }
   if (ctx.view === "workloads") {
     const eh = toExtraHost(ctx, act);
     const isProd = isProductionTag(ctx.serverTags[p.id]);
-    const liveLogCb = appOpsExtra.buildLiveLogCallbacks(eh, (info) => {
-      void act.detachPane("logs", p.id, { targetKind: info.kind, targetId: info.targetId, runtime: info.runtime ?? undefined });
-    });
+    const liveLogCb = {
+      ...appOpsExtra.buildLiveLogCallbacks(eh, (info) => {
+        void act.detachPane("logs", p.id, { targetKind: info.kind, targetId: info.targetId, runtime: info.runtime ?? undefined });
+      }),
+      renderSlot,
+    };
     return renderWorkloadsView(detail, ctx.workloadsState, {
       onSubtab: (tab) => { ctx.workloadsState.subtab = tab; if (tab === "containers" && connected && !ctx.containerState.inventory && !ctx.containerState.loading) void appOpsExtra.loadContainersOp(eh, p.id); else act.renderBody(); },
       onFilter: (f) => { ctx.workloadsState.filter = f; },
@@ -280,6 +215,7 @@ export function renderActiveView(ctx: RouterContext, act: RouterActions): HTMLEl
       onFollowWorkload: (item) => { void appOpsExtra.startLiveLogOp(eh, p.id, item.kind === "container" ? "container" : "systemd", item.id, item.kind === "container" ? "docker" : undefined); },
       onPreviewRestart: (item) => { void act.previewAction(p, "serviceRestart", [item.id]); },
       onOpenAccess: () => act.navigate("access"),
+      renderSlot,
       containerState: ctx.containerState, containerCb: { ...appOpsExtra.buildContainerCallbacks(eh, p.id, p.generation), isProd },
       liveLogState: ctx.liveLogState, liveLogCb,
     });
@@ -296,6 +232,7 @@ export function renderActiveView(ctx: RouterContext, act: RouterActions): HTMLEl
       onPreviewRefresh: () => { void act.previewAction(p, "aptRefresh", []); },
       onPreviewPackages: (targets) => { void act.previewAction(p, "packageUpdate", targets); },
       onOpenAccess: () => act.navigate("access"),
+      renderSlot,
     });
   }
   if (ctx.view === "network") {
@@ -354,7 +291,7 @@ export function renderActiveView(ctx: RouterContext, act: RouterActions): HTMLEl
           await act.loadTunnels();
         } catch (err) { act.flash("err", errMsg(err), err); }
       },
-    }, { ...appOpsExtra.buildProcessCallbacks(toExtraHost(ctx, act), p.id, p.generation), isProd }, popOutNet, schedCard, buildRdpCard(p.id));
+    }, { ...appOpsExtra.buildProcessCallbacks(toExtraHost(ctx, act), p.id, p.generation), isProd }, popOutNet, schedCard, buildRdpCard(p.id), { serverId: p.id, onJump, renderSlot });
   }
   if (ctx.view === "files") {
     const detachedFiles = findDetachedPane(ctx.detachedPanes, "files", p.id);
@@ -473,6 +410,7 @@ export function renderActiveView(ctx: RouterContext, act: RouterActions): HTMLEl
         act.flash("ok", "Recovery attestations updated.");
         act.renderBody();
       },
+      onJump,
     },
   );
 }

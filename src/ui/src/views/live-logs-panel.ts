@@ -3,6 +3,7 @@ import { renderDetachButton } from "../detached-pane";
 import { el, icon, statusPill } from "../dom";
 import { t } from "../i18n";
 import type { LogStreamInfo } from "../types";
+import type { ContextualSlotRenderer } from "../ui-extensions";
 
 export const MAX_UI_LOG_LINES = 2000;
 
@@ -24,6 +25,7 @@ export interface LiveLogCallbacks {
   onClear: () => void;
   onDismiss: () => void;
   onDetach?: (info: LogStreamInfo) => void;
+  renderSlot?: ContextualSlotRenderer;
 }
 
 export function createInitialLiveLogState(): LiveLogState {
@@ -139,6 +141,17 @@ export function renderLiveLogsPanel(state: LiveLogState, cb: LiveLogCallbacks): 
   const isRunning = state.closedReason === null;
   const pillHost = el("span", { "data-live-log-pill": "1" }, renderLiveLogStatusPill(state));
 
+  const contextSlot = cb.renderSlot
+    ? cb.renderSlot(() => ({
+        surface: "workload-logs",
+        serverId: info.serverId,
+        targetKind: info.kind === "container" ? "container" : "systemd",
+        targetName: info.targetId,
+        source: info.kind === "systemd" ? "journalctl -f" : `${info.runtime ?? "docker"} logs -f`,
+        lines: getVisibleLines(state),
+      }))
+    : null;
+
   return el(
     "section",
     { className: "card", "data-live-log-stream": info.streamId },
@@ -177,5 +190,6 @@ export function renderLiveLogsPanel(state: LiveLogState, cb: LiveLogCallbacks): 
       ),
     ),
     pre,
+    contextSlot,
   );
 }

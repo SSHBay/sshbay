@@ -1,6 +1,7 @@
 import { el, formatAge, icon, isFresh, statusPill } from "../dom";
 import { t } from "../i18n";
 import type { PackageItem, ServerDetailPayload } from "../types";
+import type { ContextualSlotRenderer } from "../ui-extensions";
 
 export type PackageGroup = "security" | "ubuntu" | "vendor" | "held" | "unknown";
 
@@ -24,6 +25,7 @@ export interface UpdatesCallbacks {
   onPreviewRefresh: () => void;
   onPreviewPackages: (targets: string[]) => void;
   onOpenAccess?: () => void;
+  renderSlot?: ContextualSlotRenderer;
 }
 
 export function renderUpdatesView(
@@ -191,6 +193,17 @@ export function renderUpdatesView(
           })
         : null;
 
+  const securityCount = counts[0]?.[1] ?? 0;
+  const updatesContextSlot = cb.renderSlot
+    ? cb.renderSlot(() => ({
+        surface: "updates-summary",
+        serverId: snapshot.profile.id,
+        securityCount,
+        eligibleCount: eligibleTotal,
+        selectedPackages: validSelection,
+      }))
+    : null;
+
     return el(
       "div",
       { className: "main-inner" },
@@ -205,6 +218,7 @@ export function renderUpdatesView(
           el("code", { className: "topbar-chip" }, snapshot.profile.alias),
         ),
         el("p", { className: "muted" }, summaryLine),
+        updatesContextSlot,
         !indexFresh && canRunGuided
           ? el(
               "div",

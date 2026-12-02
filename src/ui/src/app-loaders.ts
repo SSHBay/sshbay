@@ -45,26 +45,41 @@ export async function loadFleetData(
   }
 }
 
+const inFlightForegroundDetails = new Map<string, Promise<void>>();
+
 export async function loadServerDetail(
   host: LoaderHost,
   id: string,
   fromBackground = false,
 ): Promise<void> {
-  try {
-    const hadWorkloads = Boolean(host.ctx.detail?.snapshot.workloads);
-    const next = await api.getServerDetail(id);
-    if (host.ctx.serverId !== id) return;
-    host.ctx.detail = next;
-    if (host.ctx.view === "overview") {
-      void loadMetricHistory(host.ctx, id, host.ctx.metricRange, () => host.renderBody());
-    }
-    host.render(fromBackground);
-    if (!hadWorkloads && next.snapshot.workloads && host.ctx.view === "access") {
-      void host.loadAccessExtras(id, false);
-    }
-  } catch (err) {
-    if (host.ctx.serverId === id) host.flash("err", errMsg(err), err);
+  if (!fromBackground) {
+    const existing = inFlightForegroundDetails.get(id);
+    if (existing) return existing;
   }
+  const job = (async () => {
+    try {
+      const hadWorkloads = Boolean(host.ctx.detail?.snapshot.workloads);
+      const next = await api.getServerDetail(id);
+      if (host.ctx.serverId !== id) return;
+      host.ctx.detail = next;
+      if (host.ctx.view === "overview") {
+        void loadMetricHistory(host.ctx, id, host.ctx.metricRange, () => host.renderBody(fromBackground));
+      }
+      host.render(fromBackground);
+      if (!hadWorkloads && next.snapshot.workloads && host.ctx.view === "access") {
+        void host.loadAccessExtras(id, false);
+      }
+    } catch (err) {
+      if (host.ctx.serverId === id) host.flash("err", errMsg(err), err);
+    }
+  })();
+  if (!fromBackground) {
+    inFlightForegroundDetails.set(id, job);
+    void job.finally(() => {
+      if (inFlightForegroundDetails.get(id) === job) inFlightForegroundDetails.delete(id);
+    });
+  }
+  return job;
 }
 
 export async function hydrateAppTerminals(terminalCtrl: TerminalController): Promise<void> {

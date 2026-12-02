@@ -1,7 +1,10 @@
 import { renderHistoryChartCard } from "../charts";
+import { renderFindingsStack, type DiagnosticJumpTarget } from "../diagnostic-cards";
+import { buildOverviewFindings } from "../diagnostic-nav";
 import { el, formatAge, formatBytes, formatUptime, sparkline, statusPill } from "../dom";
 import { t } from "../i18n";
 import type { AlertThresholds, MetricHistoryResponse, MetricRange, ServerDetailPayload } from "../types";
+import type { ContextualSlotRenderer } from "../ui-extensions";
 import { renderNotesCard } from "./notes-card";
 
 export interface HistoryView {
@@ -13,11 +16,17 @@ export interface HistoryView {
   onSaveNotes?: (notes: string) => Promise<void>;
 }
 
+export interface OverviewDiagOptions {
+  onJump?: (target: DiagnosticJumpTarget) => void;
+  renderSlot?: ContextualSlotRenderer;
+}
+
 export function renderOverviewView(
   detail: ServerDetailPayload,
   thresholds: AlertThresholds,
   onNavigate: (view: string) => void,
   hv: HistoryView,
+  diagOpts?: OverviewDiagOptions,
 ): HTMLElement {
   const { snapshot, operations } = detail;
   const m = snapshot.metrics;
@@ -79,30 +88,16 @@ export function renderOverviewView(
     ),
   );
 
-  const failedWorkloads = snapshot.workloads?.items.filter((w) => w.runtime === "failed" || w.health === "failing") ?? [];
-  const securityCount = snapshot.updates?.items.filter((p) => p.category === "security").length ?? 0;
-  const findingsList: HTMLElement[] = [];
-  if (m.cpuPercent != null && m.cpuPercent >= thresholds.cpuPercent) {
-    findingsList.push(findingRow("warn", `High CPU (${Math.round(m.cpuPercent)}%)`, `Exceeds local alert threshold of ${thresholds.cpuPercent}%.`));
-  }
-  if (m.memoryPercent != null && m.memoryPercent >= thresholds.memoryPercent) {
-    findingsList.push(findingRow("warn", `High memory (${Math.round(m.memoryPercent)}%)`, `Exceeds local alert threshold of ${thresholds.memoryPercent}%.`));
-  }
-  if (m.diskPercent != null && m.diskPercent >= thresholds.diskPercent) {
-    findingsList.push(findingRow("warn", `High root disk (${Math.round(m.diskPercent)}%)`, `Exceeds local alert threshold of ${thresholds.diskPercent}%.`));
-  }
-  if (m.rebootRequired) {
-    findingsList.push(findingRow("warn", "Reboot required", "/var/run/reboot-required is present on this host."));
-  }
-  if (securityCount > 0) {
-    findingsList.push(findingRow("accent", `${securityCount} Ubuntu security update${securityCount === 1 ? "" : "s"}`, "Review and install under Updates."));
-  }
-  for (const w of failedWorkloads) {
-    findingsList.push(findingRow("err", `${w.name} (${w.runtime})`, w.detail));
-  }
-  for (const [area, errCode] of Object.entries(snapshot.errors)) {
-    findingsList.push(findingRow("warn", `${area} collector issue`, `Diagnostic: ${errCode}`));
-  }
+  const findings = buildOverviewFindings(detail, thresholds);
+  const handleJump =
+    diagOpts?.onJump ??
+    ((target: DiagnosticJumpTarget) => {
+      if (target.kind === "view") onNavigate(target.view);
+      else if (target.kind === "workloads" || target.kind === "workload-logs") onNavigate("workloads");
+      else if (target.kind === "network") onNavigate("network");
+      else if (target.kind === "updates-dry-run") onNavigate("updates");
+      else if (target.kind === "helper-setup") onNavigate("access");
+    });
 
   const findingsCard = el(
     "section",
@@ -111,10 +106,10 @@ export function renderOverviewView(
       "div",
       { className: "card-head" },
       el("h2", null, "Health & findings"),
-      statusPill(findingsList.length === 0 ? "ok" : "warn", findingsList.length === 0 ? "All clear" : `${findingsList.length} item${findingsList.length === 1 ? "" : "s"}`),
+      statusPill(findings.length === 0 ? "ok" : "warn", findings.length === 0 ? "All clear" : `${findings.length} item${findings.length === 1 ? "" : "s"}`),
     ),
-    findingsList.length > 0
-      ? el("div", { style: "display:flex;flex-direction:column;gap:8px;" }, ...findingsList)
+    findings.length > 0
+      ? renderFindingsStack(findings, handleJump, diagOpts?.renderSlot)
       : el("p", { className: "muted" }, "No open findings in the latest observations."),
     el(
       "div",
@@ -183,15 +178,6 @@ function metricKpi(label: string, value: string, sub: string, series: (number | 
     el("div", { className: "kpi-value" }, value),
     series.length > 1 ? sparkline(series) : null,
     el("div", { className: "muted" }, sub),
-  );
-}
-
-function findingRow(tone: "ok" | "warn" | "err" | "accent", title: string, detail: string): HTMLElement {
-  return el(
-    "div",
-    { style: "display:flex;align-items:flex-start;gap:10px;padding:8px 10px;border-radius:7px;background:var(--surface-subtle);border:1px solid var(--border);" },
-    statusPill(tone, tone === "err" ? "Failure" : tone === "warn" ? "Warning" : "Info"),
-    el("div", null, el("strong", { style: "display:block;font-size:13px;" }, title), el("span", { className: "muted" }, detail)),
   );
 }
 

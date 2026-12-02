@@ -1,29 +1,24 @@
 import { api, errMsg } from "./app-actions";
+import { scrollAndFocusById, type DiagnosticJumpTarget } from "./diagnostic-cards";
 import { el, icon, showManagedModal } from "./dom";
+import {
+  extractErrorCode,
+  resolveGuidanceByCode,
+  type ErrorActionKind,
+  type ErrorGuidance,
+} from "./error-rules";
 import { t } from "./i18n";
-import { RpcError } from "./ipc";
 import type { DirectSshConfig } from "./types";
-import { renderSshDiagBanner } from "./views/ssh-diag-panel";
+import type { HelpTopic } from "./views/help-panel";
+import { populateSshDiagSlots, renderSshDiagPendingSlots } from "./views/ssh-diag-panel";
 
-export type ErrorActionKind =
-  | "open-helper"
-  | "guide-helper"
-  | "open-access"
-  | "test-ssh"
-  | "guide-ssh"
-  | "guide-tunnel";
-
-export interface ErrorGuidanceAction {
-  kind: ErrorActionKind;
-  label: string;
-}
-
-export interface ErrorGuidance {
-  code: string;
-  why: string;
-  whatToDo: string;
-  actions: ErrorGuidanceAction[];
-}
+export {
+  extractErrorCode,
+  resolveGuidanceByCode,
+  type ErrorActionKind,
+  type ErrorGuidance,
+  type ErrorGuidanceAction,
+} from "./error-rules";
 
 export interface NoticeState {
   tone: "ok" | "err" | "warn";
@@ -37,132 +32,44 @@ export interface NoticeBannerHandlers {
   onAction: (kind: ErrorActionKind) => void;
 }
 
-interface GuidanceRule {
-  codes: readonly string[];
-  whyKey: string;
-  whatKey: string;
-  actions: readonly { kind: ErrorActionKind; labelKey: string }[];
-}
-
-const RULES: readonly GuidanceRule[] = [
-  {
-    codes: [
-      "actionHelperUnavailable",
-      "invalidActionResponse",
-      "actionRejected",
-      "probeNotAllowlisted",
-      "helperSourcesUnavailable",
-      "planBlocked",
-      "planExpired",
-      "manifestMismatch",
-    ],
-    whyKey: "err.helper.why",
-    whatKey: "err.helper.what",
-    actions: [
-      { kind: "open-helper", labelKey: "err.act.openHelper" },
-      { kind: "guide-helper", labelKey: "err.act.helperGuide" },
-    ],
-  },
-  {
-    codes: ["guidedAccessDenied", "shellDenied", "viewDenied"],
-    whyKey: "err.access.why",
-    whatKey: "err.access.what",
-    actions: [{ kind: "open-access", labelKey: "err.act.openAccess" }],
-  },
-  {
-    codes: [
-      "remoteIdentityChanged",
-      "remoteIdentityMismatch",
-      "hostTrustRequired",
-      "hostIdentityUnavailable",
-      "identityChangedReconnectRequired",
-      "configurationDrift",
-    ],
-    whyKey: "err.hostKey.why",
-    whatKey: "err.hostKey.what",
-    actions: [
-      { kind: "test-ssh", labelKey: "err.act.testSsh" },
-      { kind: "guide-ssh", labelKey: "err.act.sshGuide" },
-    ],
-  },
-  {
-    codes: [
-      "nativeAuthenticationRequired",
-      "timeout",
-      "nativeReadTimeout",
-      "nativeResolutionFailed",
-      "invalidNativeResolution",
-      "nativeReadFailed",
-      "nativeClientUnavailable",
-      "invalidProxyJump",
-      "invalidDirectHost",
-      "invalidDirectPort",
-    ],
-    whyKey: "err.sshAuth.why",
-    whatKey: "err.sshAuth.what",
-    actions: [{ kind: "test-ssh", labelKey: "err.act.testSsh" }],
-  },
-  {
-    codes: [
-      "portBusy",
-      "portInUse",
-      "invalidTunnelMode",
-      "invalidPort",
-      "invalidHost",
-      "unsafeTunnelTarget",
-      "tunnelFailed",
-      "tunnelQuota",
-      "duplicatePresetPort",
-      "rdpLaunchFailed",
-      "rdpClientUnavailable",
-      "invalidRdpName",
-      "invalidRdpField",
-      "invalidRdpDisplay",
-    ],
-    whyKey: "err.tunnel.why",
-    whatKey: "err.tunnel.what",
-    actions: [{ kind: "guide-tunnel", labelKey: "err.act.tunnelGuide" }],
-  },
-];
-
-export function extractErrorCode(err: unknown): string | undefined {
-  if (err instanceof RpcError && err.code) return err.code;
-  if (err && typeof err === "object" && "code" in err && typeof (err as { code?: unknown }).code === "string") {
-    return (err as { code: string }).code;
-  }
-  return undefined;
-}
-
-export function resolveGuidanceByCode(code: string | undefined): ErrorGuidance | null {
-  if (!code) return null;
-  for (const rule of RULES) {
-    if (rule.codes.includes(code)) {
-      return {
-        code,
-        why: t(rule.whyKey),
-        whatToDo: t(rule.whatKey),
-        actions: rule.actions.map((a) => ({ kind: a.kind, label: t(a.labelKey) })),
-      };
-    }
-  }
-  return null;
-}
-
 export function createNotice(tone: "ok" | "err" | "warn", text: string, err?: unknown): NoticeState {
   const errorCode = tone === "err" ? extractErrorCode(err) : undefined;
   const guidance = errorCode ? resolveGuidanceByCode(errorCode) : null;
   return { tone, text, errorCode, guidance };
 }
 
-export function renderNoticeBanner(notice: NoticeState, handlers: NoticeBannerHandlers): HTMLElement {
+export function renderNoticeBanner(
+  notice: NoticeState,
+  handlers: NoticeBannerHandlers,
+  contextualSlot?: HTMLElement | null,
+): HTMLElement {
   const g = notice.guidance;
   const dismissBtn = el(
     "button",
     { type: "button", className: "icon-btn", "aria-label": "Dismiss", onClick: handlers.onDismiss },
     icon("close", 14),
   );
+  const extSlot = (notice.tone === "err" || notice.tone === "warn") && contextualSlot ? contextualSlot : null;
 
   if (!g) {
+    if (extSlot) {
+      return el(
+        "div",
+        {
+          className: `banner ${notice.tone} banner-guided`,
+          style: "max-width:1160px;margin:0 auto 14px;",
+          role: notice.tone === "err" ? "alert" : "status",
+          ...(notice.errorCode ? { "data-error-code": notice.errorCode } : {}),
+        },
+        el(
+          "div",
+          { className: "banner-guided-head" },
+          el("span", null, notice.text),
+          dismissBtn,
+        ),
+        extSlot,
+      );
+    }
     return el(
       "div",
       {
@@ -210,14 +117,17 @@ export function renderNoticeBanner(notice: NoticeState, handlers: NoticeBannerHa
         ),
       ),
     ),
+    extSlot,
   );
 }
 
 export function openQuickSshTestModal(
   target: { displayName: string; alias: string; direct?: DirectSshConfig | null },
   onOpenAccess?: () => void,
+  onJump?: (next: DiagnosticJumpTarget) => void,
 ): void {
-  const body = el("div", { className: "modal-body" }, el("p", { className: "muted", role: "status" }, t("sshTest.running")));
+  const slots = renderSshDiagPendingSlots();
+  const body = el("div", { className: "modal-body" }, slots.element);
   let closeModal = () => {};
   const dialog = el(
     "dialog",
@@ -240,17 +150,30 @@ export function openQuickSshTestModal(
   );
   closeModal = showManagedModal(dialog);
 
+  const handleJump = onJump
+    ? (next: DiagnosticJumpTarget) => {
+        closeModal();
+        onJump(next);
+      }
+    : undefined;
+
   void api
     .testSshConnection(target.alias, target.direct)
-    .then((diag) => body.replaceChildren(renderSshDiagBanner(diag)))
-    .catch((err) => body.replaceChildren(el("div", { className: "banner err", role: "alert" }, errMsg(err))));
+    .then((diag) => populateSshDiagSlots(slots, diag, handleJump))
+    .catch((err) => {
+      const code = extractErrorCode(err);
+      const g = resolveGuidanceByCode(code);
+      slots.failSlot("handshake", errMsg(err), code, g?.why, g?.whatToDo);
+      slots.resolveSlot("trust-agent", null);
+      slots.resolveSlot("kex", null);
+    });
 }
 
 export function runErrorGuidanceAction(
   kind: ErrorActionKind,
   host: {
-    navigate: (view: "access" | "fleet") => void;
-    openHelp: (topic: "access" | "fleet" | "network") => void;
+    navigate: (view: "access" | "fleet" | "workloads" | "network" | "updates") => void;
+    openHelp: (topic: HelpTopic) => void;
     currentTarget: () => { displayName: string; alias: string; direct?: DirectSshConfig | null } | null;
   },
 ): void {
@@ -260,11 +183,7 @@ export function runErrorGuidanceAction(
       return;
     }
     host.navigate("access");
-    window.setTimeout(() => {
-      const card = document.getElementById("helper-setup-card");
-      card?.scrollIntoView({ behavior: "smooth", block: "start" });
-      card?.focus();
-    }, 80);
+    scrollAndFocusById("helper-setup-card");
     return;
   }
   if (kind === "guide-helper") {
@@ -273,6 +192,18 @@ export function runErrorGuidanceAction(
   }
   if (kind === "open-access") {
     host.navigate(host.currentTarget() ? "access" : "fleet");
+    return;
+  }
+  if (kind === "open-workloads") {
+    host.navigate(host.currentTarget() ? "workloads" : "fleet");
+    return;
+  }
+  if (kind === "open-network") {
+    host.navigate(host.currentTarget() ? "network" : "fleet");
+    return;
+  }
+  if (kind === "open-updates") {
+    host.navigate(host.currentTarget() ? "updates" : "fleet");
     return;
   }
   if (kind === "guide-ssh") {

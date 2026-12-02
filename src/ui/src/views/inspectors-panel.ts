@@ -1,4 +1,5 @@
 import { copyTextSafe } from "../app-actions";
+import { createNamedSlotGroup } from "../diagnostic-cards";
 import { el, formatAge, icon, statusPill } from "../dom";
 import { t } from "../i18n";
 import type { SshAgentInspectResult, SystemScheduleFirewallReport } from "../types";
@@ -37,10 +38,17 @@ export function renderScheduleFirewallCard(
   );
 
   if (!connected) {
-    return el("section", { className: "card" }, header, el("p", { className: "muted" }, t("insp.connectHint")));
+    return el("section", { id: "schedule-firewall-card", tabIndex: -1, className: "card" }, header, el("p", { className: "muted" }, t("insp.connectHint")));
   }
   if (!report) {
-    return el("section", { className: "card" }, header, el("p", { className: "muted" }, loading ? "Collecting timers, cron, and UFW posture..." : t("insp.emptyHint")));
+    const bodyEl = loading
+      ? createNamedSlotGroup([
+          { id: "firewall", label: t("diag.slotFirewall"), pendingHint: t("diag.pendingCheck") },
+          { id: "timers", label: t("diag.slotTimers"), pendingHint: t("diag.pendingCheck") },
+          { id: "cron", label: t("diag.slotCron"), pendingHint: t("diag.pendingCheck") },
+        ]).element
+      : el("p", { className: "muted" }, t("insp.emptyHint"));
+    return el("section", { id: "schedule-firewall-card", tabIndex: -1, className: "card" }, header, bodyEl);
   }
 
   const tabs: [ScheduleInspectorTab, string, number][] = [
@@ -156,7 +164,7 @@ export function renderScheduleFirewallCard(
       : el("p", { className: "muted" }, t("insp.noCron"));
   }
 
-  return el("section", { className: "card" }, header, tabRow, body);
+  return el("section", { id: "schedule-firewall-card", tabIndex: -1, className: "card" }, header, tabRow, body);
 }
 
 export function renderSshAgentInspectorCard(

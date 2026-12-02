@@ -1,8 +1,9 @@
 import { api, errMsg } from "./app-actions";
 import { setTimezonePref } from "./dom";
 import { exportCustomLocalesMap, importCustomLocaleJson, setLocale } from "./i18n";
-import type { RouterContext } from "./view-router";
 import type { BackupSections, IdentityProfileInput, TimezonePref } from "./types";
+import type { RouterActions, RouterContext } from "./view-context";
+import type { SettingsCallbacks } from "./views/settings";
 
 export interface ToolsHost {
   ctx: RouterContext;
@@ -209,4 +210,110 @@ export async function installUpdateOp(host: ToolsHost): Promise<void> {
     host.ctx.updateInstalling = false;
     host.renderBody();
   }
+}
+
+export function buildSettingsRouteCallbacks(
+  ctx: RouterContext,
+  act: RouterActions,
+  reloadPro: () => Promise<void>,
+): SettingsCallbacks {
+  const toolsHost: ToolsHost = {
+    ctx,
+    flash: act.flash,
+    render: act.render,
+    renderBody: act.renderBody,
+    loadFleet: act.loadFleet,
+    loadSettings: act.loadSettings,
+    loadWorkspacePrefs: act.loadWorkspacePrefs,
+  };
+  return {
+    onToggleWebAccess: async (enabled, port) => {
+      try {
+        ctx.webAccess = await api.setWebAccess(enabled, port);
+        act.flash("ok", enabled ? `Web access enabled on 127.0.0.1:${ctx.webAccess.activePort}.` : "Web access turned off.");
+        act.render();
+      } catch (err) {
+        act.flash("err", errMsg(err), err);
+        await act.loadSettings();
+        act.render();
+      }
+    },
+    onRotateToken: async () => {
+      try {
+        ctx.webAccess = await api.rotateWebToken();
+        act.flash("ok", "Web access token rotated. Existing browser tabs must re-open the new link.");
+        act.renderBody();
+      } catch (err) { act.flash("err", errMsg(err), err); }
+    },
+    onOpenInBrowser: async () => {
+      try { await api.openWebInBrowser(); } catch (err) { act.flash("err", errMsg(err), err); }
+    },
+    onThemeChange: (t) => act.setTheme(t),
+    onTimezoneChange: (tz) => setTimezoneOp(toolsHost, tz),
+    onLocaleChange: (loc) => setLocaleOp(toolsHost, loc),
+    onImportLocale: (txt) => importCustomLocaleOp(toolsHost, txt),
+    onTogglePreferProgramFilesOpenSsh: (en) => togglePreferProgramFilesOpenSshOp(toolsHost, en),
+    onToggleAutoUpdate: (en) => toggleAutoUpdateOp(toolsHost, en),
+    onCheckUpdate: () => checkUpdateOp(toolsHost),
+    onInstallUpdate: () => installUpdateOp(toolsHost),
+    onExportBackup: (sec) => exportWorkspaceBackupOp(toolsHost, sec),
+    onImportBackup: (txt, sec, mode) => importWorkspaceBackupOp(toolsHost, txt, sec, mode),
+    onSaveIdentity: (input, id) => saveIdentityOp(toolsHost, input, id),
+    onDeleteIdentity: (id, name) => deleteIdentityOp(toolsHost, id, name),
+    onSaveThresholds: async (next) => {
+      try {
+        ctx.thresholds = await api.setThresholds(next);
+        act.flash("ok", `Alert thresholds saved (CPU ${ctx.thresholds.cpuPercent}% · RAM ${ctx.thresholds.memoryPercent}% · Disk ${ctx.thresholds.diskPercent}%).`);
+        act.render();
+      } catch (err) { act.flash("err", errMsg(err), err); }
+    },
+    onExplorePro: () => act.navigate("pro"),
+    onOpenProUrl: act.openProUrl,
+    onActivateLicense: async (key) => {
+      ctx.proStatus = await api.proActivateLicense(key);
+      await Promise.all([reloadPro(), act.loadSettings()]);
+      act.flash("ok", "SSHBay Pro license activated.");
+      act.render();
+    },
+    onDeactivateLicense: async () => {
+      ctx.proStatus = await api.proDeactivateLicense();
+      ctx.proWebhooks = [];
+      if (ctx.metricRange === "30d" || ctx.metricRange === "90d") ctx.metricRange = "1h";
+      await act.loadSettings();
+      act.flash("ok", "SSHBay Pro license deactivated.");
+      act.render();
+    },
+    onAddWebhook: async (name, provider, url, chatId, secret) => {
+      await api.proAddWebhook(name, provider, url, chatId, secret);
+      ctx.proWebhooks = await api.proListWebhooks();
+      act.flash("ok", `Added webhook "${name}".`);
+      act.renderBody();
+    },
+    onToggleWebhook: async (id, enabled) => {
+      await api.proToggleWebhook(id, enabled);
+      ctx.proWebhooks = await api.proListWebhooks();
+      act.renderBody();
+    },
+    onTestWebhook: async (id) => {
+      const updated = await api.proTestWebhook(id);
+      ctx.proWebhooks = ctx.proWebhooks.map((w) => (w.id === id ? updated : w));
+      act.flash(updated.lastStatus === "ok" ? "ok" : "err", `Test sent to "${updated.name}" (${updated.lastDetail ?? "OK"}).`);
+      act.renderBody();
+    },
+    onDeleteWebhook: async (id) => {
+      await api.proDeleteWebhook(id);
+      ctx.proWebhooks = await api.proListWebhooks();
+      act.flash("ok", "Webhook removed.");
+      act.renderBody();
+    },
+    onExportAudit: async (format) => {
+      try {
+        const res = await api.proExportAudit(format);
+        ctx.proLastExport = res;
+        triggerTextDownload(res.filename, res.content, format === "json" ? "application/json" : "text/csv");
+        act.flash("ok", `Exported ${res.operationCount} operations (${res.filename}).`);
+        act.renderBody();
+      } catch (err) { act.flash("err", errMsg(err), err); }
+    },
+  };
 }

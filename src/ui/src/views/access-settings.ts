@@ -1,3 +1,4 @@
+import type { DiagnosticJumpTarget } from "../diagnostic-cards";
 import { el, icon, isProductionTag, statusPill } from "../dom";
 import { t } from "../i18n";
 import type {
@@ -47,6 +48,7 @@ export interface AccessCallbacks extends ChecksCallbacks {
   onHelperInstall: () => void;
   onPreviewSshdPqKex?: () => void;
   onInspectSshAgent?: () => void;
+  onJump?: (target: DiagnosticJumpTarget) => void;
 }
 
 export function renderAccessView(data: AccessViewData, cb: AccessCallbacks): HTMLElement {
@@ -78,7 +80,7 @@ export function renderAccessView(data: AccessViewData, cb: AccessCallbacks): HTM
     ),
   );
 
-  const diag = createConnectionTester(() => ({ alias: profile.alias, direct: profile.direct }));
+  const diag = createConnectionTester(() => ({ alias: profile.alias, direct: profile.direct }), undefined, cb.onJump);
   const isProd = isProductionTag(data.tag);
   const removeSlot = el("span", { className: "row-actions" });
   const renderRemoveControls = (confirming: boolean) => {
