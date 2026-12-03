@@ -3,15 +3,15 @@
 
 use crate::asset_query::{get_server_os_family, require_linux_server};
 use crate::collector_fence::capture_ssh_collector_fence;
-use crate::collectors::{
-    collect_workload_logs, MetricsSample, UpdatesSample, WorkloadLogs, WorkloadsSample,
-};
+use crate::collectors::{collect_workload_logs, WorkloadLogs};
 use crate::error::{AppError, AppResult};
-use crate::extensions::MetricAlertEvent;
 use crate::observations_poll::{poll_loop, probe_target_for_os};
+pub use crate::observations_types::{
+    ConnectionState, LiveServerSnapshot, RdpTeardownHook, SampleHook,
+};
+pub(crate) use crate::observations_types::{push_ring, LiveSession};
 use crate::ssh::{acquire_pinned_known_hosts, resolve_profile_with_identity, SshAliasBinding};
 use crate::storage::{ServerProfile, Store, VerifiedTarget};
-use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
@@ -20,70 +20,6 @@ use std::sync::{Arc, Mutex};
 use tokio::sync::{broadcast, Notify};
 use tokio::task::JoinHandle;
 use uuid::Uuid;
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ConnectionState {
-    pub state: String,
-    pub revision: Option<String>,
-    pub host_key: Option<String>,
-    pub account: Option<String>,
-    pub endpoint: Option<String>,
-    pub diagnostic: Option<String>,
-    pub diagnostic_detail: Option<String>,
-    #[serde(default)]
-    pub clone_collision: bool,
-}
-
-impl Default for ConnectionState {
-    fn default() -> Self {
-        Self {
-            state: "disconnected".into(),
-            revision: None,
-            host_key: None,
-            account: None,
-            endpoint: None,
-            diagnostic: None,
-            diagnostic_detail: None,
-            clone_collision: false,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct LiveServerSnapshot {
-    pub profile: ServerProfile,
-    pub connection: ConnectionState,
-    pub metrics: Option<MetricsSample>,
-    pub workloads: Option<WorkloadsSample>,
-    pub updates: Option<UpdatesSample>,
-    pub cpu_history: Vec<Option<f64>>,
-    pub memory_history: Vec<Option<f64>>,
-    pub disk_history: Vec<Option<f64>>,
-    pub errors: HashMap<String, String>,
-}
-
-pub(crate) struct LiveSession {
-    pub(crate) session_rev: u64,
-    pub(crate) binding: SshAliasBinding,
-    pub(crate) target: VerifiedTarget,
-    pub(crate) connection: ConnectionState,
-    pub(crate) metrics: Option<MetricsSample>,
-    pub(crate) workloads: Option<WorkloadsSample>,
-    pub(crate) updates: Option<UpdatesSample>,
-    pub(crate) cpu_history: VecDeque<Option<f64>>,
-    pub(crate) memory_history: VecDeque<Option<f64>>,
-    pub(crate) disk_history: VecDeque<Option<f64>>,
-    pub(crate) errors: HashMap<String, String>,
-    pub(crate) wake_updates: Arc<Notify>,
-    pub(crate) wake_workloads: Arc<Notify>,
-    pub(crate) wake_metrics: Arc<Notify>,
-    pub(crate) task: Option<JoinHandle<()>>,
-}
-
-pub type SampleHook = Arc<dyn Fn(MetricAlertEvent) + Send + Sync>;
-pub type RdpTeardownHook = Arc<dyn Fn(&str) + Send + Sync>;
 
 pub struct ObservationManager {
     pub(crate) data_dir: PathBuf,
@@ -484,11 +420,4 @@ impl ObservationManager {
             .events_tx
             .send(("snapshot-changed".into(), json!({ "serverId": server_id })));
     }
-}
-
-pub(crate) fn push_ring(buf: &mut VecDeque<Option<f64>>, value: Option<f64>) {
-    if buf.len() >= 24 {
-        buf.pop_front();
-    }
-    buf.push_back(value);
 }
