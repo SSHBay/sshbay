@@ -65,6 +65,7 @@ export interface SshConnectionDiagnostic {
   distroId: string | null;
   distroPretty: string | null;
   ubuntuSupported: boolean;
+  detectedOsFamily?: string | null;
   detail: string;
   remediation: string | null;
   kex?: SshKexDiagnostic;
@@ -88,6 +89,8 @@ export interface WorkspaceBackupImportResult {
   presetsImported: number;
   rdpProfilesImported?: number;
   rdpProfilesUpdated?: number;
+  assetsImported?: number;
+  assetsUpdated?: number;
   checksImported?: number;
   hotlistImported?: number;
   strippedSecretFields: number;

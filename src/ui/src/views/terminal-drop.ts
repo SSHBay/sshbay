@@ -41,6 +41,7 @@ function resolveRemoteDirInput(raw: string, info: TerminalSessionInfo): string {
 export interface TerminalDropOptions {
   isProd: (serverId: string) => boolean;
   canUpload: (serverId: string) => boolean;
+  isLinux?: (serverId: string) => boolean;
   onFlash: (tone: "ok" | "err" | "warn", text: string, err?: unknown) => void;
 }
 
@@ -65,6 +66,10 @@ export function attachTerminalFileDrop(
     ev.preventDefault();
     ev.stopPropagation();
     shell.classList.remove("cmd-drop-target");
+    if (opts.isLinux && !opts.isLinux(info.serverId)) {
+      opts.onFlash("err", t("err.platform.why"), { code: "unsupportedPlatform" });
+      return;
+    }
     if (!opts.canUpload(info.serverId)) {
       opts.onFlash("err", "Interactive shell access and an active server connection are required to upload dropped files.", { code: "shellDenied" });
       return;

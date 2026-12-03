@@ -173,8 +173,12 @@ const HELP_DOCS: HelpTopicDoc[] = [
         summary: "Create reusable Zero-Secret Identity Profiles (usernames, domains, key paths, fingerprints) in Settings. Workspace Backup v2 supports selective section checkboxes and Skip/Update conflict modes, plus direct Export/Import JSON buttons on Saved Snippets (up to 200) and Remote Desktop cards. Passwords, private keys, and tokens are never exported or imported.",
       },
       {
+        heading: "Unified Assets & SQLite Schema v4 recovery",
+        summary: "Group SSH and RDP profiles for the same host under Unified Assets on the Fleet view without sharing credentials or permissions. Upgrading from a pre-v4 database writes a verified standalone .pre-v4-*.bak snapshot surfaced under Desktop Settings for explicit deletion or desktop-only downgrade recovery.",
+      },
+      {
         heading: "Loopback Web access (127.0.0.1) & desktop-only boundaries",
-        summary: "Browser Web access binds strictly to 127.0.0.1 and requires a rotatable 256-bit ephemeral token. Desktop-only operations (local Commander paths, launching mstsc.exe RDP, detaching windows, and installing app updates) are blocked in browser sessions.",
+        summary: "Browser Web access binds strictly to 127.0.0.1 and requires a rotatable 256-bit ephemeral token. Desktop-only operations (local Commander paths, launching mstsc.exe RDP, detaching windows, schema backup recovery, and installing app updates) are blocked in browser sessions.",
       },
     ],
   },

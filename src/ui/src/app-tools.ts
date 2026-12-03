@@ -1,4 +1,5 @@
 import { api, errMsg } from "./app-actions";
+import { loadAssetsStateOp } from "./asset-ops";
 import { setTimezonePref } from "./dom";
 import { exportCustomLocalesMap, importCustomLocaleJson, setLocale } from "./i18n";
 import type { BackupSections, IdentityProfileInput, TimezonePref } from "./types";
@@ -112,11 +113,14 @@ export async function importWorkspaceBackupOp(
     host.ctx.lastBackupImport = res;
     await Promise.all([
       host.loadFleet(),
+      loadAssetsStateOp(host.ctx),
       host.loadSettings(),
       host.loadWorkspacePrefs ? host.loadWorkspacePrefs() : Promise.resolve(),
     ]);
     const rdpPart = typeof res.rdpProfilesImported === "number" ? `, ${res.rdpProfilesImported} RDP profile(s)` : "";
-    host.flash("ok", `Backup imported (${res.serversImported} server(s), ${res.presetsImported} preset(s)${rdpPart}).`);
+    const assetCount = (res.assetsImported ?? 0) + (res.assetsUpdated ?? 0);
+    const assetPart = assetCount > 0 ? `, ${assetCount} asset(s)` : "";
+    host.flash("ok", `Backup imported (${res.serversImported} server(s), ${res.presetsImported} preset(s)${rdpPart}${assetPart}).`);
   } catch (err) {
     host.flash("err", errMsg(err), err);
   } finally {

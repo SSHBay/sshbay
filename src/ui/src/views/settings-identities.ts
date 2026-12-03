@@ -16,6 +16,7 @@ export function defaultBackupSections(): BackupSections {
     servers: true,
     identities: true,
     rdpProfiles: true,
+    assets: true,
     snippets: true,
     tunnelPresets: true,
     checksAndRecovery: true,
@@ -110,7 +111,7 @@ export function renderIdentitiesSettingsGroup(
         el(
           "table",
           { className: "data-table" },
-          el("thead", null, el("tr", null, el("th", null, "Name"), el("th", null, "Kind"), el("th", null, "Account"), el("th", null, "Auth / Key"), el("th", null, ""))),
+          el("thead", null, el("tr", null, el("th", { scope: "col" }, "Name"), el("th", { scope: "col" }, "Kind"), el("th", { scope: "col" }, "Account"), el("th", { scope: "col" }, "Auth / Key"), el("th", { scope: "col" }, ""))),
           el("tbody", null, ...rows),
         ),
       )

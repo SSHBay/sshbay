@@ -2,11 +2,13 @@ import { api, errMsg } from "./app-actions";
 import { runLocalProbeOp } from "./app-events";
 import * as appOpsExtra from "./app-ops-extra";
 import { buildSettingsRouteCallbacks } from "./app-tools";
+import { assetApi, loadAssetsStateOp, loadSchemaBackupsOp, promptBastionDependentRdpStrategy } from "./asset-ops";
 import type { ViewId } from "./chrome";
 import { findDetachedPane, renderDetachButton, renderDetachedPlaceholder } from "./detached-pane";
 import type { DiagnosticJumpTarget } from "./diagnostic-cards";
 import { executeDiagnosticJump } from "./diagnostic-nav";
 import { el, isProductionTag } from "./dom";
+import { extractErrorCode } from "./error-rules";
 import { buildRdpPanelCallbacks, loadRdpStateOp } from "./rdp-ops";
 import type { MetricHistoryResponse, MetricRange } from "./types";
 import { bindContextualSlot, makeExtensionHost } from "./ui-extensions";
@@ -16,6 +18,7 @@ import {
   type RouterContext,
 } from "./view-context";
 import { renderAccessView } from "./views/access-settings";
+import { renderAssetsWorkspaceCard } from "./views/assets-panel";
 import { openEditProfileDialog } from "./views/edit-server-modal";
 import { renderFilesView } from "./views/files";
 import { renderFleetView } from "./views/fleet";
@@ -26,6 +29,7 @@ import { renderProView } from "./views/pro";
 import { renderRdpWorkspaceCard } from "./views/rdp-panel";
 import { renderActivityView, renderReviewView } from "./views/review-activity";
 import { renderSettingsView } from "./views/settings";
+import { renderSchemaBackupsSection } from "./views/settings-backups";
 import { renderUpdatesView, type PackageGroup } from "./views/updates";
 import { renderWorkloadsView } from "./views/workloads";
 
@@ -119,7 +123,18 @@ export function renderActiveView(ctx: RouterContext, act: RouterActions): HTMLEl
         onConnect: act.connect,
         onDisconnect: act.disconnect,
       },
-      buildRdpCard(null),
+      el(
+        "div",
+        { style: "display:flex;flex-direction:column;gap:16px;" },
+        buildRdpCard(null),
+        renderAssetsWorkspaceCard(ctx.assets, ctx.assetSuggestions, {
+          onRefresh: async () => {
+            await Promise.all([act.loadFleet(), loadRdpStateOp(ctx), loadAssetsStateOp(ctx)]);
+            act.renderBody();
+          },
+          onFlash: act.flash,
+        }),
+      ),
     );
   }
 
@@ -158,7 +173,16 @@ export function renderActiveView(ctx: RouterContext, act: RouterActions): HTMLEl
         backupBusy: ctx.backupBusy,
       },
       buildSettingsRouteCallbacks(ctx, act, () => loadProExtras(ctx, () => {})),
-      ctx.uiExtensions.settingsSections(extHost),
+      [
+        ...ctx.uiExtensions.settingsSections(extHost),
+        renderSchemaBackupsSection(ctx.schemaBackups, {
+          onRefresh: async () => {
+            await loadSchemaBackupsOp(ctx);
+            act.renderBody();
+          },
+          onFlash: act.flash,
+        }),
+      ],
     );
   }
 
@@ -357,7 +381,7 @@ export function renderActiveView(ctx: RouterContext, act: RouterActions): HTMLEl
       onEditProfile: (prof) => openEditProfileDialog(prof, ctx.discoveredHosts.map((d) => d.alias), async (name, alias, direct, notes, sshOptions) => {
         await api.editServer(prof, name, alias, direct, notes, sshOptions);
         act.flash("ok", `Updated profile for ${name}.`);
-        await act.loadFleet();
+        await Promise.all([act.loadFleet(), loadAssetsStateOp(ctx)]);
         if (ctx.serverId) await act.loadDetail(ctx.serverId);
       }, ctx.identities),
       onSetTag: async (sid, tag) => {
@@ -372,8 +396,23 @@ export function renderActiveView(ctx: RouterContext, act: RouterActions): HTMLEl
           await api.deleteServer(prof);
           act.flash("ok", `Removed ${prof.displayName}.`);
           act.onServerDeleted();
-          await act.loadFleet();
-        } catch (err) { act.flash("err", errMsg(err), err); }
+          await Promise.all([act.loadFleet(), loadAssetsStateOp(ctx)]);
+        } catch (err) {
+          if (extractErrorCode(err) === "bastionHasDependentRdp") {
+            const choice = await promptBastionDependentRdpStrategy(prof.displayName, errMsg(err));
+            if (!choice) return;
+            try {
+              await assetApi.deleteServerWithStrategy(prof, choice);
+              act.flash("ok", `Removed ${prof.displayName}.`);
+              act.onServerDeleted();
+              await Promise.all([act.loadFleet(), loadRdpStateOp(ctx), loadAssetsStateOp(ctx)]);
+            } catch (err2) {
+              act.flash("err", errMsg(err2), err2);
+            }
+            return;
+          }
+          act.flash("err", errMsg(err), err);
+        }
       },
       onAccessDraft: (draft) => { ctx.accessDraft = draft; },
       onSaveAccess: async (prof, access) => {

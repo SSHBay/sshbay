@@ -321,12 +321,13 @@ export async function startDetachedApp(root: HTMLElement): Promise<void> {
       termCtrl.updateSnippets(await api.listSnippets().catch(() => []));
       await hydrateDetachedTerminals();
     } else if (params.pane === "files" && detail) {
+      const isPosix = detail.snapshot.connection.diagnostic !== "unsupportedPlatform";
       await initCommanderIfNeeded({
         serverId: params.serverId,
         connected: detail.snapshot.connection.state === "connected",
         interactiveShell: detail.snapshot.profile.access.interactiveShell,
         isProd: isProductionTag(serverTags[params.serverId]),
-        defaultRemoteDir: detail.snapshot.profile.sshOptions?.defaultRemoteDir,
+        defaultRemoteDir: isPosix ? detail.snapshot.profile.sshOptions?.defaultRemoteDir : undefined,
         state: commanderState,
         render: renderBody,
         flash,

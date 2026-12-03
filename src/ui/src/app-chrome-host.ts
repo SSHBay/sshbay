@@ -2,6 +2,7 @@
 
 import { api, errMsg } from "./app-actions";
 import * as appOps from "./app-ops";
+import { loadAssetsStateOp, loadSchemaBackupsOp } from "./asset-ops";
 import { renderSidebar, renderTopbar, type ThemePref, type ViewId } from "./chrome";
 import { setTimezonePref } from "./dom";
 import { hydrateCustomLocalesFromMap, setLocale } from "./i18n";
@@ -95,6 +96,7 @@ export async function loadAppSettings(ctx: RouterContext): Promise<void> {
     api.getUpdateSettings(),
     api.listIdentityProfiles(),
     api.getSshClientKexInfo(),
+    loadSchemaBackupsOp(ctx),
   ]);
   if (web.status === "fulfilled") ctx.webAccess = web.value;
   if (ret.status === "fulfilled") ctx.retention = ret.value;
@@ -128,6 +130,7 @@ export async function loadAppWorkspacePrefs(
     api.listTunnels(),
     api.listIdentityProfiles(),
     loadRdpStateOp(ctx),
+    loadAssetsStateOp(ctx),
   ]);
   if (snips.status === "fulfilled") onSnippets(snips.value);
   if (thresh.status === "fulfilled") ctx.thresholds = thresh.value;

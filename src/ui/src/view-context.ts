@@ -10,6 +10,7 @@ import type {
   AlertThresholds,
   AppUpdateCheckResult,
   AppUpdateSettings,
+  AssetDuplicateSuggestion,
   AuditExportResult,
   ChangePlan,
   ClientKexCapabilities,
@@ -20,6 +21,7 @@ import type {
   IdentityProfile,
   LiveServerSnapshot,
   LocalProbeResult,
+  ManagedAsset,
   MetricHistoryResponse,
   MetricRange,
   ProductionHelperInstallResult,
@@ -29,6 +31,7 @@ import type {
   RdpProfile,
   RdpSessionInfo,
   RetentionStatus,
+  SchemaBackupInfo,
   ServerAccess,
   ServerChecksDoc,
   ServerDetailPayload,
@@ -73,6 +76,9 @@ export interface RouterContext {
   tunnelPresets: TunnelPreset[];
   rdpProfiles: RdpProfile[];
   rdpSessions: RdpSessionInfo[];
+  assets: ManagedAsset[];
+  assetSuggestions: AssetDuplicateSuggestion[];
+  schemaBackups: SchemaBackupInfo[];
   rdpFormOpen: boolean;
   rdpEditingId: string | null;
   identities: IdentityProfile[];
@@ -193,6 +199,9 @@ export function createInitialContext(theme: ThemePref, timezone: TimezonePref = 
     tunnelPresets: [],
     rdpProfiles: [],
     rdpSessions: [],
+    assets: [],
+    assetSuggestions: [],
+    schemaBackups: [],
     rdpFormOpen: false,
     rdpEditingId: null,
     identities: [],

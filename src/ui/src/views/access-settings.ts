@@ -100,7 +100,7 @@ export function renderAccessView(data: AccessViewData, cb: AccessCallbacks): HTM
       return;
     }
     removeSlot.replaceChildren(
-      el("span", { className: "muted", style: "font-size:12px;" }, "Also removes bastion RDP profiles."),
+      el("span", { className: "muted", style: "font-size:12px;" }, "Dependent bastion RDP profiles prompt to detach or delete."),
       el(
         "button",
         {

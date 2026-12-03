@@ -146,6 +146,48 @@ const RULES: readonly GuidanceRule[] = [
     whatKey: "err.updates.what",
     actions: [{ kind: "open-updates", labelKey: "err.act.openUpdates" }],
   },
+  {
+    codes: ["unsupportedPlatform"],
+    whyKey: "err.platform.why",
+    whatKey: "err.platform.what",
+    actions: [{ kind: "open-access", labelKey: "err.act.openAccess" }],
+  },
+  {
+    codes: ["desktopOnlyCommand"],
+    whyKey: "err.desktopOnly.why",
+    whatKey: "err.desktopOnly.what",
+    actions: [],
+  },
+  {
+    codes: ["loopbackTargetRequiresEdit"],
+    whyKey: "err.loopbackRdp.why",
+    whatKey: "err.loopbackRdp.what",
+    actions: [{ kind: "guide-tunnel", labelKey: "err.act.tunnelGuide" }],
+  },
+  {
+    codes: [
+      "unsupportedSchemaVersion",
+      "unmigratedSchemaVersion",
+      "databaseMaintenanceLocked",
+      "databaseExternallyLocked",
+      "insufficientDiskSpace",
+    ],
+    whyKey: "err.schemaVer.why",
+    whatKey: "err.schemaVer.what",
+    actions: [],
+  },
+  {
+    codes: ["bastionHasDependentRdp", "assetIdentityConflict"],
+    whyKey: "err.assetConflict.why",
+    whatKey: "err.assetConflict.what",
+    actions: [],
+  },
+  {
+    codes: ["staleCollectorFence"],
+    whyKey: "err.assetConflict.why",
+    whatKey: "err.assetConflict.what",
+    actions: [{ kind: "test-ssh", labelKey: "err.act.testSsh" }],
+  },
 ];
 
 export function extractErrorCode(err: unknown): string | undefined {

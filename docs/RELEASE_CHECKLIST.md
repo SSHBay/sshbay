@@ -23,7 +23,7 @@ Authoritative pre-public-release and per-release gate checklist. **Do not push a
 ## 3. Architecture, Data Safety & Upgrade Integrity
 
 - [x] **Edition boundary check:** No Open Source capability gated or degraded; security fixes shared across editions.
-- [x] **SQLite schema versioning & data migration:** `%LOCALAPPDATA%\SSHBay\control.sqlite3` automatically migrates once from legacy `Hostward` or `VpsControl` directories; `PRAGMA user_version = 3` + fail-closed guard + `pro_*` round-trip tests pass.
+- [x] **SQLite schema versioning & data migration:** `%LOCALAPPDATA%\SSHBay\control.sqlite3` automatically migrates once from legacy `Hostward` or `VpsControl` directories; `PRAGMA user_version = 4` + verified pre-v4 `VACUUM INTO` snapshot + fail-closed guard + `pro_*` round-trip tests pass.
 - [x] **Clean helper naming & protocol v1:** `/usr/local/libexec/sshbay-action` + installer scripts (`scripts/Install-UbuntuProductionActions.*`) updated consistently ahead of `v0.1.0`.
 - [x] **External link security check:** `open_url_in_browser` stays `http://127.0.0.1:` loopback-only; `open_external_link` allows only allowlisted `"pro"` over `https://`.
 

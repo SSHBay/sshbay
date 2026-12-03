@@ -19,7 +19,7 @@
 <p>
   <img src="https://img.shields.io/badge/Tauri_2-Rust-ea580c?logo=tauri&logoColor=white" alt="Tauri 2 + Rust" />
   <img src="https://img.shields.io/badge/TypeScript-strict-3178C6?logo=typescript&logoColor=white" alt="TypeScript strict" />
-  <img src="https://img.shields.io/badge/SQLite-WAL_v3-003B57?logo=sqlite&logoColor=white" alt="SQLite WAL v3" />
+  <img src="https://img.shields.io/badge/SQLite-WAL_v4-003B57?logo=sqlite&logoColor=white" alt="SQLite WAL v4" />
   <img src="https://img.shields.io/badge/OpenSSH-native-0f172a" alt="Native OpenSSH" />
   <a href="#build-and-test-windows"><img src="https://img.shields.io/badge/WCAG-2.2%20AA-22c55e" alt="WCAG 2.2 AA" /></a>
   <a href="https://github.com/SSHBay/sshbay/actions/workflows/ci.yml"><img src="https://github.com/SSHBay/sshbay/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
@@ -88,10 +88,10 @@ $env:SSHBAY_FORMAT = "msi"; $env:SSHBAY_VERSION = "v0.1.3"; irm https://sshbay.c
 - **SSH tunnels & 1-click RDP-over-SSH (`OS-13`)**: start and stop loopback-only local (`-L`), remote (`-R`), and dynamic SOCKS5 (`-D`) forwards with local port-conflict preflight, JSON preset export/import, and unlimited native Windows RDP (`mstsc.exe`) profiles via the shared 5-page RDP modal (Display/QHD/4K presets, Dynamic Resolution, strict NLA+TLS `authentication level:i:2` default, optional Level 1 warning mode for xrdp/LAN while Level 0 remains blocked, Restricted Admin, peripheral redirection off by default except clipboard, explicit opt-in with security warning for local drive redirection while raw USB/COM/POS remain permanently disabled, Windows Credential Manager `TERMSRV` delegation, standalone JSON export/import, and Activity Log tracking).
 - **Post-Quantum SSH KEX diagnostics & verified Win32-OpenSSH opt-in (`OS-15`)**: classifies negotiated `PQ-Hybrid` vs. `Classical` KEX (`mlkem768x25519-sha256`, `sntrup761x25519-sha512`), offers an optional Settings toggle preferring `%ProgramFiles%\OpenSSH\` only after offline `WinVerifyTrust` Microsoft Authenticode + admin-owner SID verification (with automatic `System32\OpenSSH` fallback), reports read-only `sshd -T` KEX posture on `Access & checks`, and supports opt-in allowlisted `05-sshbay-pq-kex.conf` hardening with pre-reload `sshd -t`/`-T` validation and automatic rollback.
 - **Detachable multi-window tool panes (`OS-12`)**: pop out Terminal, SSHBay Commander, Live Logs, or Network & Tunnels into independent Tauri desktop windows and dock them back without dropping SSH connections.
-- **Backup attestations & Selective Workspace Backup v2**: record backup artifacts/drills per server, and export/import **secret-free JSON workspace backups** with 8 selectable sections, `Skip existing` / `Update existing` conflict policy, up to 200 custom snippets, Zero-Secret Identity Profiles, and automatic secret stripping.
+- **Unified Assets, backup attestations & Selective Workspace Backup v2**: group SSH and RDP profiles representing the same host under **Unified Assets** without sharing credentials or permissions, inspect verified pre-v4 SQLite snapshots under Desktop Settings, record backup artifacts/drills per server, and export/import **secret-free JSON workspace backups** with 9 selectable sections, `Skip existing` / `Update existing` conflict policy, up to 200 custom snippets, Zero-Secret Identity Profiles, and automatic secret stripping.
 - **Network, security and system inspectors**: read-only listening ports, structured UFW firewall rules, systemd timers, cron jobs, live processes with guarded signals, and local Windows `ssh-agent` public-key inspection.
 - **Signed, opt-in application updater**: off by default (zero background phone-home unless enabled or manually checked in Settings).
-- **Command palette** (`Ctrl+K`), built-in English & German (`de`) localization (383 keys + custom JSON language packs), keyboard-accessible `?` contextual field popovers and inline guides, and full dark / light themes tested to zero `axe-core` WCAG 2.2 AA violations.
+- **Command palette** (`Ctrl+K`), built-in English & German (`de`) localization (550 keys + custom JSON language packs), keyboard-accessible `?` contextual field popovers and inline guides, and full dark / light themes tested to zero `axe-core` WCAG 2.2 AA violations.
 - **Serve in browser** (optional): a loopback-only (`127.0.0.1`) web view protected by a 256-bit ephemeral token.
 - Active SSH sessions, terminals, tunnels, transfers, live log streams, and RDP sessions close automatically when Windows locks or suspends.
 
@@ -124,7 +124,7 @@ See [SECURITY.md](SECURITY.md) for the complete invariants and vulnerability rep
 
 | Layer | Technology | Location |
 | --- | --- | --- |
-| Desktop shell and backend | Tauri 2, Rust, SQLite (`rusqlite`, `user_version = 3`) | `src/desktop/` |
+| Desktop shell and backend | Tauri 2, Rust, SQLite (`rusqlite`, `user_version = 4`) | `src/desktop/` |
 | User interface | Plain TypeScript + Vite + xterm.js | `src/ui/` |
 | Ubuntu helper and checks | Python 3 | `src/remote/` |
 | Tests & screenshot tooling | Rust, Python `unittest`, Playwright + `axe-core` | `src/desktop/`, `tests/`, `scripts/` |

@@ -101,7 +101,13 @@ export function populateSshDiagSlots(
     : res.reachable
       ? "ssh-agent: off (key file used)"
       : "ssh-agent unreachable";
-  const osLabel = res.distroPretty ?? (res.distroId ? res.distroId.toUpperCase() : "Linux");
+  const osLabel =
+    res.distroPretty ??
+    (res.distroId
+      ? res.distroId.toUpperCase()
+      : res.detectedOsFamily && res.detectedOsFamily !== "unknown"
+        ? res.detectedOsFamily
+        : t("common.unknown"));
   const copyLabel = el("span", null, "Copy command");
   const copyBtn = res.remediation
     ? el(

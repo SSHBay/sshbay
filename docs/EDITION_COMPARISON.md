@@ -21,7 +21,7 @@ Status values: `Implemented (OS)`, `Planned (OS)`, `Planned (Pro)`, `Planned (OS
 | --- | --- | --- | --- |
 | Server registry (5-way onboarding: `~/.ssh/config` + `Include` discovery, Direct OpenSSH `-F none` / `ProxyJump`, manual alias, read-only PuTTY registry import, CSV/JSON import), search, environment tags, notes, MAC/Wake-on-LAN & reusable Zero-Secret Identity Profiles | Yes (up to 128 servers) | Same | Implemented (OS) |
 | Pinned host-key trust, per-server View / Guided actions / Shell permissions | Yes | Same | Implemented (OS) |
-| Unified Asset Model & multi-transport grouping (`OS-16` / `AR-05`, `ADR-008`: multiple SSH and RDP profiles per system across Linux, Windows, macOS, Other, Unknown; manual Merge/Split; explicit `ManagementState`) | Yes | Same (extended with `(asset_id, identity_epoch)` security inventory, audits, advisories & fleet views) | Planned (OS) |
+| Unified Asset Model & multi-transport grouping (`OS-16` / `AR-05`, `ADR-008`: multiple SSH and RDP profiles per system across Linux, Windows, macOS, Other, Unknown; manual Merge/Split; explicit `ManagementState`) | Yes | Same (extended with `(asset_id, identity_epoch)` security inventory, audits, advisories & fleet views) | Implemented (OS) |
 | Fleet-wide bulk operations with staged rollout (canary, tag groups) | No | Yes | Planned (Pro) |
 | Client / project workspaces | No | Yes | Planned (Pro) |
 

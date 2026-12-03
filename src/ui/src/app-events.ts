@@ -1,4 +1,5 @@
 import { api, buildPaletteItems, errMsg } from "./app-actions";
+import { loadAssetsStateOp } from "./asset-ops";
 import { handleTransferProgress } from "./commander-ops";
 import type { TransferInfo } from "./commander-types";
 import { rehydrateLiveLogOp, stopOrphanedLogStreams, type DetachedPaneInfo } from "./detached-pane";
@@ -57,9 +58,15 @@ export function handleBackendEvent(bridge: EventBridge, event: string, payload: 
     void bridge.loadTunnels();
     return;
   }
+  if (event === "assets-changed") {
+    void loadAssetsStateOp(bridge.ctx).then(() => {
+      if (bridge.ctx.view === "fleet") bridge.renderBody(true);
+    });
+    return;
+  }
   if (event === "rdp-sessions-changed" || event === "rdp-profiles-changed") {
-    void loadRdpStateOp(bridge.ctx).then(() => {
-      if (bridge.ctx.view === "fleet" || bridge.ctx.view === "network") bridge.renderBody();
+    void Promise.all([loadRdpStateOp(bridge.ctx), loadAssetsStateOp(bridge.ctx)]).then(() => {
+      if (bridge.ctx.view === "fleet" || bridge.ctx.view === "network") bridge.renderBody(true);
     });
     return;
   }
@@ -150,6 +157,11 @@ export function handleBackendEvent(bridge: EventBridge, event: string, payload: 
       bridge.ctx.serverId && !isGlobal && (!payloadServerId || payloadServerId === bridge.ctx.serverId),
     );
     void bridge.loadFleet(true, refreshDiscovery, needsDetail).then(() => {
+      if (event === "fleet-changed") {
+        void loadAssetsStateOp(bridge.ctx).then(() => {
+          if (bridge.ctx.view === "fleet") bridge.renderBody(true);
+        });
+      }
       if (needsDetail && bridge.ctx.serverId) void bridge.loadDetail(bridge.ctx.serverId, true);
     });
   }

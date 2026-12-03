@@ -1,3 +1,5 @@
+export * from "./types-assets";
+
 export type CloseOnExitPolicy = "always" | "cleanOnly" | "keep";
 
 export interface ServerSshOptions {
@@ -108,6 +110,7 @@ export interface BackupSections {
   servers: boolean;
   identities: boolean;
   rdpProfiles: boolean;
+  assets?: boolean;
   snippets: boolean;
   tunnelPresets: boolean;
   checksAndRecovery: boolean;

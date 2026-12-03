@@ -100,6 +100,8 @@ export function subscribeEvents(handler: EventHandler): () => void {
   if (isDesktopRuntime()) {
     const names = [
       "fleet-changed",
+      "assets-changed",
+      "identities-changed",
       "snapshot-changed",
       "operation-changed",
       "terminal-output",
