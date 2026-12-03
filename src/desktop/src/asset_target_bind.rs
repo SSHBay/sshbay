@@ -10,6 +10,11 @@ use crate::storage_v3::SERVER_SELECT_COLUMNS;
 use chrono::Utc;
 use rusqlite::{params, Connection, OptionalExtension};
 
+fn is_bare_non_linux_sentinel(mid: &str) -> bool {
+    mid.is_empty()
+        || matches!(mid, "non-linux:windows" | "non-linux:macos" | "non-linux:other" | "non-linux:unknown")
+}
+
 pub fn apply_probed_os_to_asset_on(
     conn: &Connection,
     asset_id: &str,
@@ -126,7 +131,7 @@ pub fn bind_or_check_target_with_fence_on(
     };
     let cur_os_family = binding.as_ref().map(|b| b.5.as_str()).unwrap_or("unknown");
     let cur_os_source = binding.as_ref().map(|b| b.6.as_str()).unwrap_or("unverified");
-    let clone_collision = if !target.machine_id.is_empty() && !target.machine_id.starts_with("non-linux:") {
+    let clone_collision = if !is_bare_non_linux_sentinel(&target.machine_id) {
         tx.query_row(
             "SELECT 1 FROM asset_transports t JOIN servers s ON s.id = t.ssh_server_id
              WHERE t.asset_id != ?1 AND s.target_machine_id = ?2 LIMIT 1",
@@ -352,5 +357,38 @@ mod tests {
         // Forced merge keeps conflicting
         let still_conf = assets.merge_assets(&a3.id, &conf.id, true).unwrap();
         assert_eq!(still_conf.os_source, "conflicting");
+    }
+
+    #[test]
+    fn non_linux_namespaced_guid_triggers_clone_collision_while_bare_sentinel_does_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("control.sqlite3");
+        let store = Store::open(&db).unwrap();
+        let w1 = store.add_server("Win A", "win-a").unwrap();
+        let w2 = store.add_server("Win B", "win-b").unwrap();
+        let t1 = VerifiedTarget {
+            host_key: "SHA256:wa".into(),
+            machine_id: "non-linux:windows:11112222-3333-4444-5555-666677778888".into(),
+            account: "admin".into(),
+            endpoint: "10.0.1.1:22".into(),
+        };
+        let t2 = VerifiedTarget {
+            host_key: "SHA256:wb".into(),
+            machine_id: "non-linux:windows:11112222-3333-4444-5555-666677778888".into(),
+            account: "admin".into(),
+            endpoint: "10.0.1.2:22".into(),
+        };
+        let (_, _, c1) = store.bind_or_check_target_fenced(&w1.id, Some(1), None, &t1, None).unwrap();
+        assert!(!c1);
+        let (_, _, c2) = store.bind_or_check_target_fenced(&w2.id, Some(1), None, &t2, None).unwrap();
+        assert!(c2, "two Windows hosts sharing a real MachineGuid must flag clone collision");
+
+        let bare1 = store.add_server("Bare A", "bare-a").unwrap();
+        let bare2 = store.add_server("Bare B", "bare-b").unwrap();
+        let tb1 = VerifiedTarget { host_key: "SHA256:ba".into(), machine_id: "non-linux:windows".into(), account: "a".into(), endpoint: "10.0.2.1:22".into() };
+        let tb2 = VerifiedTarget { host_key: "SHA256:bb".into(), machine_id: "non-linux:windows".into(), account: "a".into(), endpoint: "10.0.2.2:22".into() };
+        let (_, _, bc1) = store.bind_or_check_target_fenced(&bare1.id, Some(1), None, &tb1, None).unwrap();
+        let (_, _, bc2) = store.bind_or_check_target_fenced(&bare2.id, Some(1), None, &tb2, None).unwrap();
+        assert!(!bc1 && !bc2, "bare fallback sentinel must not false-positive clone collision");
     }
 }

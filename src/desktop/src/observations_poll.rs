@@ -15,17 +15,47 @@ use chrono::{Timelike, Utc};
 use std::sync::Arc;
 use tokio::sync::Notify;
 
+fn format_non_linux_machine_id(fam: &str, raw_mid: Option<&str>) -> String {
+    match raw_mid.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(mid) => format!("non-linux:{fam}:{mid}"),
+        None => format!("non-linux:{fam}"),
+    }
+}
+
 /// Platform-safe initial SSH identity & OS probe avoiding Linux-only Python on unknown/non-Linux hosts.
 pub(crate) async fn probe_target_for_os(
     binding: &SshAliasBinding,
     current_os: &str,
     needs_os_meta: bool,
 ) -> AppResult<(VerifiedTarget, Option<ProbedOsMetadata>, String)> {
+    probe_target_for_os_with(
+        binding,
+        current_os,
+        needs_os_meta,
+        || probe_host(binding, None),
+        || probe_ssh_os(binding, None),
+    )
+    .await
+}
+
+pub(crate) async fn probe_target_for_os_with<FP, FutP, FO, FutO>(
+    binding: &SshAliasBinding,
+    current_os: &str,
+    needs_os_meta: bool,
+    mut run_linux_probe: FP,
+    mut run_os_probe: FO,
+) -> AppResult<(VerifiedTarget, Option<ProbedOsMetadata>, String)>
+where
+    FP: FnMut() -> FutP,
+    FutP: std::future::Future<Output = AppResult<crate::collectors::LinuxIdentity>>,
+    FO: FnMut() -> FutO,
+    FutO: std::future::Future<Output = AppResult<crate::ssh_os_probe::SshOsProbeResult>>,
+{
     if current_os == "linux" {
-        return match probe_host(binding, None).await {
+        return match run_linux_probe().await {
             Ok(id) => {
                 let meta = if needs_os_meta {
-                    match probe_ssh_os(binding, None).await {
+                    match run_os_probe().await {
                         Ok(os_res) if os_res.authenticated && os_res.os_family == "linux" => {
                             os_res.to_probed_metadata()
                         }
@@ -59,11 +89,15 @@ pub(crate) async fn probe_target_for_os(
                     "linux".into(),
                 ))
             }
-            Err(linux_err) => match probe_ssh_os(binding, None).await {
-                Ok(os_res) if os_res.authenticated && os_res.host_key.is_some() => {
+            Err(linux_err) => match run_os_probe().await {
+                Ok(os_res)
+                    if os_res.authenticated
+                        && os_res.host_key.is_some()
+                        && matches!(os_res.os_family.as_str(), "windows" | "macos" | "other") =>
+                {
                     let fam = os_res.os_family.clone();
                     let meta = os_res.to_probed_metadata();
-                    let mid = os_res.machine_id.unwrap_or_else(|| format!("non-linux:{fam}"));
+                    let mid = format_non_linux_machine_id(&fam, os_res.machine_id.as_deref());
                     Ok((
                         VerifiedTarget {
                             host_key: os_res.host_key.unwrap_or_default(),
@@ -79,7 +113,7 @@ pub(crate) async fn probe_target_for_os(
             },
         };
     }
-    let os_res = match probe_ssh_os(binding, None).await? {
+    let os_res = match run_os_probe().await? {
         r if r.authenticated && r.host_key.is_some() => r,
         r => {
             return Err(AppError::unavailable(
@@ -91,7 +125,7 @@ pub(crate) async fn probe_target_for_os(
     let fam = os_res.os_family.clone();
     let meta = os_res.to_probed_metadata();
     if fam == "linux" {
-        let id = probe_host(binding, None).await?;
+        let id = run_linux_probe().await?;
         Ok((
             VerifiedTarget {
                 host_key: id.host_key,
@@ -103,7 +137,7 @@ pub(crate) async fn probe_target_for_os(
             "linux".into(),
         ))
     } else {
-        let mid = os_res.machine_id.unwrap_or_else(|| format!("non-linux:{fam}"));
+        let mid = format_non_linux_machine_id(&fam, os_res.machine_id.as_deref());
         Ok((
             VerifiedTarget {
                 host_key: os_res.host_key.unwrap_or_default(),
@@ -361,5 +395,80 @@ fn lease_or_handle(
             }
             None
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ssh_os_probe::SshOsProbeResult;
+
+    fn sample_binding() -> SshAliasBinding {
+        SshAliasBinding {
+            alias: "node-1".into(),
+            host: "10.0.0.10".into(),
+            account: "ops".into(),
+            port: 22,
+            known_hosts: vec![],
+            direct: None,
+            proxy_jump: None,
+            jump_hops: vec![],
+            identity_override: None,
+            user_override: None,
+        }
+    }
+
+    fn os_res(fam: &str, mid: Option<&str>) -> SshOsProbeResult {
+        SshOsProbeResult {
+            authenticated: true,
+            os_family: fam.into(),
+            os_distro: Some(fam.into()),
+            distro_pretty: None,
+            os_version: None,
+            os_build: None,
+            arch: Some("x86_64".into()),
+            machine_id: mid.map(str::to_string),
+            host_key: Some("SHA256:hk".into()),
+            stderr: String::new(),
+            exit_code: 0,
+        }
+    }
+
+    #[tokio::test]
+    async fn m3_stored_linux_probe_error_propagates_unless_confirmed_non_linux() {
+        let b = sample_binding();
+        let err_lin = probe_target_for_os_with(
+            &b,
+            "linux",
+            false,
+            || async { Err(AppError::forbidden("clockSkew", "Clock skew")) },
+            || async { Ok(os_res("linux", Some("spoofed-mid"))) },
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err_lin.code, "clockSkew");
+
+        let err_unk = probe_target_for_os_with(
+            &b,
+            "linux",
+            false,
+            || async { Err(AppError::forbidden("clockSkew", "Clock skew")) },
+            || async { Ok(os_res("unknown", None)) },
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err_unk.code, "clockSkew");
+
+        let (vt, _, fam) = probe_target_for_os_with(
+            &b,
+            "linux",
+            false,
+            || async { Err(AppError::unavailable("pythonMissing", "no python")) },
+            || async { Ok(os_res("windows", Some("11112222-3333-4444-5555-666677778888"))) },
+        )
+        .await
+        .unwrap();
+        assert_eq!(fam, "windows");
+        assert_eq!(vt.machine_id, "non-linux:windows:11112222-3333-4444-5555-666677778888");
     }
 }

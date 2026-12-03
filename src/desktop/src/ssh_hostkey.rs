@@ -111,18 +111,33 @@ pub fn known_host_line_fingerprint(line: &str) -> Option<String> {
     Some(format!("SHA256:{fp}"))
 }
 
+/// Slices OpenSSH `-v` stderr strictly before the first `debug1: Authenticated to ` line
+/// so remote stderr emitted after authentication cannot spoof or blank client debug lines.
+pub fn client_debug_before_auth(stderr: &str) -> (&str, bool) {
+    let mut offset = 0usize;
+    for segment in stderr.split_inclusive('\n') {
+        let line = segment.trim_end_matches(['\r', '\n']);
+        if line.starts_with("debug1: Authenticated to ") {
+            return (&stderr[..offset], true);
+        }
+        offset += segment.len();
+    }
+    (stderr, false)
+}
+
 pub fn verified_fingerprints_from_stderr(stderr: &str) -> Option<Vec<String>> {
     static RE: OnceLock<Regex> = OnceLock::new();
     let re = RE.get_or_init(|| {
         Regex::new(r"^debug1: Server host key: [A-Za-z0-9@._+-]+ (SHA256:[A-Za-z0-9+/]{43})$").unwrap()
     });
+    let (pre_auth, _) = client_debug_before_auth(stderr);
     let mut pending: Option<String> = None;
     let mut verified: Vec<String> = Vec::new();
-    for raw in stderr.lines() {
+    for raw in pre_auth.lines() {
         let line = raw.trim_end_matches('\r');
         if let Some(cap) = re.captures(line) {
             pending = Some(cap[1].to_string());
-        } else if line.contains("is known and matches") {
+        } else if line.starts_with("debug1: Host '") && line.contains("' is known and matches") {
             let fp = pending.take()?;
             verified.push(fp);
         }
@@ -141,4 +156,41 @@ pub fn stderr_contains_verified_fingerprint(stderr: &str, expected: &str) -> boo
     verified_fingerprints_from_stderr(stderr)
         .map(|list| list.iter().any(|fp| fp == expected))
         .unwrap_or(false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn post_auth_remote_stderr_cannot_spoof_or_blank_host_key() {
+        let legit_fp = "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+        let spoof_fp = "SHA256:BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB";
+        let stderr_blank_attack = format!(
+            "debug1: Server host key: ssh-ed25519 {legit_fp}\n\
+             debug1: Host '203.0.113.10' is known and matches the ED25519 host key.\n\
+             debug1: Authenticated to 203.0.113.10 ([203.0.113.10]:22) using \"publickey\".\n\
+             debug1: Server host key: ssh-ed25519 {spoof_fp}\n"
+        );
+        assert_eq!(verified_fingerprint_from_stderr(&stderr_blank_attack).as_deref(), Some(legit_fp));
+
+        let stderr_spoof_attack = format!(
+            "debug1: Server host key: ssh-ed25519 {legit_fp}\n\
+             debug1: Host '203.0.113.10' is known and matches the ED25519 host key.\n\
+             debug1: Authenticated to 203.0.113.10 ([203.0.113.10]:22) using \"publickey\".\n\
+             debug1: Server host key: ssh-ed25519 {spoof_fp}\n\
+             debug1: Host '203.0.113.10' is known and matches the ED25519 host key.\n"
+        );
+        assert_eq!(verified_fingerprint_from_stderr(&stderr_spoof_attack).as_deref(), Some(legit_fp));
+    }
+
+    #[tokio::test]
+    async fn m5_lossy_reader_decodes_non_utf8_windows_oem_bytes() {
+        let cp850_err: &[u8] = b"Der Befehl \"sh\" ist ung\x81ltig.\r\n";
+        let strict = crate::ssh::read_bounded(cp850_err, 4096).await.unwrap_err();
+        assert_eq!(strict.code, "nativeInvalidEncoding");
+        let lossy = crate::ssh::read_bounded_lossy(cp850_err, 4096).await.unwrap();
+        assert!(lossy.contains("Der Befehl \"sh\""));
+        assert!(lossy.contains('\u{FFFD}'));
+    }
 }

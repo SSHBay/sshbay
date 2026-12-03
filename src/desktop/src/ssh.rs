@@ -202,7 +202,7 @@ async fn resolve_target(
     };
     probe_binding.push_target_args(&mut args);
 
-    let out = spawn_ssh(&ssh, &args, None, Duration::from_secs(10), 128 * 1024).await?;
+    let out = spawn_ssh(&ssh, &args, None, Duration::from_secs(10), 128 * 1024, false).await?;
     if out.exit_code != 0 {
         return Err(AppError::unavailable(
             "nativeResolutionFailed",
@@ -294,6 +294,29 @@ pub async fn run_ssh(
     timeout: Duration,
     max_bytes: usize,
 ) -> AppResult<SshExecOutput> {
+    run_ssh_inner(binding, pinned_known_hosts, remote_command, stdin_bytes, timeout, max_bytes, false).await
+}
+
+pub async fn run_ssh_lossy(
+    binding: &SshAliasBinding,
+    pinned_known_hosts: Option<&Path>,
+    remote_command: &str,
+    stdin_bytes: Option<&[u8]>,
+    timeout: Duration,
+    max_bytes: usize,
+) -> AppResult<SshExecOutput> {
+    run_ssh_inner(binding, pinned_known_hosts, remote_command, stdin_bytes, timeout, max_bytes, true).await
+}
+
+async fn run_ssh_inner(
+    binding: &SshAliasBinding,
+    pinned_known_hosts: Option<&Path>,
+    remote_command: &str,
+    stdin_bytes: Option<&[u8]>,
+    timeout: Duration,
+    max_bytes: usize,
+    lossy_stdout: bool,
+) -> AppResult<SshExecOutput> {
     let ssh = ssh_executable()?;
     let mut args: Vec<String> = Vec::new();
     for opt in REQUIRED_OPTIONS {
@@ -318,7 +341,7 @@ pub async fn run_ssh(
     binding.push_target_args_with_lease(&mut args, pinned_known_hosts)?;
     args.push(remote_command.into());
 
-    spawn_ssh(&ssh, &args, stdin_bytes, timeout, max_bytes).await
+    spawn_ssh(&ssh, &args, stdin_bytes, timeout, max_bytes, lossy_stdout).await
 }
 
 async fn spawn_ssh(
@@ -327,6 +350,7 @@ async fn spawn_ssh(
     stdin_bytes: Option<&[u8]>,
     timeout: Duration,
     max_bytes: usize,
+    lossy_stdout: bool,
 ) -> AppResult<SshExecOutput> {
     let mut cmd = Command::new(ssh);
     cmd.args(args)
@@ -364,11 +388,18 @@ async fn spawn_ssh(
             let _ = sin.shutdown().await;
         }
     });
+    let write_abort = write_task.abort_handle();
 
     let run = async {
         let (stdout, stderr, status) = tokio::try_join!(
-            read_bounded(child_stdout, max_bytes),
-            read_bounded(child_stderr, max_bytes),
+            async {
+                if lossy_stdout {
+                    read_bounded_lossy(child_stdout, max_bytes).await
+                } else {
+                    read_bounded(child_stdout, max_bytes).await
+                }
+            },
+            read_bounded_lossy(child_stderr, max_bytes),
             async {
                 child
                     .wait()
@@ -386,19 +417,19 @@ async fn spawn_ssh(
         })
     };
 
-    tokio::time::timeout(timeout, run)
-        .await
-        .map_err(|_| AppError::unavailable("nativeReadTimeout", "OpenSSH command exceeded its time limit."))?
+    tokio::time::timeout(timeout, run).await.unwrap_or_else(|_| {
+        write_abort.abort();
+        Err(AppError::unavailable("nativeReadTimeout", "OpenSSH command exceeded its time limit."))
+    })
 }
 
-async fn read_bounded<R: AsyncRead + Unpin>(mut reader: R, limit: usize) -> AppResult<String> {
+async fn read_bounded_bytes<R: AsyncRead + Unpin>(mut reader: R, limit: usize) -> AppResult<Vec<u8>> {
     let mut out = Vec::new();
     let mut chunk = [0u8; 4096];
     loop {
-        let n = reader
-            .read(&mut chunk)
-            .await
-            .map_err(|_| AppError::unavailable("nativeReadFailed", "Failed reading OpenSSH output."))?;
+        let n = reader.read(&mut chunk).await.map_err(|_| {
+            AppError::unavailable("nativeReadFailed", "Failed reading OpenSSH output.")
+        })?;
         if n == 0 {
             break;
         }
@@ -407,8 +438,18 @@ async fn read_bounded<R: AsyncRead + Unpin>(mut reader: R, limit: usize) -> AppR
         }
         out.extend_from_slice(&chunk[..n]);
     }
+    Ok(out)
+}
+
+pub(crate) async fn read_bounded<R: AsyncRead + Unpin>(reader: R, limit: usize) -> AppResult<String> {
+    let out = read_bounded_bytes(reader, limit).await?;
     String::from_utf8(out)
         .map_err(|_| AppError::unavailable("nativeInvalidEncoding", "OpenSSH output contained invalid UTF-8."))
+}
+
+pub(crate) async fn read_bounded_lossy<R: AsyncRead + Unpin>(reader: R, limit: usize) -> AppResult<String> {
+    let out = read_bounded_bytes(reader, limit).await?;
+    Ok(String::from_utf8_lossy(&out).into_owned())
 }
 
 #[cfg(test)]
