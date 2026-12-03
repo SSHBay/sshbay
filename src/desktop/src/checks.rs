@@ -147,30 +147,46 @@ pub fn save_recovery(
 }
 
 pub async fn run_all_checks(store: &Store, server_id: &str) -> AppResult<ServerChecksDoc> {
+    run_all_checks_with(store, server_id, |url, timeout_ms| async move {
+        let (host, resolved) = resolve_and_validate_public_https(&url).await?;
+        let mut builder = reqwest::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none());
+        if let Some(addr) = resolved {
+            builder = builder.resolve(&host, addr);
+        }
+        let client = builder
+            .build()
+            .map_err(|e| AppError::internal(format!("HTTP client error: {e}")))?;
+        let resp = client
+            .get(&url)
+            .timeout(Duration::from_millis(timeout_ms))
+            .send()
+            .await
+            .map_err(|e| AppError::unavailable("probeFailed", format!("Probe error: {}", e.without_url())))?;
+        Ok(resp.status().as_u16())
+    })
+    .await
+}
+
+/// CollectorFence Site 4: captures `(asset_id, identity_epoch, server_generation, checks_revision)`
+/// before probing and persists results atomically only when all four still match live storage.
+pub async fn run_all_checks_with<F, Fut>(
+    store: &Store,
+    server_id: &str,
+    mut probe_fn: F,
+) -> AppResult<ServerChecksDoc>
+where
+    F: FnMut(String, u64) -> Fut,
+    Fut: std::future::Future<Output = AppResult<u16>>,
+{
+    let fence = crate::collector_fence::capture_ssh_collector_fence(store.db_path(), server_id, 0)?;
     let mut doc = read_checks(store, server_id)?;
+    let pre_checks_rev = doc.revision;
 
     for ep in &mut doc.endpoints {
         let started = Instant::now();
-        let check_res = async {
-            let (host, resolved) = resolve_and_validate_public_https(&ep.url).await?;
-            let mut builder = reqwest::Client::builder()
-                .no_proxy()
-                .redirect(reqwest::redirect::Policy::none());
-            if let Some(addr) = resolved {
-                builder = builder.resolve(&host, addr);
-            }
-            let client = builder
-                .build()
-                .map_err(|e| AppError::internal(format!("HTTP client error: {e}")))?;
-            let resp = client
-                .get(&ep.url)
-                .timeout(Duration::from_millis(ep.timeout_ms))
-                .send()
-                .await
-                .map_err(|e| AppError::unavailable("probeFailed", format!("Probe error: {}", e.without_url())))?;
-            Ok::<u16, AppError>(resp.status().as_u16())
-        }
-        .await;
+        let check_res = probe_fn(ep.url.clone(), ep.timeout_ms).await;
         let elapsed = started.elapsed().as_millis() as u64;
         ep.last_duration_ms = Some(elapsed);
         ep.last_checked_at = Some(Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true));
@@ -192,7 +208,6 @@ pub async fn run_all_checks(store: &Store, server_id: &str) -> AppResult<ServerC
             }
         }
     }
-    // Re-read latest document before persisting so concurrent endpoint or recovery edits are never overwritten.
     let mut latest = read_checks(store, server_id)?;
     for ep in &mut latest.endpoints {
         if let Some(probed) = doc.endpoints.iter().find(|p| p.id == ep.id && p.url == ep.url) {
@@ -205,7 +220,18 @@ pub async fn run_all_checks(store: &Store, server_id: &str) -> AppResult<ServerC
     }
     latest.revision += 1;
     let payload = serde_json::to_string(&latest).map_err(|e| AppError::internal(e.to_string()))?;
-    store.save_checks_json(server_id, &payload)?;
+    let persisted = crate::collector_fence::save_checks_json_fenced(
+        store.db_path(),
+        server_id,
+        &fence.asset_id,
+        fence.identity_epoch,
+        fence.profile_generation.unwrap_or(1),
+        Some(pre_checks_rev),
+        &payload,
+    )?;
+    if !persisted {
+        return read_checks(store, server_id);
+    }
     Ok(latest)
 }
 

@@ -1,19 +1,135 @@
 //! Background polling loop and pinned known_hosts lease handling for ObservationManager.
 
-use crate::collectors::{collect_metrics, collect_updates, collect_workloads};
+use crate::asset_model::ProbedOsMetadata;
+use crate::collector_fence::{
+    log_fence_discard, record_metric_minute_fenced, verify_collector_fence, CollectorFence,
+};
+use crate::collectors::{collect_metrics, collect_updates, collect_workloads, probe_host};
+use crate::error::{AppError, AppResult};
 use crate::extensions::MetricAlertEvent;
 use crate::observations::{push_ring, ObservationManager};
 use crate::ssh::{acquire_pinned_known_hosts, PinnedKnownHostsLease, SshAliasBinding};
+use crate::ssh_os_probe::probe_ssh_os;
 use crate::storage::VerifiedTarget;
 use chrono::{Timelike, Utc};
 use std::sync::Arc;
 use tokio::sync::Notify;
 
+/// Platform-safe initial SSH identity & OS probe avoiding Linux-only Python on unknown/non-Linux hosts.
+pub(crate) async fn probe_target_for_os(
+    binding: &SshAliasBinding,
+    current_os: &str,
+    needs_os_meta: bool,
+) -> AppResult<(VerifiedTarget, Option<ProbedOsMetadata>, String)> {
+    if current_os == "linux" {
+        return match probe_host(binding, None).await {
+            Ok(id) => {
+                let meta = if needs_os_meta {
+                    match probe_ssh_os(binding, None).await {
+                        Ok(os_res) if os_res.authenticated && os_res.os_family == "linux" => {
+                            os_res.to_probed_metadata()
+                        }
+                        _ => ProbedOsMetadata {
+                            os_family: "linux".into(),
+                            os_distro: None,
+                            os_version: None,
+                            os_build: None,
+                            arch: None,
+                            machine_id: None,
+                        },
+                    }
+                } else {
+                    ProbedOsMetadata {
+                        os_family: "linux".into(),
+                        os_distro: None,
+                        os_version: None,
+                        os_build: None,
+                        arch: None,
+                        machine_id: None,
+                    }
+                };
+                Ok((
+                    VerifiedTarget {
+                        host_key: id.host_key,
+                        machine_id: id.machine_id,
+                        account: id.account,
+                        endpoint: binding.endpoint(),
+                    },
+                    Some(meta),
+                    "linux".into(),
+                ))
+            }
+            Err(linux_err) => match probe_ssh_os(binding, None).await {
+                Ok(os_res) if os_res.authenticated && os_res.host_key.is_some() => {
+                    let fam = os_res.os_family.clone();
+                    let meta = os_res.to_probed_metadata();
+                    let mid = os_res.machine_id.unwrap_or_else(|| format!("non-linux:{fam}"));
+                    Ok((
+                        VerifiedTarget {
+                            host_key: os_res.host_key.unwrap_or_default(),
+                            machine_id: mid,
+                            account: binding.account.clone(),
+                            endpoint: binding.endpoint(),
+                        },
+                        Some(meta),
+                        fam,
+                    ))
+                }
+                _ => Err(linux_err),
+            },
+        };
+    }
+    let os_res = match probe_ssh_os(binding, None).await? {
+        r if r.authenticated && r.host_key.is_some() => r,
+        r => {
+            return Err(AppError::unavailable(
+                "sshAuthFailed",
+                format!("OpenSSH exited with code {} during key authentication.", r.exit_code),
+            ))
+        }
+    };
+    let fam = os_res.os_family.clone();
+    let meta = os_res.to_probed_metadata();
+    if fam == "linux" {
+        let id = probe_host(binding, None).await?;
+        Ok((
+            VerifiedTarget {
+                host_key: id.host_key,
+                machine_id: id.machine_id,
+                account: id.account,
+                endpoint: binding.endpoint(),
+            },
+            Some(meta),
+            "linux".into(),
+        ))
+    } else {
+        let mid = os_res.machine_id.unwrap_or_else(|| format!("non-linux:{fam}"));
+        Ok((
+            VerifiedTarget {
+                host_key: os_res.host_key.unwrap_or_default(),
+                machine_id: mid,
+                account: binding.account.clone(),
+                endpoint: binding.endpoint(),
+            },
+            Some(meta),
+            fam,
+        ))
+    }
+}
+
+fn session_revision_matches(mgr: &ObservationManager, server_id: &str, expected_rev: u64) -> bool {
+    mgr.sessions
+        .lock()
+        .unwrap()
+        .get(server_id)
+        .is_some_and(|s| s.session_rev == expected_rev)
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn poll_loop(
     mgr: Arc<ObservationManager>,
     server_id: String,
-    generation: i64,
+    fence: CollectorFence,
     binding: SshAliasBinding,
     target: VerifiedTarget,
     wake_metrics: Arc<Notify>,
@@ -25,12 +141,15 @@ pub(crate) async fn poll_loop(
     let mut next_updates = tokio::time::Instant::now();
 
     loop {
+        if !session_revision_matches(&mgr, &server_id, fence.session_revision) {
+            return;
+        }
         let now = tokio::time::Instant::now();
 
         if now >= next_metrics {
             next_metrics = now + std::time::Duration::from_secs(10);
-            let Some(lease) = lease_or_handle(&mgr, &server_id, &binding, &target.host_key, "metrics") else {
-                if !mgr.sessions.lock().unwrap().contains_key(&server_id) {
+            let Some(lease) = lease_or_handle(&mgr, &server_id, fence.session_revision, &binding, &target.host_key, "metrics") else {
+                if !session_revision_matches(&mgr, &server_id, fence.session_revision) {
                     return;
                 }
                 continue;
@@ -40,21 +159,34 @@ pub(crate) async fn poll_loop(
                     if sample.identity.machine_id == target.machine_id
                         && sample.identity.host_key == target.host_key =>
                 {
+                    // CollectorFence Site 2: verify live session_revision + SQLite fence before persisting or emitting.
+                    if !session_revision_matches(&mgr, &server_id, fence.session_revision) {
+                        return;
+                    }
                     let bucket = Utc::now()
                         .with_second(0)
                         .and_then(|d| d.with_nanosecond(0))
                         .unwrap_or_else(Utc::now)
                         .to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
-                    let _ = mgr.store.record_metric_minute(
+                    let accepted = record_metric_minute_fenced(
+                        mgr.store.db_path(),
+                        &fence,
                         &server_id,
-                        generation,
                         &sample.identity.boot_id,
                         &bucket,
                         sample.cpu_percent,
                         sample.memory_percent,
                         sample.disk_percent,
                         sample.uptime_seconds.map(|u| u as f64),
-                    );
+                    )
+                    .unwrap_or(false);
+                    if !accepted {
+                        mgr.disconnect_if_revision(&server_id, fence.session_revision);
+                        return;
+                    }
+                    if !session_revision_matches(&mgr, &server_id, fence.session_revision) {
+                        return;
+                    }
                     if let Some(hook) = mgr.sample_hook.lock().unwrap().clone() {
                         let name = mgr
                             .store
@@ -62,6 +194,9 @@ pub(crate) async fn poll_loop(
                             .map(|p| p.display_name)
                             .unwrap_or_else(|_| binding.alias.clone());
                         hook(MetricAlertEvent {
+                            asset_id: fence.asset_id.clone(),
+                            identity_epoch: fence.identity_epoch,
+                            profile_generation: fence.profile_generation.unwrap_or(1),
                             server_id: server_id.clone(),
                             display_name: name,
                             alias: binding.alias.clone(),
@@ -72,6 +207,9 @@ pub(crate) async fn poll_loop(
                         });
                     }
                     if let Some(sess) = mgr.sessions.lock().unwrap().get_mut(&server_id) {
+                        if sess.session_rev != fence.session_revision {
+                            return;
+                        }
                         push_ring(&mut sess.cpu_history, sample.cpu_percent);
                         push_ring(&mut sess.memory_history, sample.memory_percent);
                         push_ring(&mut sess.disk_history, sample.disk_percent);
@@ -81,12 +219,14 @@ pub(crate) async fn poll_loop(
                     mgr.emit_change(&server_id);
                 }
                 Ok(_) => {
-                    mgr.disconnect(&server_id);
+                    mgr.disconnect_if_revision(&server_id, fence.session_revision);
                     return;
                 }
                 Err(err) => {
                     if let Some(sess) = mgr.sessions.lock().unwrap().get_mut(&server_id) {
-                        sess.errors.insert("metrics".into(), err.code);
+                        if sess.session_rev == fence.session_revision {
+                            sess.errors.insert("metrics".into(), err.code);
+                        }
                     }
                     next_metrics = tokio::time::Instant::now() + std::time::Duration::from_secs(30);
                     mgr.emit_change(&server_id);
@@ -96,61 +236,87 @@ pub(crate) async fn poll_loop(
 
         if tokio::time::Instant::now() >= next_workloads {
             next_workloads = tokio::time::Instant::now() + std::time::Duration::from_secs(30);
-            if let Some(lease) = lease_or_handle(&mgr, &server_id, &binding, &target.host_key, "workloads") {
+            if let Some(lease) = lease_or_handle(&mgr, &server_id, fence.session_revision, &binding, &target.host_key, "workloads") {
                 match collect_workloads(&binding, Some(&lease.path)).await {
                     Ok(sample)
                         if sample.identity.machine_id == target.machine_id
                             && sample.identity.host_key == target.host_key =>
                     {
+                        if !session_revision_matches(&mgr, &server_id, fence.session_revision) {
+                            return;
+                        }
+                        if !verify_collector_fence(mgr.store.db_path(), &fence).unwrap_or(false) {
+                            log_fence_discard("workloads", &server_id, &fence.asset_id, fence.identity_epoch, fence.profile_generation, fence.session_revision);
+                            mgr.disconnect_if_revision(&server_id, fence.session_revision);
+                            return;
+                        }
                         if let Some(sess) = mgr.sessions.lock().unwrap().get_mut(&server_id) {
+                            if sess.session_rev != fence.session_revision {
+                                return;
+                            }
                             sess.workloads = Some(sample);
                             sess.errors.remove("workloads");
                         }
                         mgr.emit_change(&server_id);
                     }
                     Ok(_) => {
-                        mgr.disconnect(&server_id);
+                        mgr.disconnect_if_revision(&server_id, fence.session_revision);
                         return;
                     }
                     Err(err) => {
                         if let Some(sess) = mgr.sessions.lock().unwrap().get_mut(&server_id) {
-                            sess.errors.insert("workloads".into(), err.code);
+                            if sess.session_rev == fence.session_revision {
+                                sess.errors.insert("workloads".into(), err.code);
+                            }
                         }
                         mgr.emit_change(&server_id);
                     }
                 }
-            } else if !mgr.sessions.lock().unwrap().contains_key(&server_id) {
+            } else if !session_revision_matches(&mgr, &server_id, fence.session_revision) {
                 return;
             }
         }
 
         if tokio::time::Instant::now() >= next_updates {
             next_updates = tokio::time::Instant::now() + std::time::Duration::from_secs(600);
-            if let Some(lease) = lease_or_handle(&mgr, &server_id, &binding, &target.host_key, "updates") {
+            if let Some(lease) = lease_or_handle(&mgr, &server_id, fence.session_revision, &binding, &target.host_key, "updates") {
                 match collect_updates(&binding, Some(&lease.path)).await {
                     Ok(sample)
                         if sample.identity.machine_id == target.machine_id
                             && sample.identity.host_key == target.host_key =>
                     {
+                        if !session_revision_matches(&mgr, &server_id, fence.session_revision) {
+                            return;
+                        }
+                        if !verify_collector_fence(mgr.store.db_path(), &fence).unwrap_or(false) {
+                            log_fence_discard("updates", &server_id, &fence.asset_id, fence.identity_epoch, fence.profile_generation, fence.session_revision);
+                            mgr.disconnect_if_revision(&server_id, fence.session_revision);
+                            return;
+                        }
                         if let Some(sess) = mgr.sessions.lock().unwrap().get_mut(&server_id) {
+                            if sess.session_rev != fence.session_revision {
+                                return;
+                            }
                             sess.updates = Some(sample);
                             sess.errors.remove("updates");
                         }
                         mgr.emit_change(&server_id);
                     }
                     Ok(_) => {
-                        mgr.disconnect(&server_id);
+                        mgr.disconnect_if_revision(&server_id, fence.session_revision);
                         return;
                     }
                     Err(err) => {
                         if let Some(sess) = mgr.sessions.lock().unwrap().get_mut(&server_id) {
-                            sess.errors.insert("updates".into(), err.code);
+                            if sess.session_rev == fence.session_revision {
+                                sess.errors.insert("updates".into(), err.code);
+                            }
                         }
                         next_updates = tokio::time::Instant::now() + std::time::Duration::from_secs(60);
                         mgr.emit_change(&server_id);
                     }
                 }
-            } else if !mgr.sessions.lock().unwrap().contains_key(&server_id) {
+            } else if !session_revision_matches(&mgr, &server_id, fence.session_revision) {
                 return;
             }
         }
@@ -168,6 +334,7 @@ pub(crate) async fn poll_loop(
 fn lease_or_handle(
     mgr: &ObservationManager,
     server_id: &str,
+    expected_rev: u64,
     binding: &SshAliasBinding,
     host_key: &str,
     area: &str,
@@ -176,12 +343,21 @@ fn lease_or_handle(
         Ok(lease) => Some(lease),
         Err(err) => {
             if err.code == "hostTrustRequired" {
-                mgr.disconnect(server_id);
+                mgr.disconnect_if_revision(server_id, expected_rev);
             } else {
-                if let Some(sess) = mgr.sessions.lock().unwrap().get_mut(server_id) {
-                    sess.errors.insert(area.into(), err.code);
+                let updated = if let Some(sess) = mgr.sessions.lock().unwrap().get_mut(server_id) {
+                    if sess.session_rev == expected_rev {
+                        sess.errors.insert(area.into(), err.code);
+                        true
+                    } else {
+                        false
+                    }
+                } else {
+                    false
+                };
+                if updated {
+                    mgr.emit_change(server_id);
                 }
-                mgr.emit_change(server_id);
             }
             None
         }

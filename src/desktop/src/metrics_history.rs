@@ -181,6 +181,83 @@ pub(crate) fn build_retention(metric_days: i64, buckets: i64, last: Option<Strin
     }
 }
 
+pub(crate) fn read_metric_history_on(
+    conn: &rusqlite::Connection,
+    server_id: &str,
+    generation: i64,
+) -> AppResult<Vec<MetricMinute>> {
+    let mut stmt = conn.prepare(
+        "SELECT boot_id, bucket_at, samples, cpu, cpu_samples, memory, memory_samples,
+                disk, disk_samples, uptime, uptime_samples
+         FROM metric_rollups WHERE server_id = ?1 AND generation = ?2 ORDER BY bucket_at DESC LIMIT 120",
+    )?;
+    let rows = stmt.query_map(rusqlite::params![server_id, generation], map_minute)?;
+    let mut out = Vec::new();
+    for r in rows {
+        out.push(r?);
+    }
+    out.reverse();
+    Ok(out)
+}
+
+pub(crate) fn read_metric_rollups_since_on(
+    conn: &rusqlite::Connection,
+    server_id: &str,
+    generation: i64,
+    since_prefix: &str,
+) -> AppResult<Vec<MetricMinute>> {
+    let mut stmt = conn.prepare(
+        "SELECT boot_id, bucket_at, samples, cpu, cpu_samples, memory, memory_samples,
+                disk, disk_samples, uptime, uptime_samples
+         FROM metric_rollups WHERE server_id = ?1 AND generation = ?2 AND bucket_at >= ?3
+         ORDER BY bucket_at ASC LIMIT 150000",
+    )?;
+    let rows = stmt.query_map(rusqlite::params![server_id, generation, since_prefix], map_minute)?;
+    let mut out = Vec::new();
+    for r in rows {
+        out.push(r?);
+    }
+    Ok(out)
+}
+
+pub(crate) fn run_retention_cleanup_days_on(
+    conn: &rusqlite::Connection,
+    metric_days: i64,
+) -> AppResult<RetentionStatus> {
+    let days = metric_days.clamp(7, 3650);
+    let cutoff_metrics = (Utc::now() - Duration::days(days)).to_rfc3339_opts(SecondsFormat::Secs, true);
+    let cutoff_ops = (Utc::now() - Duration::days(90)).to_rfc3339_opts(SecondsFormat::Secs, true);
+    conn.execute("DELETE FROM metric_rollups WHERE bucket_at < ?1", rusqlite::params![cutoff_metrics])?;
+    let now = Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true);
+    conn.execute(
+        "INSERT OR IGNORE INTO retired_changes (plan_id, operation_id, manifest_hash, binding_hash, retired_at)
+         SELECT plan_id, id, '', '', ?2 FROM operations
+         WHERE updated_at < ?1 AND status IN ('succeeded','failed','cancelled','invalidated')",
+        rusqlite::params![cutoff_ops, &now],
+    )?;
+    conn.execute(
+        "DELETE FROM operations WHERE updated_at < ?1 AND status IN ('succeeded','failed','cancelled','invalidated')",
+        rusqlite::params![cutoff_ops],
+    )?;
+    let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
+    let buckets: i64 = conn.query_row("SELECT COUNT(*) FROM metric_rollups", [], |r| r.get(0))?;
+    conn.execute("INSERT OR REPLACE INTO app_meta (key, value) VALUES ('last_cleanup_at', ?1)", rusqlite::params![&now])?;
+    Ok(build_retention(days, buckets, Some(now)))
+}
+
+pub(crate) fn retention_status_days_on(
+    conn: &rusqlite::Connection,
+    metric_days: i64,
+) -> AppResult<RetentionStatus> {
+    use rusqlite::OptionalExtension;
+    let days = metric_days.clamp(7, 3650);
+    let buckets: i64 = conn.query_row("SELECT COUNT(*) FROM metric_rollups", [], |r| r.get(0))?;
+    let last: Option<String> = conn
+        .query_row("SELECT value FROM app_meta WHERE key = 'last_cleanup_at'", [], |r| r.get(0))
+        .optional()?;
+    Ok(build_retention(days, buckets, last))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

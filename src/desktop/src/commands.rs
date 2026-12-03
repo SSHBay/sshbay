@@ -14,11 +14,34 @@ use std::sync::Arc;
 pub fn make_dispatch(state: Arc<AppState>) -> DispatchFn {
     Arc::new(move |cmd, args| {
         let state = state.clone();
-        Box::pin(async move { dispatch_command(state, &cmd, args).await })
+        Box::pin(async move {
+            dispatch_command_with_origin(state, &cmd, args, crate::extensions::CallerOrigin::WebAccess).await
+        })
     })
 }
 
 pub async fn dispatch_command(state: Arc<AppState>, cmd: &str, args: Value) -> AppResult<Value> {
+    dispatch_command_with_origin(state, cmd, args, crate::extensions::CallerOrigin::Desktop).await
+}
+
+pub async fn dispatch_command_with_origin(
+    state: Arc<AppState>,
+    cmd: &str,
+    args: Value,
+    origin: crate::extensions::CallerOrigin,
+) -> AppResult<Value> {
+    if origin == crate::extensions::CallerOrigin::WebAccess
+        && (crate::commands_assets::is_core_desktop_only_command(cmd)
+            || state.extensions.is_desktop_only_command(cmd))
+    {
+        return Err(AppError::forbidden(
+            "desktopOnlyCommand",
+            "Desktop-only operation is blocked in browser Web Access.",
+        ));
+    }
+    if let Some(res) = crate::commands_assets::dispatch_assets(state.clone(), cmd, args.clone()).await {
+        return res;
+    }
     if let Some(res) = crate::commands_extra::dispatch_extra(state.clone(), cmd, args.clone()).await {
         return res;
     }
@@ -117,15 +140,16 @@ pub async fn dispatch_command(state: Arc<AppState>, cmd: &str, args: Value) -> A
                 notes: Option<String>, ssh_options: Option<crate::storage_v3::ServerSshOptions>,
             }
             let input: Input = parse_args(args)?;
-            let created = state.store.add_server_with_direct(&input.display_name, &input.alias, input.direct)?;
-            let mut profile = apply_initial_shell(&state.store, created, input.interactive_shell)?;
+            let mut profile = state.store.add_server_with_direct(&input.display_name, &input.alias, input.direct)?;
             if let Some(updated) = crate::storage_v3::apply_optional_server_extras(
                 state.store.db_path(), &profile.id, input.notes.as_deref(), input.ssh_options.as_ref(),
             )? { profile = updated; }
+            profile = apply_initial_shell(&state.store, profile, input.interactive_shell)?;
             if let Some(tag) = input.tag.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
                 let _ = state.prefs.set_tag(&profile.id, tag);
             }
             state.emit("fleet-changed", json!({ "serverId": profile.id }));
+            state.emit("assets-changed", json!({ "serverId": profile.id }));
             Ok(serde_json::to_value(profile).unwrap_or(Value::Null))
         }
         "import_servers" => {
@@ -147,11 +171,11 @@ pub async fn dispatch_command(state: Arc<AppState>, cmd: &str, args: Value) -> A
             let mut skipped = Vec::new();
             for item in input.items {
                 match state.store.add_server_with_direct(&item.display_name, &item.alias, item.direct) {
-                    Ok(created) => {
-                        let mut prof = apply_initial_shell(&state.store, created, item.interactive_shell)?;
+                    Ok(mut prof) => {
                         if let Ok(Some(updated)) = crate::storage_v3::apply_optional_server_extras(
                             state.store.db_path(), &prof.id, item.notes.as_deref(), item.ssh_options.as_ref(),
                         ) { prof = updated; }
+                        prof = apply_initial_shell(&state.store, prof, item.interactive_shell)?;
                         if let Some(tag) = item.tag.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
                             let _ = state.prefs.set_tag(&prof.id, tag);
                         }
@@ -162,6 +186,7 @@ pub async fn dispatch_command(state: Arc<AppState>, cmd: &str, args: Value) -> A
             }
             if !imported.is_empty() {
                 state.emit("fleet-changed", json!({ "imported": imported.len() }));
+                state.emit("assets-changed", json!({}));
             }
             Ok(json!({ "imported": imported, "skipped": skipped }))
         }
@@ -174,16 +199,24 @@ pub async fn dispatch_command(state: Arc<AppState>, cmd: &str, args: Value) -> A
                 notes: Option<String>, ssh_options: Option<crate::storage_v3::ServerSshOptions>,
             }
             let input: Input = parse_args(args)?;
-            let (mut profile, alias_changed) = state.store.edit_server_with_direct(
-                &input.server_id, input.generation, &input.display_name, &input.alias, input.direct,
+            let (profile, teardown, affected_rdp) = crate::storage_v3::edit_server_atomic(
+                state.store.db_path(),
+                &input.server_id,
+                input.generation,
+                &input.display_name,
+                &input.alias,
+                input.direct,
+                input.notes.as_deref(),
+                input.ssh_options.as_ref(),
             )?;
-            if let Some(updated) = crate::storage_v3::apply_optional_server_extras(
-                state.store.db_path(), &profile.id, input.notes.as_deref(), input.ssh_options.as_ref(),
-            )? { profile = updated; }
-            if alias_changed {
+            if teardown {
                 state.teardown_server_sessions(&input.server_id);
+                for rid in affected_rdp {
+                    state.rdp.stop_for_profile(&rid);
+                }
             }
             state.emit("fleet-changed", json!({ "serverId": profile.id }));
+            state.emit("assets-changed", json!({ "serverId": profile.id }));
             Ok(serde_json::to_value(profile).unwrap_or(Value::Null))
         }
         "delete_server" => {
@@ -192,14 +225,21 @@ pub async fn dispatch_command(state: Arc<AppState>, cmd: &str, args: Value) -> A
             struct Input {
                 server_id: String,
                 generation: i64,
+                #[serde(default)]
+                dependent_rdp_action: Option<String>,
             }
             let input: Input = parse_args(args)?;
-            state.store.delete_server(&input.server_id, input.generation)?;
+            let strategy = crate::commands_assets::parse_dependent_rdp_strategy(input.dependent_rdp_action.as_deref())?;
+            let affected_rdp = state.store.delete_server_with_strategy(&input.server_id, input.generation, strategy)?;
             state.teardown_server_sessions(&input.server_id);
+            for rid in affected_rdp {
+                state.rdp.stop_for_profile(&rid);
+            }
             if let Some(app) = state.app_handle.get() {
                 state.windows.close_for_server(app, &input.server_id);
             }
             state.emit("fleet-changed", json!({ "serverId": input.server_id }));
+            state.emit("assets-changed", json!({ "serverId": input.server_id }));
             state.emit("rdp-profiles-changed", json!({ "serverId": input.server_id }));
             Ok(json!({ "deleted": true }))
         }
@@ -229,6 +269,7 @@ pub async fn dispatch_command(state: Arc<AppState>, cmd: &str, args: Value) -> A
                 state.transfers.cancel_for_server(&input.server_id);
             }
             state.emit("fleet-changed", json!({ "serverId": profile.id }));
+            state.emit("assets-changed", json!({ "serverId": profile.id }));
             Ok(serde_json::to_value(profile).unwrap_or(Value::Null))
         }
         "connect_server" => {
@@ -268,6 +309,7 @@ pub async fn dispatch_command(state: Arc<AppState>, cmd: &str, args: Value) -> A
                 updates: bool,
             }
             let input: Input = parse_args(args)?;
+            crate::asset_query::require_linux_server(state.store.db_path(), &input.server_id, "Telemetry refresh")?;
             state
                 .observations
                 .trigger_refresh(&input.server_id, input.metrics, input.workloads, input.updates);
@@ -381,58 +423,6 @@ pub async fn dispatch_command(state: Arc<AppState>, cmd: &str, args: Value) -> A
             .await?;
             Ok(serde_json::to_value(result).unwrap_or(Value::Null))
         }
-        "list_terminals" => Ok(serde_json::to_value(state.terminals.list()).unwrap_or(Value::Array(vec![]))),
-        "open_terminal" => {
-            #[derive(Deserialize)]
-            #[serde(rename_all = "camelCase")]
-            struct Input {
-                server_id: String,
-                generation: i64,
-                #[serde(default = "default_cols")]
-                cols: u16,
-                #[serde(default = "default_rows")]
-                rows: u16,
-            }
-            let input: Input = parse_args(args)?;
-            let info = state
-                .terminals
-                .open(&input.server_id, input.generation, input.cols, input.rows)
-                .await?;
-            Ok(serde_json::to_value(info).unwrap_or(Value::Null))
-        }
-        "terminal_write" => {
-            #[derive(Deserialize)]
-            #[serde(rename_all = "camelCase")]
-            struct Input {
-                session_id: String,
-                data: String,
-            }
-            let input: Input = parse_args(args)?;
-            state.terminals.write(&input.session_id, &input.data)?;
-            Ok(json!({ "ok": true }))
-        }
-        "terminal_resize" => {
-            #[derive(Deserialize)]
-            #[serde(rename_all = "camelCase")]
-            struct Input {
-                session_id: String,
-                cols: u16,
-                rows: u16,
-            }
-            let input: Input = parse_args(args)?;
-            state.terminals.resize(&input.session_id, input.cols, input.rows)?;
-            Ok(json!({ "ok": true }))
-        }
-        "close_terminal" => {
-            #[derive(Deserialize)]
-            #[serde(rename_all = "camelCase")]
-            struct Input {
-                session_id: String,
-            }
-            let input: Input = parse_args(args)?;
-            state.terminals.close(&input.session_id)?;
-            Ok(json!({ "closed": true }))
-        }
         _ => {
             if let Some(res) = state.extensions.dispatch(state.extension_context(), cmd, args).await {
                 res
@@ -457,8 +447,6 @@ fn apply_initial_shell(store: &crate::storage::Store, profile: crate::storage::S
 
 fn default_true() -> bool { true }
 fn default_lines() -> u16 { 60 }
-fn default_cols() -> u16 { 100 }
-fn default_rows() -> u16 { 30 }
 
 fn parse_args<T: for<'de> Deserialize<'de>>(args: Value) -> AppResult<T> {
     serde_json::from_value(args)

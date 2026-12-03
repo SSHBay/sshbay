@@ -142,6 +142,10 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> AppResult<()> {
     Err(last_err.unwrap_or_else(|| std::io::Error::other("atomic rename failed")).into())
 }
 
+pub fn is_reparse_point_meta(meta: &fs::Metadata) -> bool {
+    is_reparse_point(meta)
+}
+
 #[cfg(windows)]
 fn is_reparse_point(meta: &fs::Metadata) -> bool {
     use std::os::windows::fs::MetadataExt;

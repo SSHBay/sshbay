@@ -248,6 +248,37 @@ pub fn focus_process_window(pid: u32) -> bool {
 #[cfg(not(windows))]
 pub fn focus_process_window(_pid: u32) -> bool { false }
 
+pub(crate) fn pick_free_loopback_port() -> AppResult<u16> {
+    for _ in 0..8 {
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0))
+            .map_err(|e| AppError::unavailable("portBusy", format!("Could not allocate free local port: {e}")))?;
+        let port = listener
+            .local_addr()
+            .map_err(|e| AppError::unavailable("portBusy", format!("Could not read local port: {e}")))?
+            .port();
+        drop(listener);
+        if port >= 1024 {
+            return Ok(port);
+        }
+    }
+    Err(AppError::unavailable("portBusy", "Could not find a free local port >= 1024."))
+}
+
+pub(crate) fn describe_end_reason(reason: &str) -> &'static str {
+    match reason {
+        "window-closed" => "RDP window closed by operator",
+        "disconnected" => "Disconnected from SSHBay",
+        "tunnel-closed" => "Underlying SSH -L tunnel closed",
+        "server-disconnected" => "SSH bastion server disconnected",
+        "system-suspend" => "Windows suspended",
+        "app-exit" => "SSHBay closed",
+        "app-update" => "SSHBay updating",
+        "power-locked" => "Windows session locked",
+        "schema-recovery" => "Schema recovery shutdown",
+        _ => "Session ended",
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

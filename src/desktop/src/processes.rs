@@ -125,6 +125,7 @@ pub async fn inspect_process(
         return Err(AppError::bad_request("invalidPid", "PID must be >= 1."));
     }
     let profile = store.get_server(server_id)?;
+    crate::asset_query::require_linux_server(store.db_path(), server_id, "Process inspection")?;
     if !profile.access.view {
         return Err(AppError::forbidden("viewDenied", "View access is required."));
     }
@@ -150,6 +151,7 @@ pub async fn signal_process(
         .map(str::trim)
         .filter(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()));
     let profile = store.get_server(server_id)?;
+    crate::asset_query::require_linux_server(store.db_path(), server_id, "Process signaling")?;
     if let Some(gen) = generation {
         if profile.generation != gen {
             return Err(AppError::conflict("staleGeneration", "The server profile has changed."));

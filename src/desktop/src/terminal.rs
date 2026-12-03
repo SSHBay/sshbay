@@ -32,17 +32,23 @@ pub struct TerminalSessionInfo {
     pub close_on_exit: String,
 }
 
-fn build_default_dir_command(dir: &str) -> String {
+pub fn build_default_dir_command_for_os(dir: &str, os_family: &str) -> Option<String> {
+    if !matches!(os_family, "linux" | "macos") {
+        return None;
+    }
     let trimmed = dir.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
     if trimmed == "~" {
-        return "cd -- \"$HOME\" 2>/dev/null || true; exec \"${SHELL:-/bin/sh}\" -l".into();
+        return Some("cd -- \"$HOME\" 2>/dev/null || true; exec \"${SHELL:-/bin/sh}\" -l".into());
     }
     if let Some(rest) = trimmed.strip_prefix("~/") {
         let escaped = rest.replace('\'', "'\\''");
-        return format!("cd -- \"$HOME\"/'{escaped}' 2>/dev/null || true; exec \"${{SHELL:-/bin/sh}}\" -l");
+        return Some(format!("cd -- \"$HOME\"/'{escaped}' 2>/dev/null || true; exec \"${{SHELL:-/bin/sh}}\" -l"));
     }
     let escaped = trimmed.replace('\'', "'\\''");
-    format!("cd -- '{escaped}' 2>/dev/null || true; exec \"${{SHELL:-/bin/sh}}\" -l")
+    Some(format!("cd -- '{escaped}' 2>/dev/null || true; exec \"${{SHELL:-/bin/sh}}\" -l"))
 }
 
 struct ActiveTerminal {
@@ -194,7 +200,11 @@ impl TerminalManager {
         if let Some(rc) = remote_cmd {
             cmd.arg(rc);
         } else if let Some(ref dir) = profile.ssh_options.default_remote_dir {
-            cmd.arg(build_default_dir_command(dir));
+            let os_fam = crate::asset_query::get_server_os_family(self.store.db_path(), server_id)
+                .unwrap_or_else(|_| "unknown".into());
+            if let Some(cd_cmd) = build_default_dir_command_for_os(dir, &os_fam) {
+                cmd.arg(cd_cmd);
+            }
         }
         cmd.env_remove("SSH_ASKPASS");
         cmd.env_remove("SSH_SK_PROVIDER");

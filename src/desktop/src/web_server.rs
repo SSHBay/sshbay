@@ -215,6 +215,12 @@ impl WebAccessManager {
         let _ = self.stop_inner();
     }
 
+    pub async fn stop_and_wait(&self, timeout: std::time::Duration) {
+        if let Some(handle) = self.stop_inner() {
+            let _ = tokio::time::timeout(timeout, handle).await;
+        }
+    }
+
     fn stop_inner(&self) -> Option<tokio::task::JoinHandle<()>> {
         if let Some(srv) = self.state.lock().unwrap().running.take() {
             let _ = srv.stop_tx.send(true);

@@ -130,13 +130,15 @@ pub struct RdpStore {
 
 impl RdpStore {
     pub fn open(db_path: impl AsRef<Path>) -> AppResult<Self> {
-        let store = Self { db_path: db_path.as_ref().to_path_buf() };
+        let path = db_path.as_ref().to_path_buf();
+        crate::storage_v4::ensure_v4_initialized(&path)?;
+        let store = Self { db_path: path };
         let conn = store.conn()?;
         ensure_rdp_schema(&conn)?;
         Ok(store)
     }
 
-    fn conn(&self) -> AppResult<Connection> {
+    fn conn(&self) -> AppResult<crate::storage_backup::ManagedConn> {
         crate::storage_v3::open_hardened_connection(&self.db_path)
     }
 
@@ -168,10 +170,21 @@ impl RdpStore {
     }
 
     pub fn save_profile(&self, id: Option<&str>, input: RdpProfileInput) -> AppResult<RdpProfile> {
+        Ok(self.save_profile_with_change(id, input)?.0)
+    }
+
+    /// Creates or updates an RDP profile atomically alongside its `asset_transports` binding.
+    /// Returns `(profile, routing_or_identity_changed)` so callers can tear down active RDP sessions.
+    pub fn save_profile_with_change(
+        &self,
+        id: Option<&str>,
+        input: RdpProfileInput,
+    ) -> AppResult<(RdpProfile, bool)> {
         let v = validate_rdp_input(input)?;
-        let conn = self.conn()?;
+        let mut conn = self.conn()?;
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         if let Some(ref sid) = v.bastion_server_id {
-            let exists: Option<i32> = conn
+            let exists: Option<i32> = tx
                 .query_row("SELECT 1 FROM servers WHERE id = ?1", params![sid], |r| r.get(0))
                 .optional()?;
             if exists.is_none() {
@@ -179,7 +192,7 @@ impl RdpStore {
             }
         }
         if let Some(ref ident_id) = v.identity_profile_id {
-            let kind: Option<String> = conn
+            let kind: Option<String> = tx
                 .query_row("SELECT kind FROM identity_profiles WHERE id = ?1", params![ident_id], |r| r.get(0))
                 .optional()?;
             if kind.as_deref() != Some("rdp") {
@@ -187,8 +200,13 @@ impl RdpStore {
             }
         }
         let now = Utc::now().to_rfc3339();
-        let target_id = if let Some(existing_id) = id.map(str::trim).filter(|s| !s.is_empty()) {
-            let updated = conn.execute(
+        let (target_id, cred_or_meta_changed) = if let Some(existing_id) = id.map(str::trim).filter(|s| !s.is_empty()) {
+            let prev_sql = format!("SELECT {RDP_SELECT_COLUMNS} FROM rdp_profiles WHERE id = ?1");
+            let prev = tx
+                .query_row(&prev_sql, params![existing_id], map_rdp_row)
+                .optional()?
+                .ok_or_else(|| AppError::not_found("rdpProfileNotFound", "RDP profile not found."))?;
+            tx.execute(
                 "UPDATE rdp_profiles SET
                     name=?1, bastion_server_id=?2, target_host=?3, target_port=?4, local_port=?5,
                     username=?6, domain=?7, screen_mode=?8, width=?9, height=?10,
@@ -204,16 +222,16 @@ impl RdpStore {
                     i32::from(v.restricted_admin), i32::from(v.admin_session), i32::from(v.clipboard),
                     v.audio_playback, i32::from(v.microphone), i32::from(v.printers), i32::from(v.smartcards),
                     v.keyboard_hook, i32::from(v.drive_redirection), v.experience_profile,
-                    i32::from(v.auto_reconnect), v.notes, v.identity_profile_id, now, existing_id
+                    i32::from(v.auto_reconnect), v.notes, v.identity_profile_id, &now, existing_id
                 ],
             )?;
-            if updated == 0 {
-                return Err(AppError::not_found("rdpProfileNotFound", "RDP profile not found."));
-            }
-            existing_id.to_string()
+            let extra_changed = prev.identity_profile_id != v.identity_profile_id
+                || prev.username != v.username
+                || prev.domain != v.domain;
+            (existing_id.to_string(), extra_changed)
         } else {
             let new_id = Uuid::new_v4().to_string();
-            conn.execute(
+            tx.execute(
                 "INSERT INTO rdp_profiles (
                     id, name, bastion_server_id, target_host, target_port, local_port,
                     username, domain, screen_mode, width, height,
@@ -232,17 +250,47 @@ impl RdpStore {
                     i32::from(v.restricted_admin), i32::from(v.admin_session), i32::from(v.clipboard),
                     v.audio_playback, i32::from(v.microphone), i32::from(v.printers), i32::from(v.smartcards),
                     v.keyboard_hook, i32::from(v.drive_redirection), v.experience_profile,
-                    i32::from(v.auto_reconnect), v.notes, v.identity_profile_id, now, now
+                    i32::from(v.auto_reconnect), v.notes, v.identity_profile_id, &now, &now
                 ],
             )?;
-            new_id
+            (new_id, false)
         };
-        self.get_profile(&target_id)
+        let hash_changed = crate::asset_sync::sync_rdp_transport_on(
+            &tx,
+            &target_id,
+            &v.name,
+            &v.target_host,
+            v.target_port,
+            v.bastion_server_id.as_deref(),
+            v.notes.as_deref(),
+            &now,
+        )?;
+        let sql = format!("SELECT {RDP_SELECT_COLUMNS} FROM rdp_profiles WHERE id = ?1");
+        let saved = tx.query_row(&sql, params![&target_id], map_rdp_row)?;
+        tx.commit()?;
+        Ok((saved, hash_changed || cred_or_meta_changed))
     }
 
     pub fn delete_profile(&self, id: &str) -> AppResult<bool> {
-        let conn = self.conn()?;
-        let deleted = conn.execute("DELETE FROM rdp_profiles WHERE id = ?1", params![id])?;
+        let mut conn = self.conn()?;
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let prior: Option<(String, i32)> = tx
+            .query_row(
+                "SELECT asset_id, is_primary FROM asset_transports WHERE rdp_profile_id = ?1 AND transport_kind = 'rdp'",
+                params![id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        let deleted = tx.execute("DELETE FROM rdp_profiles WHERE id = ?1", params![id])?;
+        if deleted > 0 {
+            if let Some((aid, was_primary)) = prior {
+                if was_primary != 0 {
+                    let now = Utc::now().to_rfc3339();
+                    let _ = crate::asset_sync::ensure_primary_transport_on(&tx, &aid, "rdp", &now)?;
+                }
+            }
+        }
+        tx.commit()?;
         Ok(deleted > 0)
     }
 }

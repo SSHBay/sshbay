@@ -2,9 +2,15 @@ pub mod acl;
 pub mod action_reconcile;
 pub mod action_types;
 pub mod actions;
+pub mod asset_backup;
+pub mod asset_model;
+pub mod asset_query;
+pub mod asset_store;
+pub mod asset_sync;
 pub mod backup;
 pub mod backup_import;
 pub mod checks;
+pub mod collector_fence;
 pub mod collector_scripts;
 pub mod collectors;
 pub mod commander_local;
@@ -15,6 +21,7 @@ pub mod commander_stream;
 pub mod commander_transfer;
 pub mod commander_types;
 pub mod commands;
+pub mod commands_assets;
 pub mod commands_commander;
 pub mod commands_extra;
 pub mod commands_tools;
@@ -51,13 +58,17 @@ pub mod ssh_discovery_include;
 pub mod ssh_hostkey;
 pub mod ssh_identities;
 pub mod ssh_kex;
+pub mod ssh_os_probe;
 pub mod ssh_proxyjump;
 pub mod ssh_proxyjump_cmd;
 pub mod ssh_win32_verify;
 pub mod state;
 pub mod storage;
+pub mod storage_backup;
+pub mod storage_barrier;
 pub mod storage_schema;
 pub mod storage_v3;
+pub mod storage_v4;
 pub mod system_inspect;
 pub mod system_inspect_script;
 pub mod terminal;
@@ -175,12 +186,20 @@ pub fn run_with_context(
             });
 
             let state_ret = app_state.clone();
-            tauri::async_runtime::spawn(async move {
+            let mut cancel_rx = app_state.bg_tasks.subscribe_cancel();
+            app_state.bg_tasks.spawn_tracked(async move {
                 let mut ticker = tokio::time::interval(std::time::Duration::from_secs(300));
                 loop {
-                    ticker.tick().await;
-                    let days = state_ret.extensions.metric_retention_days(&state_ret.extension_context());
-                    let _ = state_ret.store.run_retention_cleanup_days(days);
+                    tokio::select! {
+                        _ = cancel_rx.changed() => {
+                            if *cancel_rx.borrow() { break; }
+                        }
+                        _ = ticker.tick() => {
+                            if *cancel_rx.borrow() { break; }
+                            let days = state_ret.extensions.metric_retention_days(&state_ret.extension_context());
+                            let _ = state_ret.store.run_retention_cleanup_days(days);
+                        }
+                    }
                 }
             });
 

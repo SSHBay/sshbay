@@ -39,6 +39,10 @@ pub struct WorkspaceBackupImportResult {
     pub checks_imported: usize,
     #[serde(default)]
     pub hotlist_imported: usize,
+    #[serde(default)]
+    pub assets_imported: usize,
+    #[serde(default)]
+    pub assets_updated: usize,
     pub stripped_secret_fields: usize,
 }
 
@@ -120,6 +124,14 @@ pub fn import_workspace_backup_selective(
     if sections.commander_hotlist {
         if let Some(harr) = obj.get("commanderHotlist").and_then(Value::as_array) {
             res.hotlist_imported = import_commander_hotlist(db_path, harr);
+        }
+    }
+
+    if sections.assets {
+        if let Some(aarr) = obj.get("assets").and_then(Value::as_array) {
+            let (imp, upd) = crate::asset_backup::import_assets_section(db_path, aarr, update_existing)?;
+            res.assets_imported = imp;
+            res.assets_updated = upd;
         }
     }
 
@@ -331,16 +343,11 @@ fn apply_server_meta(
     prefs: &WorkspacePrefs,
     db_path: &Path,
     server_id: &str,
-    generation: i64,
-    policy_revision: i64,
+    mut generation: i64,
+    mut policy_revision: i64,
     eobj: &Map<String, Value>,
     ident_map: &HashMap<(String, String), String>,
 ) {
-    if let Some(acc_val) = eobj.get("access") {
-        if let Ok(acc) = serde_json::from_value::<ServerAccess>(acc_val.clone()) {
-            let _ = store.set_access(server_id, generation, policy_revision, acc);
-        }
-    }
     if let Some(notes) = eobj.get("notes").and_then(Value::as_str) {
         let _ = set_server_notes(db_path, server_id, notes);
     }
@@ -354,7 +361,15 @@ fn apply_server_meta(
         if let Some(iname) = so.get("identityProfileName").and_then(Value::as_str) {
             opts.identity_profile_id = ident_map.get(&("ssh".into(), iname.trim().to_ascii_lowercase())).cloned();
         }
-        let _ = set_server_ssh_options(db_path, server_id, &opts);
+        if let Ok(updated) = set_server_ssh_options(db_path, server_id, &opts) {
+            generation = updated.generation;
+            policy_revision = updated.policy_revision;
+        }
+    }
+    if let Some(acc_val) = eobj.get("access") {
+        if let Ok(acc) = serde_json::from_value::<ServerAccess>(acc_val.clone()) {
+            let _ = store.set_access(server_id, generation, policy_revision, acc);
+        }
     }
 }
 

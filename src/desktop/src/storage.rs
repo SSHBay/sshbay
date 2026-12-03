@@ -4,12 +4,19 @@ pub use crate::ssh_discovery::DirectSshConfig;
 pub use crate::storage_schema::{
     MetricMinute, RetentionStatus, ServerAccess, ServerProfile, VerifiedTarget,
 };
-use crate::acl::ensure_private_file;
+use crate::asset_model::{
+    bind_or_check_target_fenced_on, create_asset_for_new_ssh_on, ensure_primary_transport_on,
+    handle_dependent_rdp_on_server_delete, sync_ssh_transport_after_change_on,
+    DependentRdpStrategy, ProbedOsMetadata,
+};
 use crate::error::{AppError, AppResult};
-use crate::metrics_history::{build_retention, map_minute};
+use crate::metrics_history::{
+    read_metric_history_on, read_metric_rollups_since_on, retention_status_days_on,
+    run_retention_cleanup_days_on,
+};
+use crate::storage_backup::ManagedConn;
 use crate::storage_schema::{
-    import_legacy_profiles_if_empty, init_schema, map_server_row,
-    validate_direct_opt, validate_profile_input, MAX_SERVERS,
+    map_server_row, validate_direct_opt, validate_profile_input, MAX_SERVERS,
 };
 use chrono::Utc;
 use rusqlite::{params, Connection, OptionalExtension};
@@ -23,23 +30,15 @@ pub struct Store {
 impl Store {
     pub fn open(path: impl AsRef<Path>) -> AppResult<Self> {
         let path = path.as_ref().to_path_buf();
-        ensure_private_file(&path)?;
-        let raw = path.to_string_lossy();
-        for suffix in ["-wal", "-shm"] {
-            ensure_private_file(Path::new(&format!("{raw}{suffix}")))?;
-        }
-        let store = Self { path };
-        let conn = store.conn()?;
-        init_schema(&conn)?;
-        import_legacy_profiles_if_empty(&conn)?;
-        Ok(store)
+        crate::storage_v4::open_store_v4(&path)?;
+        Ok(Self { path })
     }
 
     pub fn db_path(&self) -> &Path {
         &self.path
     }
 
-    fn conn(&self) -> AppResult<Connection> {
+    fn conn(&self) -> AppResult<ManagedConn> {
         crate::storage_v3::open_hardened_connection(&self.path)
     }
 
@@ -105,6 +104,7 @@ impl Store {
         )?;
         tx.execute("INSERT OR REPLACE INTO app_meta (key, value) VALUES ('seeded_default', '1')", [])?;
         let created = Self::fetch_server_on(&tx, &id)?;
+        create_asset_for_new_ssh_on(&tx, &created, &now)?;
         tx.commit()?;
         Ok(created)
     }
@@ -122,6 +122,18 @@ impl Store {
         alias: &str,
         direct: Option<DirectSshConfig>,
     ) -> AppResult<(ServerProfile, bool)> {
+        let (updated, changed, _) = self.edit_server_with_direct_and_affected(id, generation, display_name, alias, direct)?;
+        Ok((updated, changed))
+    }
+
+    pub fn edit_server_with_direct_and_affected(
+        &self,
+        id: &str,
+        generation: i64,
+        display_name: &str,
+        alias: &str,
+        direct: Option<DirectSshConfig>,
+    ) -> AppResult<(ServerProfile, bool, Vec<String>)> {
         let (name, alias) = validate_profile_input(display_name, alias)?;
         let direct = validate_direct_opt(direct)?;
         let mut conn = self.conn()?;
@@ -154,8 +166,9 @@ impl Store {
             return Err(AppError::conflict("staleGeneration", "The server profile has changed."));
         }
         let updated = Self::fetch_server_on(&tx, id)?;
+        let affected_rdp = sync_ssh_transport_after_change_on(&tx, &updated, target_changed, &now)?;
         tx.commit()?;
-        Ok((updated, target_changed))
+        Ok((updated, target_changed, affected_rdp))
     }
 
     pub fn set_access(&self, id: &str, generation: i64, policy_revision: i64, access: ServerAccess) -> AppResult<ServerProfile> {
@@ -186,55 +199,99 @@ impl Store {
     }
 
     pub fn bind_or_check_target(&self, id: &str, target: &VerifiedTarget) -> AppResult<(ServerProfile, bool)> {
+        let (updated, changed, _) = self.bind_or_check_target_fenced(id, None, None, target, None)?;
+        Ok((updated, changed))
+    }
+
+    pub fn bind_or_check_target_with_fence(
+        &self,
+        id: &str,
+        expected_fence: Option<&crate::collector_fence::CollectorFence>,
+        target: &VerifiedTarget,
+        probed_os: Option<&ProbedOsMetadata>,
+    ) -> AppResult<crate::asset_sync::BindTargetFullResult> {
         let mut conn = self.conn()?;
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        let current = Self::fetch_server_on(&tx, id)?;
-        let now = Utc::now().to_rfc3339();
-        if let Some(existing) = &current.target {
-            if existing != target {
-                tx.execute(
-                    "UPDATE servers SET generation=generation+1, policy_revision=policy_revision+1,
-                     access_guided=0, access_shell=0,
-                     target_host_key=?1, target_machine_id=?2, target_account=?3, target_endpoint=?4,
-                     updated_at=?5 WHERE id=?6 AND generation=?7",
-                    params![&target.host_key, &target.machine_id, &target.account, &target.endpoint, &now, id, current.generation],
-                )?;
-                let updated = Self::fetch_server_on(&tx, id)?;
-                tx.commit()?;
-                return Ok((updated, true));
-            }
-            return Ok((current, false));
-        }
-        tx.execute(
-            "UPDATE servers SET target_host_key=?1, target_machine_id=?2, target_account=?3, target_endpoint=?4,
-             updated_at=?5 WHERE id=?6 AND target_host_key IS NULL",
-            params![&target.host_key, &target.machine_id, &target.account, &target.endpoint, &now, id],
+        let result = crate::asset_sync::bind_or_check_target_with_fence_on(
+            &tx,
+            id,
+            expected_fence,
+            None,
+            None,
+            target,
+            probed_os,
         )?;
-        let updated = Self::fetch_server_on(&tx, id)?;
         tx.commit()?;
-        Ok((updated, false))
+        Ok(result)
+    }
+
+    pub fn bind_or_check_target_fenced(
+        &self,
+        id: &str,
+        expected_generation: Option<i64>,
+        expected_hash: Option<&str>,
+        target: &VerifiedTarget,
+        probed_os: Option<&ProbedOsMetadata>,
+    ) -> AppResult<(ServerProfile, bool, bool)> {
+        let mut conn = self.conn()?;
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let result = bind_or_check_target_fenced_on(
+            &tx,
+            id,
+            expected_generation,
+            expected_hash,
+            target,
+            probed_os,
+        )?;
+        tx.commit()?;
+        Ok(result)
     }
 
     pub fn delete_server(&self, id: &str, generation: i64) -> AppResult<()> {
+        let _ = self.delete_server_with_strategy(id, generation, DependentRdpStrategy::BlockIfDependent)?;
+        Ok(())
+    }
+
+    /// Deletes an SSH server with explicit bastion-dependent RDP handling and transactional
+    /// primary-sibling promotion (`ORDER BY created_at ASC, id ASC LIMIT 1`).
+    pub fn delete_server_with_strategy(
+        &self,
+        id: &str,
+        generation: i64,
+        strategy: DependentRdpStrategy,
+    ) -> AppResult<Vec<String>> {
         let mut conn = self.conn()?;
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let current = Self::fetch_server_on(&tx, id)?;
         if current.generation != generation {
             return Err(AppError::conflict("staleGeneration", "The server profile has changed. Reload the server list."));
         }
+        let now = Utc::now().to_rfc3339();
+        let affected_rdp = handle_dependent_rdp_on_server_delete(&tx, id, strategy, &now)?;
+        let prior_transport: Option<(String, i32)> = tx
+            .query_row(
+                "SELECT asset_id, is_primary FROM asset_transports WHERE ssh_server_id = ?1 AND transport_kind = 'ssh'",
+                params![id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
         tx.execute("DELETE FROM metric_rollups WHERE server_id = ?1", params![id])?;
         tx.execute("DELETE FROM checks_config WHERE server_id = ?1", params![id])?;
         tx.execute("DELETE FROM operations WHERE server_id = ?1", params![id])?;
         tx.execute("DELETE FROM server_tags WHERE server_id = ?1", params![id])?;
         tx.execute("DELETE FROM tunnel_presets WHERE server_id = ?1", params![id])?;
-        tx.execute("DELETE FROM rdp_profiles WHERE bastion_server_id = ?1", params![id])?;
         let deleted = tx.execute("DELETE FROM servers WHERE id = ?1 AND generation = ?2", params![id, generation])?;
         if deleted != 1 {
             return Err(AppError::conflict("staleGeneration", "The server profile has changed."));
         }
+        if let Some((aid, was_primary)) = prior_transport {
+            if was_primary != 0 {
+                let _ = ensure_primary_transport_on(&tx, &aid, "ssh", &now)?;
+            }
+        }
         tx.execute("INSERT OR REPLACE INTO app_meta (key, value) VALUES ('seeded_default', '1')", [])?;
         tx.commit()?;
-        Ok(())
+        Ok(affected_rdp)
     }
 
     pub fn retire_change(&self, plan_id: &str, operation_id: &str, manifest_hash: &str, binding_hash: &str) -> AppResult<()> {
@@ -321,34 +378,12 @@ impl Store {
 
     pub fn read_metric_history(&self, server_id: &str, generation: i64) -> AppResult<Vec<MetricMinute>> {
         let conn = self.conn()?;
-        let mut stmt = conn.prepare(
-            "SELECT boot_id, bucket_at, samples, cpu, cpu_samples, memory, memory_samples,
-                    disk, disk_samples, uptime, uptime_samples
-             FROM metric_rollups WHERE server_id = ?1 AND generation = ?2 ORDER BY bucket_at DESC LIMIT 120",
-        )?;
-        let rows = stmt.query_map(params![server_id, generation], map_minute)?;
-        let mut out = Vec::new();
-        for r in rows {
-            out.push(r?);
-        }
-        out.reverse();
-        Ok(out)
+        read_metric_history_on(&conn, server_id, generation)
     }
 
     pub fn read_metric_rollups_since(&self, server_id: &str, generation: i64, since_prefix: &str) -> AppResult<Vec<MetricMinute>> {
         let conn = self.conn()?;
-        let mut stmt = conn.prepare(
-            "SELECT boot_id, bucket_at, samples, cpu, cpu_samples, memory, memory_samples,
-                    disk, disk_samples, uptime, uptime_samples
-             FROM metric_rollups WHERE server_id = ?1 AND generation = ?2 AND bucket_at >= ?3
-             ORDER BY bucket_at ASC LIMIT 150000",
-        )?;
-        let rows = stmt.query_map(params![server_id, generation, since_prefix], map_minute)?;
-        let mut out = Vec::new();
-        for r in rows {
-            out.push(r?);
-        }
-        Ok(out)
+        read_metric_rollups_since_on(&conn, server_id, generation, since_prefix)
     }
 
     pub fn read_checks_json(&self, server_id: &str) -> AppResult<Option<String>> {
@@ -374,26 +409,8 @@ impl Store {
     }
 
     pub fn run_retention_cleanup_days(&self, metric_days: i64) -> AppResult<RetentionStatus> {
-        let days = metric_days.clamp(7, 3650);
         let conn = self.conn()?;
-        let cutoff_metrics = (Utc::now() - chrono::Duration::days(days)).to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
-        let cutoff_ops = (Utc::now() - chrono::Duration::days(90)).to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
-        conn.execute("DELETE FROM metric_rollups WHERE bucket_at < ?1", params![cutoff_metrics])?;
-        let now = Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
-        conn.execute(
-            "INSERT OR IGNORE INTO retired_changes (plan_id, operation_id, manifest_hash, binding_hash, retired_at)
-             SELECT plan_id, id, '', '', ?2 FROM operations
-             WHERE updated_at < ?1 AND status IN ('succeeded','failed','cancelled','invalidated')",
-            params![cutoff_ops, &now],
-        )?;
-        conn.execute(
-            "DELETE FROM operations WHERE updated_at < ?1 AND status IN ('succeeded','failed','cancelled','invalidated')",
-            params![cutoff_ops],
-        )?;
-        let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
-        let buckets: i64 = conn.query_row("SELECT COUNT(*) FROM metric_rollups", [], |r| r.get(0))?;
-        conn.execute("INSERT OR REPLACE INTO app_meta (key, value) VALUES ('last_cleanup_at', ?1)", params![&now])?;
-        Ok(build_retention(days, buckets, Some(now)))
+        run_retention_cleanup_days_on(&conn, metric_days)
     }
 
     pub fn retention_status(&self) -> AppResult<RetentionStatus> {
@@ -401,13 +418,8 @@ impl Store {
     }
 
     pub fn retention_status_days(&self, metric_days: i64) -> AppResult<RetentionStatus> {
-        let days = metric_days.clamp(7, 3650);
         let conn = self.conn()?;
-        let buckets: i64 = conn.query_row("SELECT COUNT(*) FROM metric_rollups", [], |r| r.get(0))?;
-        let last: Option<String> = conn
-            .query_row("SELECT value FROM app_meta WHERE key = 'last_cleanup_at'", [], |r| r.get(0))
-            .optional()?;
-        Ok(build_retention(days, buckets, last))
+        retention_status_days_on(&conn, metric_days)
     }
 
     pub fn schema_version(&self) -> AppResult<i32> {

@@ -267,6 +267,7 @@ pub async fn run_container_action(
     action: &str,
 ) -> AppResult<Value> {
     let profile = store.get_server(server_id)?;
+    crate::asset_query::require_linux_server(store.db_path(), server_id, "Container management")?;
     if let Some(gen) = generation {
         if profile.generation != gen {
             return Err(AppError::conflict("staleGeneration", "The server profile has changed."));
@@ -298,6 +299,7 @@ pub async fn run_container_action(
 
 fn require_view(store: &Store, server_id: &str) -> AppResult<()> {
     let p = store.get_server(server_id)?;
+    crate::asset_query::require_linux_server(store.db_path(), server_id, "Container management")?;
     if !p.access.view {
         return Err(AppError::forbidden("viewDenied", "View access is required."));
     }

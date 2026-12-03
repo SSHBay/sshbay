@@ -117,6 +117,7 @@ pub async fn run_compose_action(
     action: &str,
 ) -> AppResult<Value> {
     let profile = store.get_server(server_id)?;
+    crate::asset_query::require_linux_server(store.db_path(), server_id, "Compose stack actions")?;
     if let Some(gen) = generation {
         if profile.generation != gen {
             return Err(AppError::conflict("staleGeneration", "The server profile has changed."));

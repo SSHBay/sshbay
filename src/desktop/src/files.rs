@@ -63,6 +63,7 @@ pub async fn list_remote_dir(
 ) -> AppResult<RemoteDirListing> {
     let path = validate_remote_path(raw_path)?;
     let profile = store.get_server(server_id)?;
+    crate::asset_query::require_linux_server(store.db_path(), server_id, "Remote file browser")?;
     if !profile.access.view {
         return Err(AppError::forbidden("viewDenied", "View access is required to browse files."));
     }
@@ -139,6 +140,7 @@ pub async fn preview_remote_file(
 ) -> AppResult<RemoteFilePreview> {
     let path = validate_remote_path(raw_path)?;
     let profile = store.get_server(server_id)?;
+    crate::asset_query::require_linux_server(store.db_path(), server_id, "Remote file browser")?;
     if !profile.access.view {
         return Err(AppError::forbidden("viewDenied", "View access is required to read files."));
     }

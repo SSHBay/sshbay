@@ -155,10 +155,22 @@ pub fn set_server_ssh_options(
     server_id: &str,
     opts: &ServerSshOptions,
 ) -> AppResult<ServerProfile> {
+    Ok(set_server_ssh_options_with_change(db_path, server_id, opts)?.0)
+}
+
+/// Updates per-server SSH options atomically. If `identity_profile_id` changes, clears stale
+/// `servers.target_*`, bumps `generation`/`policy_revision`/`identity_epoch`, recomputes
+/// `bound_target_hash` (including bastion-dependent RDP rows), and returns `(profile, changed, affected_rdp_ids)`.
+pub fn set_server_ssh_options_with_change(
+    db_path: &Path,
+    server_id: &str,
+    opts: &ServerSshOptions,
+) -> AppResult<(ServerProfile, bool, Vec<String>)> {
     let clean = validate_server_ssh_options(opts)?;
-    let conn = open_hardened_connection(db_path)?;
+    let mut conn = open_hardened_connection(db_path)?;
+    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     if let Some(ref id_ref) = clean.identity_profile_id {
-        let valid: Option<String> = conn
+        let valid: Option<String> = tx
             .query_row(
                 "SELECT kind FROM identity_profiles WHERE id = ?1",
                 params![id_ref],
@@ -172,29 +184,58 @@ pub fn set_server_ssh_options(
             ));
         }
     }
-    let now = chrono::Utc::now().to_rfc3339();
-    let updated = conn.execute(
-        "UPDATE servers
-         SET close_on_exit = ?1, keepalive_interval = ?2, default_remote_dir = ?3,
-             mac_address = ?4, identity_profile_id = ?5, updated_at = ?6
-         WHERE id = ?7",
-        params![
-            clean.close_on_exit,
-            i64::from(clean.keepalive_interval),
-            clean.default_remote_dir,
-            clean.mac_address,
-            clean.identity_profile_id,
-            now,
-            server_id
-        ],
-    )?;
-    if updated == 0 {
-        return Err(AppError::not_found("serverNotFound", "Server profile not found."));
-    }
-    let sql = format!("SELECT {SERVER_SELECT_COLUMNS} FROM servers WHERE id = ?1");
-    conn.query_row(&sql, params![server_id], crate::storage_schema::map_server_row)
+    let select_sql = format!("SELECT {SERVER_SELECT_COLUMNS} FROM servers WHERE id = ?1");
+    let current = tx
+        .query_row(&select_sql, params![server_id], crate::storage_schema::map_server_row)
         .optional()?
-        .ok_or_else(|| AppError::not_found("serverNotFound", "Server profile not found."))
+        .ok_or_else(|| AppError::not_found("serverNotFound", "Server profile not found."))?;
+    let ident_changed = current.ssh_options.identity_profile_id != clean.identity_profile_id;
+    let now = chrono::Utc::now().to_rfc3339();
+    if ident_changed {
+        tx.execute(
+            "UPDATE servers
+             SET close_on_exit = ?1, keepalive_interval = ?2, default_remote_dir = ?3,
+                 mac_address = ?4, identity_profile_id = ?5,
+                 generation = generation + 1, policy_revision = policy_revision + 1,
+                 access_guided = 0, access_shell = 0,
+                 target_host_key = NULL, target_machine_id = NULL, target_account = NULL, target_endpoint = NULL,
+                 updated_at = ?6
+             WHERE id = ?7",
+            params![
+                clean.close_on_exit,
+                i64::from(clean.keepalive_interval),
+                clean.default_remote_dir,
+                clean.mac_address,
+                clean.identity_profile_id,
+                &now,
+                server_id
+            ],
+        )?;
+    } else {
+        tx.execute(
+            "UPDATE servers
+             SET close_on_exit = ?1, keepalive_interval = ?2, default_remote_dir = ?3,
+                 mac_address = ?4, identity_profile_id = ?5, updated_at = ?6
+             WHERE id = ?7",
+            params![
+                clean.close_on_exit,
+                i64::from(clean.keepalive_interval),
+                clean.default_remote_dir,
+                clean.mac_address,
+                clean.identity_profile_id,
+                &now,
+                server_id
+            ],
+        )?;
+    }
+    let updated = tx
+        .query_row(&select_sql, params![server_id], crate::storage_schema::map_server_row)
+        .optional()?
+        .ok_or_else(|| AppError::not_found("serverNotFound", "Server profile not found."))?;
+    let affected_rdp =
+        crate::asset_model::sync_ssh_transport_after_change_on(&tx, &updated, ident_changed, &now)?;
+    tx.commit()?;
+    Ok((updated, ident_changed, affected_rdp))
 }
 
 fn add_missing_columns(conn: &Connection, table: &str, specs: &[(&str, &str)]) -> AppResult<()> {
@@ -249,17 +290,8 @@ fn is_disallowed_note_char(c: char) -> bool {
         )
 }
 
-pub fn open_hardened_connection(db_path: &Path) -> AppResult<Connection> {
-    let conn = Connection::open(db_path)?;
-    conn.busy_timeout(std::time::Duration::from_secs(5))?;
-    conn.execute_batch(
-        "PRAGMA journal_mode = WAL;
-         PRAGMA synchronous = FULL;
-         PRAGMA trusted_schema = OFF;
-         PRAGMA secure_delete = ON;
-         PRAGMA foreign_keys = ON;",
-    )?;
-    Ok(conn)
+pub fn open_hardened_connection(db_path: &Path) -> AppResult<crate::storage_backup::ManagedConn> {
+    crate::storage_v4::open_hardened_connection_v4(db_path)
 }
 
 pub fn set_server_notes(db_path: &Path, server_id: &str, notes: &str) -> AppResult<ServerProfile> {
@@ -279,6 +311,8 @@ pub fn set_server_notes(db_path: &Path, server_id: &str, notes: &str) -> AppResu
         .optional()?
         .ok_or_else(|| AppError::not_found("serverNotFound", "Server profile not found."))
 }
+
+pub use crate::asset_query::edit_server_atomic;
 
 pub fn apply_optional_server_extras(
     db_path: &Path,
@@ -386,7 +420,7 @@ mod tests {
             ).unwrap();
         }
         let store = Store::open(&db).unwrap();
-        assert_eq!(store.schema_version().unwrap(), 3);
+        assert_eq!(store.schema_version().unwrap(), crate::storage_schema::CURRENT_SCHEMA_VERSION);
         let srv = store.get_server("s1").unwrap();
         assert_eq!(srv.notes, None);
         assert_eq!(srv.direct.as_ref().unwrap().proxy_jump, None);

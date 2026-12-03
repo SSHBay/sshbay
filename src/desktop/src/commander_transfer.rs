@@ -177,6 +177,7 @@ impl TransferManager {
         require_shell: bool,
     ) -> AppResult<(SshAliasBinding, String, PinnedKnownHostsLease)> {
         let profile = self.store.get_server(server_id)?;
+        crate::asset_query::require_linux_server(self.store.db_path(), server_id, "Commander file transfers")?;
         if !profile.access.view {
             return Err(AppError::forbidden("viewDenied", "View access is required for file transfers."));
         }

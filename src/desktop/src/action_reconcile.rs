@@ -20,6 +20,10 @@ impl ActionManager {
         manifest_hash: String,
     ) {
         for _ in 0..120 {
+            if crate::asset_query::get_server_os_family(self.store.db_path(), &op.server_id).ok().as_deref() != Some("linux") {
+                self.reconcilers.lock().unwrap().remove(&op.id);
+                return;
+            }
             tokio::time::sleep(Duration::from_secs(3)).await;
             let req = json!({
                 "protocol": 1,

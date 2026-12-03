@@ -341,36 +341,7 @@ pub async fn handle_connection(
         if req.cmd.len() > 128 {
             return write_json(&mut stream, 400, r#"{"code":"invalidCommand"}"#, port).await;
         }
-        if matches!(
-            req.cmd.as_str(),
-            "detach_tool_pane"
-                | "focus_detached_pane"
-                | "dock_tool_pane"
-                | "install_app_update"
-                | "commander_list_local"
-                | "commander_preview_local"
-                | "commander_stat_local"
-                | "commander_local_mkdir"
-                | "commander_local_rename"
-                | "commander_local_copy"
-                | "commander_local_move"
-                | "commander_local_delete"
-                | "commander_upload"
-                | "commander_download"
-                | "download_remote_file"
-                | "launch_rdp_session"
-                | "focus_rdp_session"
-                | "open_windows_credman"
-                | "browse_ssh_key_file"
-                | "ssh_agent_add_key"
-                | "send_wake_on_lan"
-                | "discover_putty_sessions"
-                | "scan_local_ssh_keys"
-                | "set_web_access"
-                | "rotate_web_access_token"
-                | "open_web_access_in_browser"
-                | "open_external_link"
-        ) {
+        if crate::commands_assets::is_core_desktop_only_command(req.cmd.as_str()) {
             return write_json(
                 &mut stream,
                 403,

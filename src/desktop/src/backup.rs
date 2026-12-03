@@ -49,6 +49,8 @@ pub struct BackupSections {
     pub commander_hotlist: bool,
     #[serde(default = "default_true")]
     pub ui_and_thresholds: bool,
+    #[serde(default = "default_true")]
+    pub assets: bool,
 }
 
 impl Default for BackupSections {
@@ -68,6 +70,7 @@ impl BackupSections {
             checks_and_recovery: true,
             commander_hotlist: true,
             ui_and_thresholds: true,
+            assets: true,
         }
     }
 }
@@ -252,13 +255,24 @@ pub fn export_workspace_backup_selective(
         root.insert("servers".into(), Value::Array(server_entries));
     }
 
+    let rdp_profiles = if sections.rdp_profiles || sections.assets {
+        RdpStore::open(db_path)?.list_profiles(None)?
+    } else {
+        Vec::new()
+    };
     if sections.rdp_profiles {
-        let rdp_profiles = RdpStore::open(db_path)?.list_profiles(None)?;
         let entries: Vec<Value> = rdp_profiles
             .iter()
             .map(|r| serialize_rdp_entry(r, &id_to_alias, &ident_id_to_name))
             .collect();
         root.insert("rdpProfiles".into(), Value::Array(entries));
+    }
+
+    if sections.assets {
+        let rdp_id_to_name: HashMap<&str, &str> =
+            rdp_profiles.iter().map(|r| (r.id.as_str(), r.name.as_str())).collect();
+        let asset_entries = crate::asset_backup::export_assets_section(db_path, &id_to_alias, &rdp_id_to_name)?;
+        root.insert("assets".into(), Value::Array(asset_entries));
     }
 
     if sections.snippets {

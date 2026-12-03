@@ -115,6 +115,7 @@ pub async fn download_remote_file(
 ) -> AppResult<RemoteFileDownloadResult> {
     let path = validate_remote_path(raw_path)?;
     let profile = store.get_server(server_id)?;
+    crate::asset_query::require_linux_server(store.db_path(), server_id, "Remote file downloads")?;
     if !profile.access.view {
         return Err(AppError::forbidden("viewDenied", "View access is required to download files."));
     }

@@ -1,9 +1,10 @@
 //! ProxyJump (-J) validation, OpenSSH target resolution diagnostics, and ssh-agent checks.
 
 use crate::error::{AppError, AppResult};
-use crate::ssh::{acquire_pinned_known_hosts, is_valid_host, resolve_alias, resolve_binding, run_ssh, ssh_executable, SshAliasBinding};
+use crate::ssh::{acquire_pinned_known_hosts, is_valid_host, resolve_alias, resolve_binding, ssh_executable, SshAliasBinding};
 use crate::ssh_discovery::{discover_ssh_config_hosts, validate_direct_config, DirectSshConfig};
 use crate::ssh_kex::{classify_connection_kex, probe_client_kex_capabilities, SshKexDiagnostic};
+use crate::ssh_os_probe::probe_ssh_os;
 use crate::ssh_proxyjump::find_known_host_lines_for_endpoint;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
@@ -22,6 +23,7 @@ pub struct SshConnectionDiagnostic {
     pub known_hosts_status: String,
     pub agent_available: bool,
     pub agent_key_count: usize,
+    pub detected_os_family: Option<String>,
     pub distro_id: Option<String>,
     pub distro_pretty: Option<String>,
     pub ubuntu_supported: bool,
@@ -126,6 +128,7 @@ pub async fn test_connection_spec(
             known_hosts_status: known_status,
             agent_available,
             agent_key_count,
+            detected_os_family: None,
             distro_id: None,
             distro_pretty: None,
             ubuntu_supported: false,
@@ -139,23 +142,20 @@ pub async fn test_connection_spec(
     }
 
     let started = Instant::now();
-    let probe_cmd = "printf 'ID=%s\\nPRETTY=%s\\n' \"$(grep '^ID=' /etc/os-release 2>/dev/null | head -n1 | cut -d= -f2 | tr -d '\"')\" \"$(grep '^PRETTY_NAME=' /etc/os-release 2>/dev/null | head -n1 | cut -d= -f2- | tr -d '\"')\"";
-    let out = run_ssh(
-        &binding,
-        lease.as_ref().map(|l| l.path.as_path()),
-        probe_cmd,
-        None,
-        Duration::from_secs(8),
-        16 * 1024,
-    )
-    .await;
-
+    let out = probe_ssh_os(&binding, lease.as_ref().map(|l| l.path.as_path())).await;
     let latency_ms = Some(started.elapsed().as_millis() as u64);
     match out {
-        Ok(res) if res.exit_code == 0 && res.host_key.is_some() => {
-            let (distro_id, distro_pretty) = parse_os_release_kv(&res.stdout);
-            let ubuntu = distro_id.as_deref() == Some("ubuntu");
+        Ok(res) if res.authenticated && res.host_key.is_some() => {
+            let ubuntu = res.os_family == "linux" && res.os_distro.as_deref() == Some("ubuntu");
             let kex = classify_connection_kex(&client_kex, Some(&res.stderr));
+            let detail = if res.os_family == "linux" {
+                "Verified OpenSSH batch authentication and pinned host identity succeeded.".into()
+            } else {
+                format!(
+                    "Verified OpenSSH authentication succeeded on {} (Terminal, Tunnels, and Bastion supported; Linux collectors are skipped).",
+                    res.os_family
+                )
+            };
             Ok(SshConnectionDiagnostic {
                 reachable: true,
                 latency_ms,
@@ -164,10 +164,11 @@ pub async fn test_connection_spec(
                 known_hosts_status: "pinned".into(),
                 agent_available,
                 agent_key_count,
-                distro_id,
-                distro_pretty,
+                detected_os_family: Some(res.os_family),
+                distro_id: res.os_distro,
+                distro_pretty: res.distro_pretty,
                 ubuntu_supported: ubuntu,
-                detail: "Verified OpenSSH batch authentication and pinned host identity succeeded.".into(),
+                detail,
                 remediation: None,
                 kex,
             })
@@ -182,6 +183,7 @@ pub async fn test_connection_spec(
                 known_hosts_status: known_status,
                 agent_available,
                 agent_key_count,
+                detected_os_family: None,
                 distro_id: None,
                 distro_pretty: None,
                 ubuntu_supported: false,
@@ -198,6 +200,7 @@ pub async fn test_connection_spec(
             known_hosts_status: known_status,
             agent_available,
             agent_key_count,
+            detected_os_family: None,
             distro_id: None,
             distro_pretty: None,
             ubuntu_supported: false,

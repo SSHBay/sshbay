@@ -1,5 +1,6 @@
 use crate::acl::prepare_data_dir;
 use crate::actions::ActionManager;
+use crate::asset_store::AssetStore;
 use crate::commander_transfer::TransferManager;
 use crate::error::AppResult;
 use crate::extensions::{ExtensionContext, ExtensionRegistry, SshbayExtension};
@@ -10,6 +11,7 @@ use crate::rdp::RdpManager;
 use crate::rdp_store::RdpStore;
 use crate::snippets::WorkspacePrefs;
 use crate::storage::Store;
+use crate::storage_backup::TaskTracker;
 use crate::terminal::TerminalManager;
 use crate::tunnels::TunnelManager;
 use crate::web_server::{AssetFn, WebAccessManager};
@@ -23,6 +25,7 @@ use tokio::sync::broadcast;
 pub struct AppState {
     pub data_dir: PathBuf,
     pub store: Arc<Store>,
+    pub asset_store: Arc<AssetStore>,
     pub prefs: Arc<WorkspacePrefs>,
     pub events_tx: broadcast::Sender<(String, Value)>,
     pub extensions: Arc<ExtensionRegistry>,
@@ -39,6 +42,7 @@ pub struct AppState {
     pub windows: Arc<WindowManager>,
     pub app_handle: OnceLock<tauri::AppHandle>,
     pub teardown_epoch: Arc<AtomicU64>,
+    pub bg_tasks: Arc<TaskTracker>,
 }
 
 impl AppState {
@@ -62,6 +66,8 @@ impl AppState {
         crate::ssh_win32_verify::set_prefer_program_files_openssh(prefer_pf);
         let _ = crate::storage_v3::sweep_interrupted_rdp_operations(&db_path);
         let prefs = Arc::new(WorkspacePrefs::open(&db_path)?);
+        let asset_store = Arc::new(AssetStore::open(&db_path)?);
+        let bg_tasks = Arc::new(TaskTracker::new());
         let (events_tx, _) = broadcast::channel(1024);
         let teardown_epoch = Arc::new(AtomicU64::new(0));
         let extensions = Arc::new(ExtensionRegistry::new(ext_list));
@@ -83,7 +89,8 @@ impl AppState {
             prefs.clone(),
             events_tx.clone(),
         )
-        .with_managers(observations.clone(), actions.clone());
+        .with_managers(observations.clone(), actions.clone())
+        .with_tasks(bg_tasks.clone());
         let ext_ref = extensions.clone();
         observations.set_sample_hook(Arc::new(move |ev| {
             ext_ref.notify_metric_sample(ext_ctx.clone(), ev);
@@ -114,6 +121,13 @@ impl AppState {
         ));
         rdp.set_teardown_epoch(teardown_epoch.clone());
         rdp.set_hooks(identity_store.clone(), extensions.clone(), prefs.clone());
+        rdp.set_tasks(bg_tasks.clone());
+        let rdp_weak = Arc::downgrade(&rdp);
+        observations.set_rdp_teardown_hook(Arc::new(move |rid| {
+            if let Some(r) = rdp_weak.upgrade() {
+                r.stop_for_profile(rid);
+            }
+        }));
         let transfers = Arc::new(TransferManager::new(
             data_dir.clone(),
             store.clone(),
@@ -138,6 +152,7 @@ impl AppState {
         Ok(Arc::new(Self {
             data_dir,
             store,
+            asset_store,
             prefs,
             events_tx,
             extensions,
@@ -154,6 +169,7 @@ impl AppState {
             windows,
             app_handle: OnceLock::new(),
             teardown_epoch,
+            bg_tasks,
         }))
     }
 
@@ -178,6 +194,22 @@ impl AppState {
         self.actions.cancel_all_reconcilers();
     }
 
+    pub async fn shutdown_for_recovery(&self) {
+        self.web_access.stop_and_wait(std::time::Duration::from_secs(3)).await;
+        self.teardown_epoch.fetch_add(1, Ordering::SeqCst);
+        self.terminals.close_all();
+        self.rdp.stop_all("schema-recovery");
+        self.tunnels.stop_all();
+        self.transfers.cancel_all();
+        self.log_streams.stop_all();
+        let mut handles = self.observations.disconnect_all_handles();
+        handles.extend(self.actions.cancel_all_reconcilers_handles());
+        for h in handles {
+            let _ = tokio::time::timeout(std::time::Duration::from_secs(2), h).await;
+        }
+        self.bg_tasks.cancel_and_await_all(std::time::Duration::from_secs(5)).await;
+    }
+
     pub fn extension_context(&self) -> ExtensionContext {
         ExtensionContext::new(
             self.data_dir.clone(),
@@ -186,6 +218,7 @@ impl AppState {
             self.events_tx.clone(),
         )
         .with_managers(self.observations.clone(), self.actions.clone())
+        .with_tasks(self.bg_tasks.clone())
     }
 
     pub fn emit(&self, event: &str, payload: Value) {

@@ -8,8 +8,9 @@ use crate::extensions::{ExtensionContext, ExtensionRegistry, RdpAuditEvent};
 use crate::identity_store::IdentityStore;
 use crate::observations::ObservationManager;
 use crate::rdp_file::{
-    build_hardened_rdp_content_with_extra, focus_process_window, resolve_mstsc_executable,
-    sweep_ephemeral_rdp_dir, write_ephemeral_rdp_file,
+    build_hardened_rdp_content_with_extra, describe_end_reason, focus_process_window,
+    pick_free_loopback_port, resolve_mstsc_executable, sweep_ephemeral_rdp_dir,
+    write_ephemeral_rdp_file,
 };
 use crate::rdp_store::{RdpProfile, RdpStore};
 use crate::snippets::WorkspacePrefs;
@@ -49,22 +50,6 @@ struct ActiveRdpSession {
     kill_tx: Option<oneshot::Sender<&'static str>>,
 }
 
-fn pick_free_loopback_port() -> AppResult<u16> {
-    for _ in 0..8 {
-        let listener = std::net::TcpListener::bind(("127.0.0.1", 0))
-            .map_err(|e| AppError::unavailable("portBusy", format!("Could not allocate free local port: {e}")))?;
-        let port = listener
-            .local_addr()
-            .map_err(|e| AppError::unavailable("portBusy", format!("Could not read local port: {e}")))?
-            .port();
-        drop(listener);
-        if port >= 1024 {
-            return Ok(port);
-        }
-    }
-    Err(AppError::unavailable("portBusy", "Could not find a free local port >= 1024."))
-}
-
 fn build_rdp_operation(
     session_id: &str,
     profile: &RdpProfile,
@@ -101,20 +86,6 @@ fn persist_op(store: &Store, events_tx: &broadcast::Sender<(String, Value)>, op:
     }
 }
 
-fn describe_end_reason(reason: &str) -> &'static str {
-    match reason {
-        "window-closed" => "RDP window closed by operator",
-        "disconnected" => "Disconnected from SSHBay",
-        "tunnel-closed" => "Underlying SSH -L tunnel closed",
-        "server-disconnected" => "SSH bastion server disconnected",
-        "system-suspend" => "Windows suspended",
-        "app-exit" => "SSHBay closed",
-        "app-update" => "SSHBay updating",
-        "power-locked" => "Windows session locked",
-        _ => "Session ended",
-    }
-}
-
 struct LaunchGuard {
     set: Arc<Mutex<HashSet<String>>>,
     key: String,
@@ -139,6 +110,7 @@ pub struct RdpManager {
     launching: Arc<Mutex<HashSet<String>>>,
     teardown_epoch: Mutex<Arc<AtomicU64>>,
     hooks: Mutex<Option<RdpHooks>>,
+    tasks: Mutex<Option<Arc<crate::storage_backup::TaskTracker>>>,
 }
 
 impl RdpManager {
@@ -162,7 +134,12 @@ impl RdpManager {
             launching: Arc::new(Mutex::new(HashSet::new())),
             teardown_epoch: Mutex::new(Arc::new(AtomicU64::new(0))),
             hooks: Mutex::new(None),
+            tasks: Mutex::new(None),
         }
+    }
+
+    pub fn set_tasks(&self, tasks: Arc<crate::storage_backup::TaskTracker>) {
+        *self.tasks.lock().unwrap() = Some(tasks);
     }
 
     pub fn set_hooks(
@@ -215,6 +192,7 @@ impl RdpManager {
         let _launch_guard = LaunchGuard { set: self.launching.clone(), key: profile_id.to_string() };
 
         let mut profile = self.rdp_store.get_profile(profile_id)?;
+        crate::asset_query::check_rdp_launch_allowed(self.store.db_path(), profile_id)?;
         let hooks = self.hooks.lock().unwrap().clone();
         if let (Some(ref id_ref), Some((ref id_store, _, _))) = (&profile.identity_profile_id, &hooks) {
             if let Ok(ident) = id_store.get(id_ref) {
@@ -259,7 +237,10 @@ impl RdpManager {
         let session_id = Uuid::new_v4().to_string();
         let (ext_ctx, augment) = match &hooks {
             Some((_, ext, prefs)) => {
-                let ctx = ExtensionContext::new(self.data_dir.clone(), self.store.clone(), prefs.clone(), self.events_tx.clone());
+                let mut ctx = ExtensionContext::new(self.data_dir.clone(), self.store.clone(), prefs.clone(), self.events_tx.clone());
+                if let Some(tasks) = self.tasks.lock().unwrap().clone() {
+                    ctx = ctx.with_tasks(tasks);
+                }
                 let aug = ext.augment_rdp_launch(&ctx, &profile);
                 (Some((ctx, ext.clone())), aug)
             }
@@ -359,10 +340,19 @@ impl RdpManager {
         }
 
         let (kill_tx, kill_rx) = oneshot::channel::<&'static str>();
-        self.sessions.lock().unwrap().insert(
-            session_id.clone(),
-            ActiveRdpSession { info: info.clone(), kill_tx: Some(kill_tx) },
-        );
+        {
+            let mut guard = self.sessions.lock().unwrap();
+            if self.current_epoch() != epoch {
+                drop(guard);
+                let _ = child.start_kill();
+                let _ = std::fs::remove_file(&rdp_path);
+                if let Some(ref tid) = tunnel_id {
+                    let _ = self.tunnels.stop(tid);
+                }
+                return Err(AppError::conflict("sessionInterrupted", "Session was cancelled by lock, suspend, or shutdown."));
+            }
+            guard.insert(session_id.clone(), ActiveRdpSession { info: info.clone(), kill_tx: Some(kill_tx) });
+        }
         let _ = self.events_tx.send(("rdp-sessions-changed".into(), json!({ "sessionId": session_id })));
 
         let rdp_path_early = rdp_path.clone();
@@ -376,7 +366,8 @@ impl RdpManager {
         let store_ref = self.store.clone();
         let events_ref = self.events_tx.clone();
         let sid_ref = session_id;
-        tokio::spawn(async move {
+        let tasks_ref = self.tasks.lock().unwrap().clone();
+        let cleanup_handle = tokio::spawn(async move {
             let reason = tokio::select! {
                 res = kill_rx => {
                     let _ = child.start_kill();
@@ -429,6 +420,9 @@ impl RdpManager {
             persist_op(&store_ref, &events_ref, &op);
             let _ = events_ref.send(("rdp-sessions-changed".into(), json!({ "sessionId": sid_ref })));
         });
+        if let Some(tracker) = tasks_ref {
+            tracker.track_handle(cleanup_handle);
+        }
 
         Ok(info)
     }

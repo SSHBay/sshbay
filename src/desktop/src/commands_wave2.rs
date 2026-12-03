@@ -12,6 +12,48 @@ use std::sync::Arc;
 
 pub async fn dispatch_wave2(state: Arc<AppState>, cmd: &str, args: Value) -> Option<AppResult<Value>> {
     match cmd {
+        "list_terminals" => Some(Ok(serde_json::to_value(state.terminals.list()).unwrap_or(Value::Array(vec![])))),
+        "open_terminal" => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct Input {
+                server_id: String,
+                generation: i64,
+                #[serde(default = "default_cols")]
+                cols: u16,
+                #[serde(default = "default_rows")]
+                rows: u16,
+            }
+            let input: Input = match parse(args) { Ok(v) => v, Err(e) => return Some(Err(e)) };
+            Some(
+                state
+                    .terminals
+                    .open(&input.server_id, input.generation, input.cols, input.rows)
+                    .await
+                    .map(|info| serde_json::to_value(info).unwrap_or(Value::Null)),
+            )
+        }
+        "terminal_write" => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct Input { session_id: String, data: String }
+            let input: Input = match parse(args) { Ok(v) => v, Err(e) => return Some(Err(e)) };
+            Some(state.terminals.write(&input.session_id, &input.data).map(|()| json!({ "ok": true })))
+        }
+        "terminal_resize" => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct Input { session_id: String, cols: u16, rows: u16 }
+            let input: Input = match parse(args) { Ok(v) => v, Err(e) => return Some(Err(e)) };
+            Some(state.terminals.resize(&input.session_id, input.cols, input.rows).map(|()| json!({ "ok": true })))
+        }
+        "close_terminal" => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct Input { session_id: String }
+            let input: Input = match parse(args) { Ok(v) => v, Err(e) => return Some(Err(e)) };
+            Some(state.terminals.close(&input.session_id).map(|()| json!({ "closed": true })))
+        }
         "get_terminal_replay" => {
             #[derive(Deserialize)]
             #[serde(rename_all = "camelCase")]
@@ -44,9 +86,13 @@ pub async fn dispatch_wave2(state: Arc<AppState>, cmd: &str, args: Value) -> Opt
                     .get()
                     .ok_or_else(|| AppError::unavailable("desktopWindowUnavailable", "Detached windows require the SSHBay desktop app."))?;
                 let profile = state.store.get_server(&input.server_id)?;
+                let pane = crate::windows::normalize_pane_kind(&input.pane)?;
+                if matches!(pane, "files" | "logs") {
+                    crate::asset_query::require_linux_server(state.store.db_path(), &profile.id, "Detached Linux tool pane")?;
+                }
                 let info = state.windows.detach(
                     app,
-                    &input.pane,
+                    pane,
                     &profile.id,
                     &profile.display_name,
                     input.target_kind,
@@ -190,9 +236,13 @@ pub async fn dispatch_wave2(state: Arc<AppState>, cmd: &str, args: Value) -> Opt
             Some(
                 state
                     .rdp_store
-                    .save_profile(input.id.as_deref(), input.profile)
-                    .map(|v| {
+                    .save_profile_with_change(input.id.as_deref(), input.profile)
+                    .map(|(v, changed)| {
+                        if changed {
+                            state.rdp.stop_for_profile(&v.id);
+                        }
                         state.emit("rdp-profiles-changed", json!({ "profileId": v.id }));
+                        state.emit("assets-changed", json!({}));
                         serde_json::to_value(v).unwrap_or(Value::Null)
                     }),
             )
@@ -206,6 +256,7 @@ pub async fn dispatch_wave2(state: Arc<AppState>, cmd: &str, args: Value) -> Opt
             Some(state.rdp_store.delete_profile(&input.id).map(|deleted| {
                 if deleted {
                     state.emit("rdp-profiles-changed", json!({ "profileId": input.id }));
+                    state.emit("assets-changed", json!({}));
                 }
                 json!({ "deleted": deleted })
             }))
@@ -245,6 +296,8 @@ pub async fn dispatch_wave2(state: Arc<AppState>, cmd: &str, args: Value) -> Opt
 }
 
 fn default_stream_tail() -> u16 { 80 }
+fn default_cols() -> u16 { 100 }
+fn default_rows() -> u16 { 30 }
 
 fn parse<T: serde::de::DeserializeOwned>(args: Value) -> AppResult<T> {
     serde_json::from_value(args)

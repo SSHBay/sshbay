@@ -55,63 +55,69 @@ pub struct WorkspacePrefs {
     db_path: PathBuf,
 }
 
+pub fn ensure_snippets_schema(conn: &Connection) -> AppResult<()> {
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS snippets (
+            id TEXT PRIMARY KEY,
+            title TEXT NOT NULL,
+            category TEXT NOT NULL,
+            command TEXT NOT NULL,
+            builtin INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS server_tags (
+            server_id TEXT PRIMARY KEY,
+            tag TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS tunnel_presets (
+            id TEXT PRIMARY KEY,
+            server_id TEXT NOT NULL,
+            label TEXT NOT NULL,
+            local_port INTEGER NOT NULL,
+            remote_host TEXT NOT NULL,
+            remote_port INTEGER NOT NULL,
+            mode TEXT NOT NULL DEFAULT 'local',
+            created_at TEXT NOT NULL
+        );",
+    )?;
+    seed_builtin_snippets_on(conn)
+}
+
+fn seed_builtin_snippets_on(conn: &Connection) -> AppResult<()> {
+    let count: i64 = conn.query_row("SELECT COUNT(*) FROM snippets", [], |r| r.get(0))?;
+    if count > 0 {
+        return Ok(());
+    }
+    let defaults = [
+        ("builtin-disk", "Largest directories in /var", "Storage", "du -xh --max-depth=2 /var 2>/dev/null | sort -hr | head -n 15"),
+        ("builtin-ports", "Listening TCP/UDP sockets", "Network", "ss -tulnp"),
+        ("builtin-errors", "Recent systemd errors (24h)", "Logs", "journalctl -p err --since '24 hours ago' --no-pager | tail -n 50"),
+        ("builtin-docker", "Docker disk usage summary", "Docker", "docker system df"),
+        ("builtin-mem", "Top 15 memory processes", "Resources", "ps -eo pid,user,%mem,%cpu,comm --sort=-%mem | head -n 16"),
+        ("builtin-auth", "Recent SSH logins", "Security", "last -n 15"),
+    ];
+    let now = Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true);
+    for (id, title, cat, cmd) in defaults {
+        conn.execute(
+            "INSERT OR IGNORE INTO snippets (id, title, category, command, builtin, created_at) VALUES (?1, ?2, ?3, ?4, 1, ?5)",
+            params![id, title, cat, cmd, now],
+        )?;
+    }
+    Ok(())
+}
+
 impl WorkspacePrefs {
     pub fn open(db_path: impl AsRef<Path>) -> AppResult<Self> {
-        let prefs = Self { db_path: db_path.as_ref().to_path_buf() };
+        let path = db_path.as_ref().to_path_buf();
+        crate::storage_v4::ensure_v4_initialized(&path)?;
+        let prefs = Self { db_path: path };
         let conn = prefs.conn()?;
-        conn.execute_batch(
-            "CREATE TABLE IF NOT EXISTS snippets (
-                id TEXT PRIMARY KEY,
-                title TEXT NOT NULL,
-                category TEXT NOT NULL,
-                command TEXT NOT NULL,
-                builtin INTEGER NOT NULL DEFAULT 0,
-                created_at TEXT NOT NULL
-            );
-            CREATE TABLE IF NOT EXISTS server_tags (
-                server_id TEXT PRIMARY KEY,
-                tag TEXT NOT NULL
-            );
-            CREATE TABLE IF NOT EXISTS tunnel_presets (
-                id TEXT PRIMARY KEY,
-                server_id TEXT NOT NULL,
-                label TEXT NOT NULL,
-                local_port INTEGER NOT NULL,
-                remote_host TEXT NOT NULL,
-                remote_port INTEGER NOT NULL,
-                mode TEXT NOT NULL DEFAULT 'local',
-                created_at TEXT NOT NULL
-            );",
-        )?;
-        prefs.seed_builtin_snippets(&conn)?;
+        ensure_snippets_schema(&conn)?;
         Ok(prefs)
     }
 
-    fn conn(&self) -> AppResult<Connection> {
+    fn conn(&self) -> AppResult<crate::storage_backup::ManagedConn> {
         crate::storage_v3::open_hardened_connection(&self.db_path)
-    }
-
-    fn seed_builtin_snippets(&self, conn: &Connection) -> AppResult<()> {
-        let count: i64 = conn.query_row("SELECT COUNT(*) FROM snippets", [], |r| r.get(0))?;
-        if count > 0 {
-            return Ok(());
-        }
-        let defaults = [
-            ("builtin-disk", "Largest directories in /var", "Storage", "du -xh --max-depth=2 /var 2>/dev/null | sort -hr | head -n 15"),
-            ("builtin-ports", "Listening TCP/UDP sockets", "Network", "ss -tulnp"),
-            ("builtin-errors", "Recent systemd errors (24h)", "Logs", "journalctl -p err --since '24 hours ago' --no-pager | tail -n 50"),
-            ("builtin-docker", "Docker disk usage summary", "Docker", "docker system df"),
-            ("builtin-mem", "Top 15 memory processes", "Resources", "ps -eo pid,user,%mem,%cpu,comm --sort=-%mem | head -n 16"),
-            ("builtin-auth", "Recent SSH logins", "Security", "last -n 15"),
-        ];
-        let now = Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true);
-        for (id, title, cat, cmd) in defaults {
-            let _ = conn.execute(
-                "INSERT OR IGNORE INTO snippets (id, title, category, command, builtin, created_at) VALUES (?1, ?2, ?3, ?4, 1, ?5)",
-                params![id, title, cat, cmd, now],
-            );
-        }
-        Ok(())
     }
 
     pub fn list_snippets(&self) -> AppResult<Vec<CommandSnippet>> {

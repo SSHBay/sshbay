@@ -45,9 +45,22 @@ pub async fn dispatch_wave3(state: Arc<AppState>, cmd: &str, args: Value) -> Opt
             Some(
                 state
                     .identity_store
-                    .save(input.id.as_deref(), input.profile)
-                    .map(|saved| {
+                    .save_with_affected(input.id.as_deref(), input.profile)
+                    .map(|(saved, sids, rids)| {
+                        for sid in &sids {
+                            state.teardown_server_sessions(sid);
+                        }
+                        for rid in &rids {
+                            state.rdp.stop_for_profile(rid);
+                        }
                         state.emit("identities-changed", json!({ "identityId": saved.id }));
+                        if !sids.is_empty() {
+                            state.emit("fleet-changed", json!({}));
+                            state.emit("assets-changed", json!({}));
+                        }
+                        if !rids.is_empty() {
+                            state.emit("rdp-profiles-changed", json!({}));
+                        }
                         serde_json::to_value(saved).unwrap_or(Value::Null)
                     }),
             )
@@ -57,10 +70,17 @@ pub async fn dispatch_wave3(state: Arc<AppState>, cmd: &str, args: Value) -> Opt
             #[serde(rename_all = "camelCase")]
             struct Input { id: String }
             let input: Input = match parse(args) { Ok(v) => v, Err(e) => return Some(Err(e)) };
-            Some(state.identity_store.delete(&input.id).map(|deleted| {
+            Some(state.identity_store.delete_with_affected(&input.id).map(|(deleted, sids, rids)| {
+                for sid in &sids {
+                    state.teardown_server_sessions(sid);
+                }
+                for rid in &rids {
+                    state.rdp.stop_for_profile(rid);
+                }
                 if deleted {
                     state.emit("identities-changed", json!({ "identityId": input.id }));
                     state.emit("fleet-changed", json!({}));
+                    state.emit("assets-changed", json!({}));
                     state.emit("rdp-profiles-changed", json!({}));
                 }
                 json!({ "deleted": deleted })
@@ -110,12 +130,19 @@ pub async fn dispatch_wave3(state: Arc<AppState>, cmd: &str, args: Value) -> Opt
                 options: ServerSshOptions,
             }
             let input: Input = match parse(args) { Ok(v) => v, Err(e) => return Some(Err(e)) };
-            let db_path = state.data_dir.join("control.sqlite3");
-            let res = storage_v3::set_server_ssh_options(&db_path, &input.server_id, &input.options)
-                .map(|p| serde_json::to_value(p).unwrap_or(Value::Null));
-            if res.is_ok() {
-                state.emit("fleet-changed", json!({ "serverId": input.server_id }));
-            }
+            let db_path = state.store.db_path();
+            let res = storage_v3::set_server_ssh_options_with_change(db_path, &input.server_id, &input.options)
+                .map(|(p, ident_changed, rids)| {
+                    if ident_changed {
+                        state.teardown_server_sessions(&input.server_id);
+                        for rid in rids {
+                            state.rdp.stop_for_profile(&rid);
+                        }
+                    }
+                    state.emit("fleet-changed", json!({ "serverId": input.server_id }));
+                    state.emit("assets-changed", json!({ "serverId": input.server_id }));
+                    serde_json::to_value(p).unwrap_or(Value::Null)
+                });
             Some(res)
         }
         "send_wake_on_lan" => {
@@ -161,21 +188,21 @@ pub async fn dispatch_wave3(state: Arc<AppState>, cmd: &str, args: Value) -> Opt
             }
             Some(res)
         }
-        "export_rdp_catalog" => {
-            let db_path = state.data_dir.join("control.sqlite3");
-            Some(backup::export_rdp_catalog(&state.store, &db_path))
-        }
+        "export_rdp_catalog" => Some(backup::export_rdp_catalog(&state.store, state.store.db_path())),
         "get_ssh_client_kex_info" => {
             Some(Ok(serde_json::to_value(crate::ssh_kex::probe_default_client_kex().await).unwrap_or(Value::Null)))
         }
         "import_rdp_catalog" => {
-            let db_path = state.data_dir.join("control.sqlite3");
+            let db_path = state.store.db_path();
             let (raw, mode) = unwrap_catalog_args(args);
-            let res = backup::import_rdp_catalog(&state.store, &db_path, raw, &mode)
-                .map(|r| serde_json::to_value(r).unwrap_or(Value::Null));
-            if res.is_ok() {
+            let res = backup::import_rdp_catalog(&state.store, db_path, raw, &mode).map(|r| {
+                if mode.eq_ignore_ascii_case("update") && r.rdp_profiles_updated > 0 {
+                    state.rdp.stop_all("rdp-import-update");
+                }
                 state.emit("rdp-profiles-changed", json!({}));
-            }
+                state.emit("assets-changed", json!({}));
+                serde_json::to_value(r).unwrap_or(Value::Null)
+            });
             Some(res)
         }
         _ => None,

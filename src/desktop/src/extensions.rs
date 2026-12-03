@@ -15,6 +15,12 @@ use std::pin::Pin;
 use std::sync::Arc;
 use tokio::sync::broadcast;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CallerOrigin {
+    Desktop,
+    WebAccess,
+}
+
 #[derive(Clone)]
 pub struct ExtensionContext {
     pub data_dir: PathBuf,
@@ -23,6 +29,7 @@ pub struct ExtensionContext {
     pub events_tx: broadcast::Sender<(String, Value)>,
     pub observations: Option<Arc<ObservationManager>>,
     pub actions: Option<Arc<ActionManager>>,
+    pub tasks: Arc<crate::storage_backup::TaskTracker>,
 }
 
 impl ExtensionContext {
@@ -39,6 +46,7 @@ impl ExtensionContext {
             events_tx,
             observations: None,
             actions: None,
+            tasks: Arc::new(crate::storage_backup::TaskTracker::new()),
         }
     }
 
@@ -49,6 +57,11 @@ impl ExtensionContext {
     ) -> Self {
         self.observations = Some(observations);
         self.actions = Some(actions);
+        self
+    }
+
+    pub fn with_tasks(mut self, tasks: Arc<crate::storage_backup::TaskTracker>) -> Self {
+        self.tasks = tasks;
         self
     }
 
@@ -68,6 +81,9 @@ pub struct ExtensionDescriptor {
 
 #[derive(Debug, Clone)]
 pub struct MetricAlertEvent {
+    pub asset_id: String,
+    pub identity_epoch: i64,
+    pub profile_generation: i64,
     pub server_id: String,
     pub display_name: String,
     pub alias: String,
@@ -117,6 +133,10 @@ pub trait SshbayExtension: Send + Sync {
 
     fn dispatch(&self, _ctx: ExtensionContext, _cmd: &str, _args: Value) -> Option<ExtFuture> {
         None
+    }
+
+    fn is_desktop_only_command(&self, _cmd: &str) -> bool {
+        false
     }
 
     fn on_metric_sample(&self, _ctx: ExtensionContext, _event: MetricAlertEvent) {}
@@ -170,6 +190,10 @@ impl ExtensionRegistry {
 
     pub fn supports_core_updater(&self) -> bool {
         self.items.iter().all(|ext| ext.supports_core_updater())
+    }
+
+    pub fn is_desktop_only_command(&self, cmd: &str) -> bool {
+        self.items.iter().any(|ext| ext.is_desktop_only_command(cmd))
     }
 
     pub async fn dispatch(&self, ctx: ExtensionContext, cmd: &str, args: Value) -> Option<AppResult<Value>> {

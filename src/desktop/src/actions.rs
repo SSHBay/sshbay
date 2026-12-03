@@ -22,6 +22,9 @@ use tokio::sync::broadcast;
 use uuid::Uuid;
 
 struct CachedCaps {
+    asset_id: String,
+    identity_epoch: i64,
+    bound_target_hash: String,
     generation: i64,
     policy_revision: i64,
     caps: Option<ProductionCapabilities>,
@@ -67,10 +70,17 @@ impl ActionManager {
     }
 
     pub fn cancel_all_reconcilers(&self) {
+        let _ = self.cancel_all_reconcilers_handles();
+    }
+
+    pub fn cancel_all_reconcilers_handles(&self) -> Vec<tokio::task::JoinHandle<()>> {
         let mut rec = self.reconcilers.lock().unwrap();
-        for (_, (_, h)) in rec.drain() {
-            h.abort();
-        }
+        rec.drain()
+            .map(|(_, (_, h))| {
+                h.abort();
+                h
+            })
+            .collect()
     }
 
     pub fn invalidate_plans_for(&self, server_id: &str) {
@@ -87,11 +97,18 @@ impl ActionManager {
         if !profile.access.view || (!ignore_guided_flag && !profile.access.guided_actions) {
             return None;
         }
-        let (binding, target, _) = self.observations.verified_binding(server_id).ok()?;
+        if crate::asset_query::get_server_os_family(self.store.db_path(), server_id).ok().as_deref() != Some("linux") {
+            return None;
+        }
+        let (binding, target, _, session_rev) = self.observations.verified_binding_with_rev(server_id).ok()?;
+        let fence = crate::collector_fence::capture_ssh_collector_fence(self.store.db_path(), server_id, session_rev).ok()?;
         if !force_refresh {
             let guard = self.caps_cache.lock().unwrap();
             if let Some(entry) = guard.get(server_id) {
-                if entry.generation == profile.generation
+                if entry.asset_id == fence.asset_id
+                    && entry.identity_epoch == fence.identity_epoch
+                    && entry.bound_target_hash == fence.bound_target_hash
+                    && entry.generation == profile.generation
                     && entry.policy_revision == profile.policy_revision
                     && entry.expires_at > Instant::now()
                 {
@@ -104,9 +121,29 @@ impl ActionManager {
             Ok(reply) => parse_capabilities(&reply, &target.machine_id),
             Err(_) => None,
         };
+        // CollectorFence Site 3: discard late capabilities if session disconnected or asset fence drifted.
+        if !self.observations.session_revision_matches(server_id, session_rev) {
+            crate::collector_fence::log_fence_discard(
+                "capabilities_session", server_id, &fence.asset_id, fence.identity_epoch, fence.profile_generation, session_rev,
+            );
+            return None;
+        }
+        let caps_json = match &caps {
+            Some(c) => serde_json::to_string(&json!({ "guidedHelper": true, "capabilityVersion": c.capability_version, "policyHash": c.policy_hash })).unwrap_or_else(|_| "{}".into()),
+            None => "{}".into(),
+        };
+        if !crate::collector_fence::update_transport_capabilities_fenced(self.store.db_path(), &fence, &caps_json).unwrap_or(false) {
+            return None;
+        }
+        if !self.observations.session_revision_matches(server_id, session_rev) {
+            return None;
+        }
         self.caps_cache.lock().unwrap().insert(
             server_id.to_string(),
             CachedCaps {
+                asset_id: fence.asset_id,
+                identity_epoch: fence.identity_epoch,
+                bound_target_hash: fence.bound_target_hash,
                 generation: profile.generation,
                 policy_revision: profile.policy_revision,
                 caps: caps.clone(),
@@ -123,6 +160,7 @@ impl ActionManager {
         kind: &str,
         targets: Vec<String>,
     ) -> AppResult<ChangePlan> {
+        crate::asset_query::require_linux_server(self.store.db_path(), server_id, "Guided actions")?;
         let profile = self.store.get_server(server_id)?;
         if profile.generation != generation {
             return Err(AppError::conflict("staleGeneration", "The server profile has changed."));
@@ -231,6 +269,7 @@ impl ActionManager {
     }
 
     pub fn cancel_plan(&self, server_id: &str, plan_id: &str, manifest_hash: &str) -> AppResult<ChangeOperation> {
+        crate::asset_query::require_linux_server(self.store.db_path(), server_id, "Guided actions")?;
         let plan = {
             let mut guard = self.plans.lock().unwrap();
             let Some(p) = guard.get(plan_id) else {
@@ -253,6 +292,7 @@ impl ActionManager {
         plan_id: &str,
         manifest_hash: &str,
     ) -> AppResult<ChangeOperation> {
+        crate::asset_query::require_linux_server(self.store.db_path(), server_id, "Guided actions")?;
         let plan = {
             let mut guard = self.plans.lock().unwrap();
             let Some(p) = guard.get(plan_id) else {
@@ -342,6 +382,7 @@ impl ActionManager {
     }
 
     pub async fn run_local_probe(&self, server_id: &str, url: &str) -> AppResult<Value> {
+        crate::asset_query::require_linux_server(self.store.db_path(), server_id, "Local probes")?;
         let profile = self.store.get_server(server_id)?;
         if !profile.access.view || !profile.access.guided_actions {
             return Err(AppError::forbidden("guidedAccessDenied", "Enable View and Guided actions before running local probes."));

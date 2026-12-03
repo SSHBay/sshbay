@@ -56,14 +56,14 @@ pub async fn dispatch_tools(state: Arc<AppState>, cmd: &str, args: Value) -> Opt
             #[serde(rename_all = "camelCase")]
             struct Input { server_id: String, notes: String }
             let input: Input = match parse(args) { Ok(v) => v, Err(e) => return Some(Err(e)) };
-            let db_path = state.data_dir.join("control.sqlite3");
-            let res = storage_v3::set_server_notes(&db_path, &input.server_id, &input.notes)
+            let db_path = state.store.db_path();
+            let res = storage_v3::set_server_notes(db_path, &input.server_id, &input.notes)
                 .map(|p| serde_json::to_value(p).unwrap_or(Value::Null));
             if res.is_ok() { state.emit("fleet-changed", json!({})); }
             Some(res)
         }
         "export_workspace_backup" => {
-            let db_path = state.data_dir.join("control.sqlite3");
+            let db_path = state.store.db_path();
             let sections: backup::BackupSections = if args.is_null() {
                 backup::BackupSections::all()
             } else if let Some(sec) = args.get("sections") {
@@ -71,10 +71,10 @@ pub async fn dispatch_tools(state: Arc<AppState>, cmd: &str, args: Value) -> Opt
             } else {
                 serde_json::from_value(args).unwrap_or_default()
             };
-            Some(backup::export_workspace_backup_selective(&state.store, &state.prefs, &db_path, &sections))
+            Some(backup::export_workspace_backup_selective(&state.store, &state.prefs, db_path, &sections))
         }
         "import_workspace_backup" => {
-            let db_path = state.data_dir.join("control.sqlite3");
+            let db_path = state.store.db_path();
             let (raw_backup, sections, conflict_mode) = if let Some(inner) = args.get("backup") {
                 let sec: backup::BackupSections = args
                     .get("sections")
@@ -85,20 +85,23 @@ pub async fn dispatch_tools(state: Arc<AppState>, cmd: &str, args: Value) -> Opt
             } else {
                 (args, backup::BackupSections::all(), "skip".to_string())
             };
-            let res = backup::import_workspace_backup_selective(&state.store, &state.prefs, &db_path, raw_backup, &sections, &conflict_mode)
-                .map(|r| serde_json::to_value(r).unwrap_or(Value::Null));
-            if res.is_ok() {
-                state.emit("fleet-changed", json!({}));
-                state.emit("identities-changed", json!({}));
-                state.emit("rdp-profiles-changed", json!({}));
-                state.emit("snippets-changed", json!({}));
-            }
+            let res = backup::import_workspace_backup_selective(&state.store, &state.prefs, db_path, raw_backup, &sections, &conflict_mode)
+                .map(|r| {
+                    if conflict_mode.eq_ignore_ascii_case("update")
+                        && (r.servers_updated > 0 || r.identities_updated > 0 || r.rdp_profiles_updated > 0 || r.assets_updated > 0)
+                    {
+                        state.teardown_all_sessions("backup-import-update");
+                    }
+                    state.emit("fleet-changed", json!({}));
+                    state.emit("assets-changed", json!({}));
+                    state.emit("identities-changed", json!({}));
+                    state.emit("rdp-profiles-changed", json!({}));
+                    state.emit("snippets-changed", json!({}));
+                    serde_json::to_value(r).unwrap_or(Value::Null)
+                });
             Some(res)
         }
-        "get_ui_prefs" => {
-            let db_path = state.data_dir.join("control.sqlite3");
-            Some(read_ui_prefs_json(&db_path))
-        }
+        "get_ui_prefs" => Some(read_ui_prefs_json(state.store.db_path())),
         "set_ui_prefs" => {
             #[derive(Deserialize)]
             #[serde(rename_all = "camelCase")]
@@ -112,32 +115,32 @@ pub async fn dispatch_tools(state: Arc<AppState>, cmd: &str, args: Value) -> Opt
                 prefer_program_files_openssh: Option<bool>,
             }
             let input: Input = match parse(args) { Ok(v) => v, Err(e) => return Some(Err(e)) };
-            let db_path = state.data_dir.join("control.sqlite3");
+            let db_path = state.store.db_path();
             let res = (|| {
                 if let Some(ref tz) = input.timezone {
                     if tz != "utc" && tz != "local" {
                         return Err(AppError::bad_request("invalidTimezone", "Timezone must be local or utc."));
                     }
-                    storage_v3::set_meta_string(&db_path, "ui_timezone", tz)?;
+                    storage_v3::set_meta_string(db_path, "ui_timezone", tz)?;
                 }
                 if let Some(ref loc) = input.locale {
                     let clean = loc.trim();
                     if !is_valid_locale_tag(clean) {
                         return Err(AppError::bad_request("invalidLocale", "Invalid BCP-47 locale tag."));
                     }
-                    storage_v3::set_meta_string(&db_path, "ui_locale", clean)?;
+                    storage_v3::set_meta_string(db_path, "ui_locale", clean)?;
                 }
                 if let Some(ref th) = input.theme {
                     if !matches!(th.as_str(), "dark" | "light" | "system") {
                         return Err(AppError::bad_request("invalidTheme", "Theme must be dark, light, or system."));
                     }
-                    storage_v3::set_meta_string(&db_path, "ui_theme", th)?;
+                    storage_v3::set_meta_string(db_path, "ui_theme", th)?;
                 }
                 if let Some(sz) = input.terminal_font_size {
                     if !(10..=24).contains(&sz) {
                         return Err(AppError::bad_request("invalidFontSize", "Terminal font size must be between 10 and 24."));
                     }
-                    storage_v3::set_meta_string(&db_path, "ui_terminal_font_size", &sz.to_string())?;
+                    storage_v3::set_meta_string(db_path, "ui_terminal_font_size", &sz.to_string())?;
                 }
                 if let Some(ref hot) = input.commander_hotlist {
                     let arr = hot.as_array().ok_or_else(|| AppError::bad_request("invalidHotlist", "Commander hotlist must be an array."))?;
@@ -145,7 +148,7 @@ pub async fn dispatch_tools(state: Arc<AppState>, cmd: &str, args: Value) -> Opt
                         return Err(AppError::bad_request("invalidHotlist", "Commander hotlist supports up to 64 entries."));
                     }
                     let encoded = serde_json::to_string(arr).map_err(|e| AppError::internal(e.to_string()))?;
-                    storage_v3::set_meta_string(&db_path, "commander_hotlist", &encoded)?;
+                    storage_v3::set_meta_string(db_path, "commander_hotlist", &encoded)?;
                 }
                 if let Some(ref packs) = input.custom_locales {
                     let map = packs.as_object().ok_or_else(|| AppError::bad_request("invalidLocale", "Custom locales must be an object."))?;
@@ -156,34 +159,34 @@ pub async fn dispatch_tools(state: Arc<AppState>, cmd: &str, args: Value) -> Opt
                     if encoded.len() > 512 * 1024 {
                         return Err(AppError::bad_request("invalidLocale", "Custom language packs exceed size limit."));
                     }
-                    storage_v3::set_meta_string(&db_path, "ui_custom_locales", &encoded)?;
+                    storage_v3::set_meta_string(db_path, "ui_custom_locales", &encoded)?;
                 }
                 if let Some(pref_pf) = input.prefer_program_files_openssh {
                     storage_v3::set_meta_string(
-                        &db_path,
+                        db_path,
                         "prefer_program_files_openssh",
                         if pref_pf { "true" } else { "false" },
                     )?;
                     crate::ssh_win32_verify::set_prefer_program_files_openssh(pref_pf);
                 }
-                read_ui_prefs_json(&db_path)
+                read_ui_prefs_json(db_path)
             })();
             Some(res)
         }
         "get_update_settings" => {
-            let db_path = state.data_dir.join("control.sqlite3");
+            let db_path = state.store.db_path();
             let supported = state.extensions.supports_core_updater();
-            Some(updater::get_settings_for_edition(&db_path, supported).map(|s| serde_json::to_value(s).unwrap_or(Value::Null)))
+            Some(updater::get_settings_for_edition(db_path, supported).map(|s| serde_json::to_value(s).unwrap_or(Value::Null)))
         }
         "set_update_settings" => {
             #[derive(Deserialize)]
             #[serde(rename_all = "camelCase")]
             struct Input { auto_check_updates: bool }
             let input: Input = match parse(args) { Ok(v) => v, Err(e) => return Some(Err(e)) };
-            let db_path = state.data_dir.join("control.sqlite3");
+            let db_path = state.store.db_path();
             let supported = state.extensions.supports_core_updater();
-            let res = updater::set_auto_check(&db_path, supported && input.auto_check_updates)
-                .and_then(|_| updater::get_settings_for_edition(&db_path, supported))
+            let res = updater::set_auto_check(db_path, supported && input.auto_check_updates)
+                .and_then(|_| updater::get_settings_for_edition(db_path, supported))
                 .map(|s| serde_json::to_value(s).unwrap_or(Value::Null));
             Some(res)
         }
@@ -305,6 +308,7 @@ pub async fn dispatch_tools(state: Arc<AppState>, cmd: &str, args: Value) -> Opt
             }
             let input: Input = match parse(args) { Ok(v) => v, Err(e) => return Some(Err(e)) };
             let res = async {
+                crate::asset_query::require_linux_server(state.store.db_path(), &input.server_id, "Container exec")?;
                 let remote_cmd = containers::build_exec_remote_cmd(&input.runtime, &input.container_id)?;
                 let suffix = format!("exec:{}", input.container_id.trim());
                 let info = state

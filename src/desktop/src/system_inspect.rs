@@ -167,6 +167,7 @@ pub async fn inspect_schedule_and_firewall(
     server_id: &str,
 ) -> AppResult<SystemScheduleFirewallReport> {
     let profile = store.get_server(server_id)?;
+    crate::asset_query::require_linux_server(store.db_path(), server_id, "System timers and firewall inspection")?;
     if !profile.access.view {
         return Err(AppError::forbidden(
             "viewDenied",

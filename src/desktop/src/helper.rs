@@ -189,6 +189,7 @@ pub async fn get_helper_status(
     refresh: bool,
 ) -> AppResult<ProductionHelperStatus> {
     let profile = store.get_server(server_id)?;
+    crate::asset_query::require_linux_server(store.db_path(), server_id, "Production action helper")?;
     if !profile.access.view {
         return Err(AppError::forbidden("viewDenied", "View access is disabled for this server."));
     }
@@ -308,6 +309,7 @@ pub async fn try_install_helper(
     } = params;
     let services = validate_services(requested_services)?;
     let profile = store.get_server(server_id)?;
+    crate::asset_query::require_linux_server(store.db_path(), server_id, "Production action helper install")?;
     if profile.generation != generation {
         return Err(AppError::conflict("staleGeneration", "The server profile has changed."));
     }

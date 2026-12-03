@@ -199,6 +199,7 @@ impl LogStreamManager {
     ) -> AppResult<LogStreamInfo> {
         let start_epoch = self.current_epoch();
         let profile = self.store.get_server(server_id)?;
+        crate::asset_query::require_linux_server(self.store.db_path(), server_id, "Live log streaming")?;
         if !profile.access.view {
             return Err(AppError::forbidden("viewDenied", "View access is required to stream logs."));
         }

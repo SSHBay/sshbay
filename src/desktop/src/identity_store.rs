@@ -206,13 +206,15 @@ pub struct IdentityStore {
 
 impl IdentityStore {
     pub fn open(db_path: impl AsRef<Path>) -> AppResult<Self> {
-        let store = Self { db_path: db_path.as_ref().to_path_buf() };
+        let path = db_path.as_ref().to_path_buf();
+        crate::storage_v4::ensure_v4_initialized(&path)?;
+        let store = Self { db_path: path };
         let conn = store.conn()?;
         ensure_identity_schema(&conn)?;
         Ok(store)
     }
 
-    fn conn(&self) -> AppResult<Connection> {
+    fn conn(&self) -> AppResult<crate::storage_backup::ManagedConn> {
         crate::storage_v3::open_hardened_connection(&self.db_path)
     }
 
@@ -264,11 +266,34 @@ impl IdentityStore {
     }
 
     pub fn save(&self, id: Option<&str>, input: IdentityProfileInput) -> AppResult<IdentityProfile> {
+        Ok(self.save_with_affected(id, input)?.0)
+    }
+
+    /// Saves an identity profile atomically. When an existing SSH or RDP identity's effective
+    /// credentials reference changes, invalidates `servers.target_*`, bumps generation/epoch,
+    /// recomputes `bound_target_hash` (including bastion RDP rows), and returns affected server/RDP IDs.
+    pub fn save_with_affected(
+        &self,
+        id: Option<&str>,
+        input: IdentityProfileInput,
+    ) -> AppResult<(IdentityProfile, Vec<String>, Vec<String>)> {
         let v = validate_input(input)?;
-        let conn = self.conn()?;
+        let mut conn = self.conn()?;
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let now = Utc::now().to_rfc3339();
+        let mut affected_ssh = Vec::new();
+        let mut affected_rdp = Vec::new();
         let target_id = if let Some(existing_id) = id.map(str::trim).filter(|s| !s.is_empty()) {
-            let dup: Option<String> = conn
+            let prev = tx
+                .query_row(
+                    "SELECT id, name, kind, username, domain, identity_file, key_fingerprint, auth_mode, created_at, updated_at
+                     FROM identity_profiles WHERE id = ?1",
+                    params![existing_id],
+                    map_row,
+                )
+                .optional()?
+                .ok_or_else(|| AppError::not_found("identityNotFound", "Identity profile not found."))?;
+            let dup: Option<String> = tx
                 .query_row(
                     "SELECT id FROM identity_profiles WHERE kind = ?1 AND lower(name) = lower(?2) AND id != ?3",
                     params![&v.kind, &v.name, existing_id],
@@ -278,22 +303,30 @@ impl IdentityStore {
             if dup.is_some() {
                 return Err(AppError::conflict("duplicateIdentity", "An identity profile with this name already exists."));
             }
-            let updated = conn.execute(
+            tx.execute(
                 "UPDATE identity_profiles
                  SET name=?1, kind=?2, username=?3, domain=?4, identity_file=?5, key_fingerprint=?6, auth_mode=?7, updated_at=?8
                  WHERE id=?9",
-                params![v.name, v.kind, v.username, v.domain, v.identity_file, v.key_fingerprint, v.auth_mode, now, existing_id],
+                params![v.name, v.kind, v.username, v.domain, v.identity_file, v.key_fingerprint, v.auth_mode, &now, existing_id],
             )?;
-            if updated == 0 {
-                return Err(AppError::not_found("identityNotFound", "Identity profile not found."));
+            let eff_changed = prev.kind != v.kind
+                || prev.username != v.username
+                || prev.domain != v.domain
+                || prev.identity_file != v.identity_file
+                || prev.auth_mode != v.auth_mode;
+            if eff_changed {
+                let clear_fk = prev.kind != v.kind;
+                let (sids, rids) = crate::asset_sync::invalidate_servers_for_identity_on(&tx, existing_id, clear_fk, &now)?;
+                affected_ssh = sids;
+                affected_rdp = rids;
             }
             existing_id.to_string()
         } else {
-            let count: i64 = conn.query_row("SELECT COUNT(*) FROM identity_profiles", [], |r| r.get(0))?;
+            let count: i64 = tx.query_row("SELECT COUNT(*) FROM identity_profiles", [], |r| r.get(0))?;
             if count as usize >= MAX_IDENTITY_PROFILES {
                 return Err(AppError::conflict("identityLimit", "Maximum number of identity profiles (128) reached."));
             }
-            let dup: Option<String> = conn
+            let dup: Option<String> = tx
                 .query_row(
                     "SELECT id FROM identity_profiles WHERE kind = ?1 AND lower(name) = lower(?2)",
                     params![&v.kind, &v.name],
@@ -304,25 +337,36 @@ impl IdentityStore {
                 return Err(AppError::conflict("duplicateIdentity", "An identity profile with this name already exists."));
             }
             let new_id = Uuid::new_v4().to_string();
-            conn.execute(
+            tx.execute(
                 "INSERT INTO identity_profiles
                  (id, name, kind, username, domain, identity_file, key_fingerprint, auth_mode, created_at, updated_at)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9)",
-                params![new_id, v.name, v.kind, v.username, v.domain, v.identity_file, v.key_fingerprint, v.auth_mode, now],
+                params![new_id, v.name, v.kind, v.username, v.domain, v.identity_file, v.key_fingerprint, v.auth_mode, &now],
             )?;
             new_id
         };
-        self.get(&target_id)
+        let saved = tx.query_row(
+            "SELECT id, name, kind, username, domain, identity_file, key_fingerprint, auth_mode, created_at, updated_at
+             FROM identity_profiles WHERE id = ?1",
+            params![&target_id],
+            map_row,
+        )?;
+        tx.commit()?;
+        Ok((saved, affected_ssh, affected_rdp))
     }
 
     pub fn delete(&self, id: &str) -> AppResult<bool> {
+        Ok(self.delete_with_affected(id)?.0)
+    }
+
+    pub fn delete_with_affected(&self, id: &str) -> AppResult<(bool, Vec<String>, Vec<String>)> {
         let mut conn = self.conn()?;
-        let tx = conn.transaction()?;
-        let _ = tx.execute("UPDATE servers SET identity_profile_id = NULL WHERE identity_profile_id = ?1", params![id]);
-        let _ = tx.execute("UPDATE rdp_profiles SET identity_profile_id = NULL WHERE identity_profile_id = ?1", params![id]);
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let now = Utc::now().to_rfc3339();
+        let (sids, rids) = crate::asset_sync::invalidate_servers_for_identity_on(&tx, id, true, &now)?;
         let deleted = tx.execute("DELETE FROM identity_profiles WHERE id = ?1", params![id])?;
         tx.commit()?;
-        Ok(deleted > 0)
+        Ok((deleted > 0, sids, rids))
     }
 }
 
@@ -334,16 +378,23 @@ pub fn apply_ssh_identity(
     let mut id_override = None;
     let mut user_override = None;
     if let Some(ref id_ref) = profile.ssh_options.identity_profile_id {
-        if let Ok(store) = IdentityStore::open(db_path) {
-            if let Ok(ident) = store.get(id_ref) {
-                if ident.kind == "ssh" {
+        if let Ok(conn) = crate::storage_v4::open_hardened_connection_v4(db_path) {
+            if let Ok(Some((kind, username, identity_file))) = conn
+                .query_row(
+                    "SELECT kind, username, identity_file FROM identity_profiles WHERE id = ?1",
+                    params![id_ref],
+                    |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?, r.get::<_, Option<String>>(2)?)),
+                )
+                .optional()
+            {
+                if kind == "ssh" {
                     if let Some(ref mut d) = direct_eff {
                         if d.identity_file.is_none() {
-                            d.identity_file = ident.identity_file.clone();
+                            d.identity_file = identity_file;
                         }
                     } else {
-                        id_override = ident.identity_file.clone();
-                        if let Some(u) = ident.username.filter(|u| crate::ssh::is_valid_account(u)) {
+                        id_override = identity_file;
+                        if let Some(u) = username.filter(|u| crate::ssh::is_valid_account(u)) {
                             user_override = Some(u);
                         }
                     }

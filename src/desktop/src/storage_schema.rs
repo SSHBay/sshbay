@@ -10,7 +10,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
 
 pub const MAX_SERVERS: usize = 128;
-pub const CURRENT_SCHEMA_VERSION: i32 = 3;
+pub const CURRENT_SCHEMA_VERSION: i32 = 4;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -95,6 +95,53 @@ pub fn schema_version(conn: &Connection) -> AppResult<i32> {
     Ok(conn.query_row("PRAGMA user_version;", [], |r| r.get(0))?)
 }
 
+pub fn ensure_core_v1_to_v3_tables(conn: &Connection) -> AppResult<()> {
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS servers (
+            id TEXT PRIMARY KEY, display_name TEXT NOT NULL, alias TEXT NOT NULL COLLATE NOCASE UNIQUE,
+            generation INTEGER NOT NULL DEFAULT 1, policy_revision INTEGER NOT NULL DEFAULT 1,
+            access_view INTEGER NOT NULL DEFAULT 1, access_guided INTEGER NOT NULL DEFAULT 0,
+            access_shell INTEGER NOT NULL DEFAULT 0, target_host_key TEXT, target_machine_id TEXT,
+            target_account TEXT, target_endpoint TEXT, direct_host TEXT, direct_user TEXT,
+            direct_port INTEGER, direct_identity_file TEXT, direct_proxy_jump TEXT, notes TEXT,
+            created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS operations (
+            id TEXT PRIMARY KEY, plan_id TEXT NOT NULL UNIQUE, server_id TEXT NOT NULL,
+            payload TEXT NOT NULL, status TEXT NOT NULL, updated_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_operations_server ON operations(server_id, updated_at DESC);
+        CREATE TABLE IF NOT EXISTS retired_changes (
+            plan_id TEXT PRIMARY KEY, operation_id TEXT NOT NULL UNIQUE,
+            manifest_hash TEXT NOT NULL, binding_hash TEXT NOT NULL, retired_at TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS metric_rollups (
+            server_id TEXT NOT NULL, generation INTEGER NOT NULL, boot_id TEXT NOT NULL,
+            bucket_at TEXT NOT NULL, samples INTEGER NOT NULL, cpu REAL, cpu_samples INTEGER NOT NULL,
+            memory REAL, memory_samples INTEGER NOT NULL, disk REAL, disk_samples INTEGER NOT NULL,
+            uptime REAL, uptime_samples INTEGER NOT NULL,
+            PRIMARY KEY (server_id, generation, boot_id, bucket_at)
+        );
+        CREATE INDEX IF NOT EXISTS idx_metric_rollups_bucket ON metric_rollups(bucket_at);
+        CREATE TABLE IF NOT EXISTS server_tags (server_id TEXT PRIMARY KEY, tag TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS checks_config (server_id TEXT PRIMARY KEY, payload TEXT NOT NULL, updated_at TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS tunnel_presets (
+            id TEXT PRIMARY KEY, server_id TEXT NOT NULL, label TEXT NOT NULL,
+            local_port INTEGER NOT NULL, remote_host TEXT NOT NULL, remote_port INTEGER NOT NULL,
+            mode TEXT NOT NULL DEFAULT 'local', created_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_tunnel_presets_server ON tunnel_presets(server_id, created_at ASC);
+        CREATE TABLE IF NOT EXISTS app_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);",
+    )?;
+    ensure_direct_columns(conn)?;
+    crate::storage_v3::ensure_v3_columns(conn)?;
+    crate::snippets::ensure_snippets_schema(conn)?;
+    crate::identity_store::ensure_identity_schema(conn)?;
+    crate::rdp_store::ensure_rdp_schema(conn)?;
+    Ok(())
+}
+
+#[cfg(test)]
 pub fn init_schema(conn: &Connection) -> AppResult<()> {
     let version = schema_version(conn)?;
     if version > CURRENT_SCHEMA_VERSION {
@@ -105,91 +152,8 @@ pub fn init_schema(conn: &Connection) -> AppResult<()> {
             ),
         ));
     }
-    conn.execute_batch(
-        "CREATE TABLE IF NOT EXISTS servers (
-            id TEXT PRIMARY KEY,
-            display_name TEXT NOT NULL,
-            alias TEXT NOT NULL COLLATE NOCASE UNIQUE,
-            generation INTEGER NOT NULL DEFAULT 1,
-            policy_revision INTEGER NOT NULL DEFAULT 1,
-            access_view INTEGER NOT NULL DEFAULT 1,
-            access_guided INTEGER NOT NULL DEFAULT 0,
-            access_shell INTEGER NOT NULL DEFAULT 0,
-            target_host_key TEXT,
-            target_machine_id TEXT,
-            target_account TEXT,
-            target_endpoint TEXT,
-            direct_host TEXT,
-            direct_user TEXT,
-            direct_port INTEGER,
-            direct_identity_file TEXT,
-            direct_proxy_jump TEXT,
-            notes TEXT,
-            created_at TEXT NOT NULL,
-            updated_at TEXT NOT NULL
-        );
-        CREATE TABLE IF NOT EXISTS operations (
-            id TEXT PRIMARY KEY,
-            plan_id TEXT NOT NULL UNIQUE,
-            server_id TEXT NOT NULL,
-            payload TEXT NOT NULL,
-            status TEXT NOT NULL,
-            updated_at TEXT NOT NULL
-        );
-        CREATE INDEX IF NOT EXISTS idx_operations_server ON operations(server_id, updated_at DESC);
-        CREATE TABLE IF NOT EXISTS retired_changes (
-            plan_id TEXT PRIMARY KEY,
-            operation_id TEXT NOT NULL UNIQUE,
-            manifest_hash TEXT NOT NULL,
-            binding_hash TEXT NOT NULL,
-            retired_at TEXT NOT NULL
-        );
-        CREATE TABLE IF NOT EXISTS metric_rollups (
-            server_id TEXT NOT NULL,
-            generation INTEGER NOT NULL,
-            boot_id TEXT NOT NULL,
-            bucket_at TEXT NOT NULL,
-            samples INTEGER NOT NULL,
-            cpu REAL,
-            cpu_samples INTEGER NOT NULL,
-            memory REAL,
-            memory_samples INTEGER NOT NULL,
-            disk REAL,
-            disk_samples INTEGER NOT NULL,
-            uptime REAL,
-            uptime_samples INTEGER NOT NULL,
-            PRIMARY KEY (server_id, generation, boot_id, bucket_at)
-        );
-        CREATE INDEX IF NOT EXISTS idx_metric_rollups_bucket ON metric_rollups(bucket_at);
-        CREATE TABLE IF NOT EXISTS server_tags (
-            server_id TEXT PRIMARY KEY,
-            tag TEXT NOT NULL
-        );
-        CREATE TABLE IF NOT EXISTS checks_config (
-            server_id TEXT PRIMARY KEY,
-            payload TEXT NOT NULL,
-            updated_at TEXT NOT NULL
-        );
-        CREATE TABLE IF NOT EXISTS tunnel_presets (
-            id TEXT PRIMARY KEY,
-            server_id TEXT NOT NULL,
-            label TEXT NOT NULL,
-            local_port INTEGER NOT NULL,
-            remote_host TEXT NOT NULL,
-            remote_port INTEGER NOT NULL,
-            mode TEXT NOT NULL DEFAULT 'local',
-            created_at TEXT NOT NULL
-        );
-        CREATE INDEX IF NOT EXISTS idx_tunnel_presets_server ON tunnel_presets(server_id, created_at ASC);
-        CREATE TABLE IF NOT EXISTS app_meta (
-            key TEXT PRIMARY KEY,
-            value TEXT NOT NULL
-        );",
-    )?;
-    ensure_direct_columns(conn)?;
-    crate::storage_v3::ensure_v3_columns(conn)?;
-    crate::identity_store::ensure_identity_schema(conn)?;
-    crate::rdp_store::ensure_rdp_schema(conn)?;
+    ensure_core_v1_to_v3_tables(conn)?;
+    crate::storage_v4::create_v4_asset_tables(conn)?;
     if version < CURRENT_SCHEMA_VERSION {
         conn.pragma_update(None, "user_version", CURRENT_SCHEMA_VERSION)?;
         conn.execute(
@@ -229,7 +193,7 @@ pub fn import_legacy_profiles_if_empty(conn: &Connection) -> AppResult<()> {
     }
     let count: i64 = conn.query_row("SELECT COUNT(*) FROM servers", [], |r| r.get(0))?;
     if count > 0 {
-        let _ = conn.execute("INSERT OR REPLACE INTO app_meta (key, value) VALUES ('legacy_profiles_imported', '1')", []);
+        conn.execute("INSERT OR REPLACE INTO app_meta (key, value) VALUES ('legacy_profiles_imported', '1')", [])?;
         return Ok(());
     }
     let has_events: bool = conn
@@ -259,22 +223,33 @@ pub fn import_legacy_profiles_if_empty(conn: &Connection) -> AppResult<()> {
     let mut stmt = conn.prepare("SELECT data FROM events WHERE area = 'registry' ORDER BY sequence ASC")?;
     let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
     let mut latest: HashMap<String, LegacyProfile> = HashMap::new();
-    for row in rows.flatten() {
-        if let Ok(profile) = serde_json::from_str::<LegacyProfile>(&row) {
-            latest.insert(profile.id.to_lowercase(), profile);
+    for row in rows {
+        let raw = row?;
+        if let Ok(profile) = serde_json::from_str::<LegacyProfile>(&raw) {
+            let clean_id = profile.id.trim().to_lowercase();
+            let clean_alias = profile.alias.trim();
+            if clean_id.is_empty()
+                || clean_id.chars().any(is_unsafe_char)
+                || !is_valid_legacy_alias(clean_alias)
+            {
+                continue;
+            }
+            latest.insert(clean_id, profile);
         }
     }
     let now = Utc::now().to_rfc3339();
-    for (_, p) in latest {
-        let _ = conn.execute(
+    for (clean_id, p) in latest {
+        let clean_alias = p.alias.trim();
+        let clean_name = crate::asset_model::sanitize_legacy_display_name(&p.display_name, clean_alias);
+        conn.execute(
             "INSERT OR IGNORE INTO servers
              (id, display_name, alias, generation, policy_revision, access_view, access_guided, access_shell,
               target_host_key, target_machine_id, target_account, target_endpoint, created_at, updated_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?13)",
             params![
-                p.id.to_lowercase(),
-                p.display_name,
-                p.alias,
+                clean_id,
+                clean_name,
+                clean_alias,
                 p.generation.max(1),
                 p.policy_revision.max(1),
                 i32::from(p.access.view),
@@ -286,10 +261,16 @@ pub fn import_legacy_profiles_if_empty(conn: &Connection) -> AppResult<()> {
                 p.target.as_ref().map(|t| t.endpoint.as_str()),
                 now,
             ],
-        );
+        )?;
     }
-    let _ = conn.execute("INSERT OR REPLACE INTO app_meta (key, value) VALUES ('legacy_profiles_imported', '1')", []);
+    conn.execute("INSERT OR REPLACE INTO app_meta (key, value) VALUES ('legacy_profiles_imported', '1')", [])?;
     Ok(())
+}
+
+fn is_valid_legacy_alias(alias: &str) -> bool {
+    static ALIAS_RE: OnceLock<Regex> = OnceLock::new();
+    let re = ALIAS_RE.get_or_init(|| Regex::new(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$").unwrap());
+    re.is_match(alias)
 }
 
 pub fn map_server_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<ServerProfile> {
@@ -345,7 +326,7 @@ pub fn validate_direct_opt(direct: Option<DirectSshConfig>) -> AppResult<Option<
 
 pub fn validate_profile_input(display_name: &str, alias: &str) -> AppResult<(String, String)> {
     let name = display_name.trim();
-    if name.is_empty() || name.len() > 80 || name.chars().any(is_unsafe_char) {
+    if name.is_empty() || name.chars().count() > 80 || name.chars().any(is_unsafe_char) {
         return Err(AppError::bad_request("invalidProfile", "Enter a server name between 1 and 80 safe characters."));
     }
     static ALIAS_RE: OnceLock<Regex> = OnceLock::new();
@@ -361,7 +342,12 @@ fn is_unsafe_char(c: char) -> bool {
     c.is_control()
         || matches!(
             c,
-            '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'
+            '\u{061c}'
+                | '\u{200b}'..='\u{200f}'
+                | '\u{202a}'..='\u{202e}'
+                | '\u{2060}'
+                | '\u{2066}'..='\u{2069}'
+                | '\u{feff}'
         )
 }
 

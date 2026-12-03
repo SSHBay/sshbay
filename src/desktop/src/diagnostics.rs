@@ -120,6 +120,7 @@ pub async fn collect_host_diagnostics(
     server_id: &str,
 ) -> AppResult<HostDiagnostics> {
     let profile = store.get_server(server_id)?;
+    crate::asset_query::require_linux_server(store.db_path(), server_id, "Host diagnostics")?;
     if !profile.access.view {
         return Err(AppError::forbidden("viewDenied", "View access is required to inspect host diagnostics."));
     }
