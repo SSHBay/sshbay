@@ -24,26 +24,36 @@ pub fn apply_probed_os_to_asset_on(
     if fam == "unknown" {
         conn.execute("UPDATE managed_assets SET updated_at = ?1 WHERE id = ?2", params![now, asset_id])?;
     } else {
-        let cur_fam: Option<String> = conn
-            .query_row("SELECT os_family FROM managed_assets WHERE id = ?1", params![asset_id], |r| r.get(0))
+        let cur: Option<(String, String)> = conn
+            .query_row(
+                "SELECT os_family, os_source FROM managed_assets WHERE id = ?1",
+                params![asset_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
             .optional()?;
-        if cur_fam.as_deref() == Some(fam.as_str()) {
-            conn.execute(
-                "UPDATE managed_assets
-                 SET os_family = ?1, os_distro = COALESCE(?2, os_distro), os_version = COALESCE(?3, os_version),
-                     os_build = COALESCE(?4, os_build), arch = COALESCE(?5, arch),
-                     os_source = 'probe_verified', os_verified_at = ?6, updated_at = ?6
-                 WHERE id = ?7",
-                params![&fam, &distro, &ver, &build, &arch, now, asset_id],
-            )?;
-        } else {
-            conn.execute(
-                "UPDATE managed_assets
-                 SET os_family = ?1, os_distro = ?2, os_version = ?3, os_build = ?4, arch = ?5,
-                     os_source = 'probe_verified', os_verified_at = ?6, updated_at = ?6
-                 WHERE id = ?7",
-                params![&fam, &distro, &ver, &build, &arch, now, asset_id],
-            )?;
+        if let Some((cur_fam, cur_src)) = cur {
+            if cur_src == "conflicting" {
+                conn.execute("UPDATE managed_assets SET updated_at = ?1 WHERE id = ?2", params![now, asset_id])?;
+                return Ok(());
+            }
+            if cur_fam == fam && cur_src == "probe_verified" {
+                conn.execute(
+                    "UPDATE managed_assets
+                     SET os_family = ?1, os_distro = COALESCE(?2, os_distro), os_version = COALESCE(?3, os_version),
+                         os_build = COALESCE(?4, os_build), arch = COALESCE(?5, arch),
+                         os_source = 'probe_verified', os_verified_at = ?6, updated_at = ?6
+                     WHERE id = ?7",
+                    params![&fam, &distro, &ver, &build, &arch, now, asset_id],
+                )?;
+            } else {
+                conn.execute(
+                    "UPDATE managed_assets
+                     SET os_family = ?1, os_distro = ?2, os_version = ?3, os_build = ?4, arch = ?5,
+                         os_source = 'probe_verified', os_verified_at = ?6, updated_at = ?6
+                     WHERE id = ?7",
+                    params![&fam, &distro, &ver, &build, &arch, now, asset_id],
+                )?;
+            }
         }
     }
     Ok(())
@@ -66,14 +76,14 @@ pub fn bind_or_check_target_with_fence_on(
         .query_row(&select_sql, params![id], map_server_row)
         .optional()?
         .ok_or_else(|| AppError::not_found("serverNotFound", "Server profile not found."))?;
-    type BindingRow = (String, i64, String, Option<i64>, String, String);
+    type BindingRow = (String, i64, String, Option<i64>, String, String, String);
     let binding: Option<BindingRow> = tx
         .query_row(
-            "SELECT a.id, a.identity_epoch, t.id, t.bound_generation, t.bound_target_hash, a.os_family
+            "SELECT a.id, a.identity_epoch, t.id, t.bound_generation, t.bound_target_hash, a.os_family, a.os_source
              FROM asset_transports t JOIN managed_assets a ON a.id = t.asset_id
              WHERE t.ssh_server_id = ?1 AND t.transport_kind = 'ssh'",
             params![id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?)),
         )
         .optional()?;
     if let Some(ef) = expected_fence {
@@ -115,6 +125,7 @@ pub fn bind_or_check_target_with_fence_on(
         None => create_asset_for_new_ssh_on(tx, &current, &now)?,
     };
     let cur_os_family = binding.as_ref().map(|b| b.5.as_str()).unwrap_or("unknown");
+    let cur_os_source = binding.as_ref().map(|b| b.6.as_str()).unwrap_or("unverified");
     let clone_collision = if !target.machine_id.is_empty() && !target.machine_id.starts_with("non-linux:") {
         tx.query_row(
             "SELECT 1 FROM asset_transports t JOIN servers s ON s.id = t.ssh_server_id
@@ -127,8 +138,16 @@ pub fn bind_or_check_target_with_fence_on(
     } else {
         false
     };
-    let os_contradiction = probed_os.is_some_and(|p| cur_os_family != "unknown" && p.os_family != "unknown" && p.os_family != cur_os_family);
-    let identity_changed = current.target.as_ref().is_some_and(|e| e != target) || os_contradiction;
+    let os_mismatch = probed_os.is_some_and(|p| cur_os_family != "unknown" && p.os_family != "unknown" && p.os_family != cur_os_family);
+    let target_changed = current.target.as_ref().is_some_and(|e| e != target);
+    let already_conflicting = cur_os_source == "conflicting";
+    if already_conflicting && os_mismatch && !target_changed {
+        return Err(AppError::conflict(
+            "assetIdentityConflict",
+            "This asset is marked conflicting due to an OS family mismatch. Resolve the asset OS or split conflicting transports in Unified Assets before connecting.",
+        ));
+    }
+    let identity_changed = target_changed || (os_mismatch && !already_conflicting);
     let session_rev = expected_fence.map(|f| f.session_revision).unwrap_or(0);
     if identity_changed {
         tx.execute(
@@ -140,7 +159,7 @@ pub fn bind_or_check_target_with_fence_on(
         )?;
         let updated = tx.query_row(&select_sql, params![id], map_server_row)?;
         let affected_rdp = sync_ssh_transport_after_change_on(tx, &updated, true, &now)?;
-        if os_contradiction {
+        if os_mismatch || already_conflicting {
             tx.execute(
                 "UPDATE managed_assets
                  SET os_source = 'conflicting', os_verified_at = NULL,
@@ -178,4 +197,160 @@ pub fn bind_or_check_target_fenced_on(
     let (updated, changed, clone_collision, _, _) =
         bind_or_check_target_with_fence_on(tx, id, None, expected_generation, expected_hash, target, probed_os)?;
     Ok((updated, changed, clone_collision))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::asset_query::require_linux_server;
+    use crate::asset_store::AssetStore;
+    use crate::collector_fence::capture_ssh_collector_fence;
+    use crate::storage::Store;
+
+    #[test]
+    fn h1_forced_merge_conflicting_is_never_laundered_to_probe_verified() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("control.sqlite3");
+        let store = Store::open(&db).unwrap();
+        let assets = AssetStore::open(&db).unwrap();
+
+        let s_lin = store.add_server("Lin", "lin-h1").unwrap();
+        let s_win = store.add_server("Win", "win-h1").unwrap();
+        let a_lin = assets.get_asset_for_server(&s_lin.id).unwrap();
+        let a_win = assets.get_asset_for_server(&s_win.id).unwrap();
+        assets.update_asset_metadata(&a_lin.id, None, Some("linux"), Some("ubuntu"), Some("24.04"), None, Some("x86_64"), None).unwrap();
+        assets.update_asset_metadata(&a_win.id, None, Some("windows"), None, None, None, None, None).unwrap();
+
+        let merged = assets.merge_assets(&a_lin.id, &a_win.id, true).unwrap();
+        assert_eq!(merged.os_source, "conflicting");
+
+        let fence = capture_ssh_collector_fence(&db, &s_lin.id, 1).unwrap();
+        let (_, changed, _, _, _) = store
+            .bind_or_check_target_with_fence(
+                &s_lin.id,
+                Some(&fence),
+                &VerifiedTarget {
+                    host_key: "SHA256:h1lin".into(),
+                    machine_id: "mid-h1-lin".into(),
+                    account: "ops".into(),
+                    endpoint: "10.0.1.1:22".into(),
+                },
+                Some(&ProbedOsMetadata {
+                    os_family: "linux".into(),
+                    os_distro: Some("ubuntu".into()),
+                    os_version: Some("24.04".into()),
+                    os_build: None,
+                    arch: Some("x86_64".into()),
+                    machine_id: Some("mid-h1-lin".into()),
+                }),
+            )
+            .unwrap();
+        assert!(!changed);
+
+        let after = assets.get_asset(&merged.id).unwrap();
+        assert_eq!(after.os_source, "conflicting", "H1: forced-merge conflicting must never become probe_verified");
+        assert!(after.os_verified_at.is_none());
+    }
+
+    #[test]
+    fn m1_os_contradiction_bumps_once_then_settles_with_conflict_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("control.sqlite3");
+        let store = Store::open(&db).unwrap();
+        let assets = AssetStore::open(&db).unwrap();
+
+        let s = store.add_server("Flip", "flip-m1").unwrap();
+        let f0 = capture_ssh_collector_fence(&db, &s.id, 1).unwrap();
+        let (_, changed0, _, _, f1) = store
+            .bind_or_check_target_with_fence(
+                &s.id,
+                Some(&f0),
+                &VerifiedTarget {
+                    host_key: "SHA256:m1-lin".into(),
+                    machine_id: "mid-m1-lin".into(),
+                    account: "ops".into(),
+                    endpoint: "10.0.2.1:22".into(),
+                },
+                Some(&ProbedOsMetadata {
+                    os_family: "linux".into(),
+                    os_distro: Some("ubuntu".into()),
+                    os_version: Some("24.04".into()),
+                    os_build: None,
+                    arch: Some("x86_64".into()),
+                    machine_id: Some("mid-m1-lin".into()),
+                }),
+            )
+            .unwrap();
+        assert!(!changed0);
+
+        // First OS contradiction bumps generation and identity_epoch once and marks conflicting.
+        let win_target = VerifiedTarget {
+            host_key: "SHA256:m1-win".into(),
+            machine_id: "non-linux:windows".into(),
+            account: "ops".into(),
+            endpoint: "10.0.2.1:22".into(),
+        };
+        let win_meta = ProbedOsMetadata {
+            os_family: "windows".into(),
+            os_distro: Some("windows".into()),
+            os_version: Some("10.0".into()),
+            os_build: None,
+            arch: Some("x86_64".into()),
+            machine_id: None,
+        };
+        let (srv_after_1, changed1, _, _, f2) = store
+            .bind_or_check_target_with_fence(&s.id, Some(&f1), &win_target, Some(&win_meta))
+            .unwrap();
+        assert!(changed1);
+        let asset_after_1 = assets.get_asset_for_server(&s.id).unwrap();
+        assert_eq!(asset_after_1.os_source, "conflicting");
+
+        // Second reconnect with identical target & contradicting OS must NOT bump again; must fail with assetIdentityConflict.
+        let err2 = store
+            .bind_or_check_target_with_fence(&s.id, Some(&f2), &win_target, Some(&win_meta))
+            .unwrap_err();
+        assert_eq!(err2.code, "assetIdentityConflict");
+        let srv_after_2 = store.get_server(&s.id).unwrap();
+        let asset_after_2 = assets.get_asset_for_server(&s.id).unwrap();
+        assert_eq!(srv_after_2.generation, srv_after_1.generation, "M1: reconnect must not re-bump server generation");
+        assert_eq!(asset_after_2.identity_epoch, asset_after_1.identity_epoch, "M1: reconnect must not re-bump identity_epoch");
+    }
+
+    #[test]
+    fn conflicting_asset_rejected_by_require_linux_and_unforced_merge_or_link() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("control.sqlite3");
+        let store = Store::open(&db).unwrap();
+        let assets = AssetStore::open(&db).unwrap();
+
+        assert_eq!(require_linux_server(&db, "does-not-exist", "Test").unwrap_err().code, "serverNotFound");
+
+        let s1 = store.add_server("C1", "c1").unwrap();
+        let s2 = store.add_server("C2", "c2").unwrap();
+        let s3 = store.add_server("C3", "c3").unwrap();
+        let a1 = assets.get_asset_for_server(&s1.id).unwrap();
+        let a2 = assets.get_asset_for_server(&s2.id).unwrap();
+        let a3 = assets.get_asset_for_server(&s3.id).unwrap();
+        assets.update_asset_metadata(&a1.id, None, Some("linux"), None, None, None, None, None).unwrap();
+        assets.update_asset_metadata(&a2.id, None, Some("windows"), None, None, None, None, None).unwrap();
+        assets.update_asset_metadata(&a3.id, None, Some("linux"), None, None, None, None, None).unwrap();
+
+        let conf = assets.merge_assets(&a1.id, &a2.id, true).unwrap();
+        assert_eq!(conf.os_source, "conflicting");
+        assert_eq!(conf.os_family, "linux");
+
+        // require_linux_server must reject conflicting linux asset
+        assert_eq!(require_linux_server(&db, &s1.id, "Files").unwrap_err().code, "unsupportedPlatform");
+
+        // Unforced merge or link with conflicting asset must reject with assetIdentityConflict
+        assert_eq!(assets.merge_assets(&a3.id, &conf.id, false).unwrap_err().code, "assetIdentityConflict");
+        assert_eq!(assets.merge_assets(&conf.id, &a3.id, false).unwrap_err().code, "assetIdentityConflict");
+        assert_eq!(
+            assets.link_transport_to_asset(&conf.id, &a3.transports[0].id).unwrap_err().code,
+            "assetIdentityConflict"
+        );
+        // Forced merge keeps conflicting
+        let still_conf = assets.merge_assets(&a3.id, &conf.id, true).unwrap();
+        assert_eq!(still_conf.os_source, "conflicting");
+    }
 }

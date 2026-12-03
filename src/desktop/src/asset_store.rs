@@ -16,7 +16,8 @@ use crate::asset_mutations::{
     split_asset_transport_with_affected_on,
 };
 use crate::asset_query::{
-    delete_asset_on, fetch_asset_on, list_assets_on, suggest_duplicate_assets_on,
+    delete_asset_on, fetch_asset_on, has_internal_ssh_identity_conflict, list_assets_on,
+    suggest_duplicate_assets_on,
 };
 use crate::error::{AppError, AppResult};
 use crate::storage_v4::{ensure_v4_initialized, open_hardened_connection_v4};
@@ -139,15 +140,22 @@ impl AssetStore {
             Some(v) => {
                 let next_fam = validate_os_family(v)?;
                 let changed = next_fam != cur.os_family;
+                let resolving_conflict = cur.os_source == "conflicting";
+                if resolving_conflict && has_internal_ssh_identity_conflict(&tx, &cur)? {
+                    return Err(AppError::conflict(
+                        "assetIdentityConflict",
+                        "Attached SSH transports still report different verified host identities. Split conflicting transports before resolving the asset OS.",
+                    ));
+                }
                 let next_src = if next_fam == "unknown" {
                     "unverified".to_string()
-                } else if changed || cur.os_source == "unverified" {
+                } else if changed || resolving_conflict || cur.os_source == "unverified" {
                     "user_declared".to_string()
                 } else {
                     cur.os_source.clone()
                 };
                 let next_ver_at = if next_src == "probe_verified" { cur.os_verified_at.clone() } else { None };
-                (next_fam, next_src, next_ver_at, changed)
+                (next_fam, next_src, next_ver_at, changed || resolving_conflict)
             }
             None => (cur.os_family.clone(), cur.os_source.clone(), cur.os_verified_at.clone(), false),
         };

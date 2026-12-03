@@ -214,8 +214,20 @@ impl ObservationManager {
             return Err(err);
         }
 
+        let post_asset_conflicting = crate::asset_store::AssetStore::open(self.store.db_path())
+            .and_then(|s| s.get_asset_for_server(server_id))
+            .is_ok_and(|a| a.os_source == "conflicting");
+        let can_poll_linux = effective_os == "linux" && !post_asset_conflicting;
         let revision = Uuid::new_v4().to_string();
-        let (diagnostic, diagnostic_detail) = if effective_os != "linux" {
+        let (diagnostic, diagnostic_detail) = if post_asset_conflicting {
+            (
+                Some("assetIdentityConflict".into()),
+                Some(
+                    "Connected over SSH, but this asset has conflicting host or OS identities. Terminal and Tunnels remain available; Linux collectors are skipped until resolved in Unified Assets."
+                        .into(),
+                ),
+            )
+        } else if effective_os != "linux" {
             (
                 Some("unsupportedPlatform".into()),
                 Some(format!(
@@ -245,7 +257,7 @@ impl ObservationManager {
         let wake_updates = Arc::new(Notify::new());
 
         let gen = updated_profile.generation;
-        let task = if effective_os == "linux" {
+        let task = if can_poll_linux {
             let mgr = self.clone();
             let sid = server_id.to_string();
             let b_clone = binding.clone();
@@ -263,7 +275,7 @@ impl ObservationManager {
         let mut cpu_history = VecDeque::with_capacity(24);
         let mut memory_history = VecDeque::with_capacity(24);
         let mut disk_history = VecDeque::with_capacity(24);
-        if effective_os == "linux" {
+        if can_poll_linux {
             if let Ok(rows) = self.store.read_metric_history(server_id, gen) {
                 for row in rows.into_iter().rev().take(24).collect::<Vec<_>>().into_iter().rev() {
                     push_ring(&mut cpu_history, row.cpu);

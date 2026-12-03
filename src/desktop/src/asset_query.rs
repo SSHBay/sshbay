@@ -29,11 +29,26 @@ pub fn get_server_os_family(db_path: &Path, server_id: &str) -> AppResult<String
 }
 
 pub fn require_linux_server(db_path: &Path, server_id: &str, feature: &str) -> AppResult<()> {
-    let fam = get_server_os_family(db_path, server_id)?;
-    if fam != "linux" {
+    let conn = open_hardened_connection_v4(db_path)?;
+    let exists: Option<i32> = conn
+        .query_row("SELECT 1 FROM servers WHERE id = ?1", params![server_id], |r| r.get(0))
+        .optional()?;
+    if exists.is_none() {
+        return Err(AppError::not_found("serverNotFound", "Server profile not found."));
+    }
+    let (fam, src): (String, String) = conn
+        .query_row(
+            "SELECT a.os_family, a.os_source FROM asset_transports t JOIN managed_assets a ON a.id = t.asset_id
+             WHERE t.ssh_server_id = ?1 AND t.transport_kind = 'ssh'",
+            params![server_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?
+        .unwrap_or_else(|| ("unknown".into(), "unverified".into()));
+    if fam != "linux" || src == "conflicting" {
         return Err(AppError::forbidden(
             "unsupportedPlatform",
-            format!("{feature} requires a Linux SSH asset (current asset OS: {fam})."),
+            format!("{feature} requires a non-conflicting Linux SSH asset (current asset OS: {fam}, source: {src})."),
         ));
     }
     Ok(())
@@ -120,7 +135,32 @@ pub(crate) fn suggest_duplicate_assets_on(conn: &Connection) -> AppResult<Vec<As
     Ok(out)
 }
 
+pub(crate) fn has_internal_ssh_identity_conflict(conn: &Connection, asset: &ManagedAsset) -> AppResult<bool> {
+    let mut ids: Vec<(String, String)> = Vec::new();
+    for tr in &asset.transports {
+        if let Some(ref sid) = tr.ssh_server_id {
+            if let Some((Some(hk), Some(mid))) = conn
+                .query_row(
+                    "SELECT target_host_key, target_machine_id FROM servers WHERE id = ?1",
+                    params![sid],
+                    |r| Ok((r.get::<_, Option<String>>(0)?, r.get::<_, Option<String>>(1)?)),
+                )
+                .optional()?
+            {
+                if ids.iter().any(|(ehk, emid)| ehk != &hk || emid != &mid) {
+                    return Ok(true);
+                }
+                ids.push((hk, mid));
+            }
+        }
+    }
+    Ok(false)
+}
+
 pub(crate) fn detect_asset_identity_conflict(conn: &Connection, a: &ManagedAsset, b: &ManagedAsset) -> AppResult<bool> {
+    if a.os_source == "conflicting" || b.os_source == "conflicting" {
+        return Ok(true);
+    }
     if a.os_family != "unknown" && b.os_family != "unknown" && a.os_family != b.os_family {
         return Ok(true);
     }
