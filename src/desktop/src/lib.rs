@@ -53,6 +53,7 @@ pub mod processes;
 pub mod putty_import;
 pub mod rdp;
 pub mod rdp_file;
+mod rdp_launch;
 pub mod rdp_store;
 pub mod rdp_types;
 pub mod server_atomic;

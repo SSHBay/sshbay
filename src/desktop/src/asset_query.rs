@@ -57,6 +57,10 @@ pub fn require_linux_server(db_path: &Path, server_id: &str, feature: &str) -> A
 /// Blocks launching a direct loopback RDP profile whose SSH bastion was detached until edited.
 pub fn check_rdp_launch_allowed(db_path: &Path, rdp_profile_id: &str) -> AppResult<()> {
     let conn = open_hardened_connection_v4(db_path)?;
+    check_rdp_launch_allowed_on(&conn, rdp_profile_id)
+}
+
+pub(crate) fn check_rdp_launch_allowed_on(conn: &Connection, rdp_profile_id: &str) -> AppResult<()> {
     let row: Option<(Option<String>, String)> = conn
         .query_row(
             "SELECT bastion_server_id, target_host FROM rdp_profiles WHERE id = ?1",

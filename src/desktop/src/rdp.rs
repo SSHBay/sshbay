@@ -2,7 +2,7 @@
 //! Orchestrates pinned OpenSSH -L tunnels, launches `%SystemRoot%\System32\mstsc.exe` with
 //! ephemeral user-DACL `.rdp` files, records Activity Log entries, and cleans up on exit or Windows lock.
 
-use crate::action_types::{ChangeOperation, OperationEvent};
+use crate::action_types::OperationEvent;
 use crate::error::{AppError, AppResult};
 use crate::extensions::{ExtensionContext, ExtensionRegistry, RdpAuditEvent};
 use crate::identity_store::IdentityStore;
@@ -12,14 +12,17 @@ use crate::rdp_file::{
     pick_free_loopback_port, resolve_mstsc_executable, sweep_ephemeral_rdp_dir,
     write_ephemeral_rdp_file,
 };
-use crate::rdp_store::{RdpProfile, RdpStore};
+use crate::rdp_launch::{
+    build_rdp_operation, launch_cancelled, persist_op, verified_launch_target, InFlightLaunches, LaunchTicket,
+};
+use crate::rdp_store::RdpStore;
 use crate::snippets::WorkspacePrefs;
-use crate::storage::{ServerProfile, Store};
+use crate::storage::Store;
 use crate::tunnels::TunnelManager;
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -50,53 +53,6 @@ struct ActiveRdpSession {
     kill_tx: Option<oneshot::Sender<&'static str>>,
 }
 
-fn build_rdp_operation(
-    session_id: &str,
-    profile: &RdpProfile,
-    bastion: Option<&ServerProfile>,
-    connect_address: &str,
-    detail: String,
-) -> ChangeOperation {
-    let now = Utc::now().to_rfc3339();
-    ChangeOperation {
-        id: format!("rdp-{session_id}"),
-        plan_id: format!("rdp-plan-{session_id}"),
-        server_id: bastion.map(|b| b.id.clone()).unwrap_or_else(|| "__direct_rdp__".into()),
-        generation: bastion.map(|b| b.generation).unwrap_or(1),
-        policy_revision: bastion.map(|b| b.policy_revision).unwrap_or(1),
-        display_name: bastion.map(|b| b.display_name.clone()).unwrap_or_else(|| profile.name.clone()),
-        alias: bastion.map(|b| b.alias.clone()).unwrap_or_else(|| "direct-rdp".into()),
-        endpoint: connect_address.to_string(),
-        account: profile.username.clone().unwrap_or_else(|| "CredSSP".into()),
-        host_key: bastion
-            .and_then(|b| b.target.as_ref().map(|t| t.host_key.clone()))
-            .unwrap_or_else(|| "strict-nla-tls".into()),
-        kind: "rdpSession".into(),
-        targets: vec![format!("{} ({}:{})", profile.name, profile.target_host, profile.target_port)],
-        status: "running".into(),
-        updated_at: now.clone(),
-        events: vec![OperationEvent { status: "running".into(), occurred_at: now, detail }],
-    }
-}
-
-fn persist_op(store: &Store, events_tx: &broadcast::Sender<(String, Value)>, op: &ChangeOperation) {
-    if let Ok(payload) = serde_json::to_string(op) {
-        let _ = store.save_operation(&op.id, &op.plan_id, &op.server_id, &op.status, &payload);
-        let _ = events_tx.send(("operation-changed".into(), json!({ "serverId": op.server_id })));
-    }
-}
-
-struct LaunchGuard {
-    set: Arc<Mutex<HashSet<String>>>,
-    key: String,
-}
-
-impl Drop for LaunchGuard {
-    fn drop(&mut self) {
-        self.set.lock().unwrap().remove(&self.key);
-    }
-}
-
 type RdpHooks = (Arc<IdentityStore>, Arc<ExtensionRegistry>, Arc<WorkspacePrefs>);
 
 pub struct RdpManager {
@@ -107,7 +63,7 @@ pub struct RdpManager {
     tunnels: Arc<TunnelManager>,
     events_tx: broadcast::Sender<(String, Value)>,
     sessions: Arc<Mutex<HashMap<String, ActiveRdpSession>>>,
-    launching: Arc<Mutex<HashSet<String>>>,
+    launching: InFlightLaunches,
     teardown_epoch: Mutex<Arc<AtomicU64>>,
     hooks: Mutex<Option<RdpHooks>>,
     tasks: Mutex<Option<Arc<crate::storage_backup::TaskTracker>>>,
@@ -131,7 +87,7 @@ impl RdpManager {
             tunnels,
             events_tx,
             sessions: Arc::new(Mutex::new(HashMap::new())),
-            launching: Arc::new(Mutex::new(HashSet::new())),
+            launching: InFlightLaunches::default(),
             teardown_epoch: Mutex::new(Arc::new(AtomicU64::new(0))),
             hooks: Mutex::new(None),
             tasks: Mutex::new(None),
@@ -157,6 +113,14 @@ impl RdpManager {
 
     fn current_epoch(&self) -> u64 {
         self.teardown_epoch.lock().unwrap().load(Ordering::SeqCst)
+    }
+
+    /// The error for a launch stopped after it started: by lock or shutdown, or by a stop call.
+    fn launch_interrupted(&self, epoch: u64, ticket: &LaunchTicket) -> Option<AppError> {
+        if self.current_epoch() != epoch {
+            return Some(AppError::conflict("sessionInterrupted", "Session was cancelled by lock, suspend, or shutdown."));
+        }
+        ticket.is_cancelled().then(launch_cancelled)
     }
 
     pub fn list_sessions(&self) -> Vec<RdpSessionInfo> {
@@ -186,13 +150,10 @@ impl RdpManager {
             }
             return Ok(existing);
         }
-        if !self.launching.lock().unwrap().insert(profile_id.to_string()) {
-            return Err(AppError::conflict("rdpLaunchInProgress", "This RDP profile is already launching."));
-        }
-        let _launch_guard = LaunchGuard { set: self.launching.clone(), key: profile_id.to_string() };
-
+        let ticket = self.launching.begin(profile_id)?;
         let mut profile = self.rdp_store.get_profile(profile_id)?;
-        crate::asset_query::check_rdp_launch_allowed(self.store.db_path(), profile_id)?;
+        ticket.set_bastion(profile.bastion_server_id.as_deref());
+        let start_hash = verified_launch_target(self.store.db_path(), &profile)?;
         let hooks = self.hooks.lock().unwrap().clone();
         if let (Some(ref id_ref), Some((ref id_store, _, _))) = (&profile.identity_profile_id, &hooks) {
             if let Ok(ident) = id_store.get(id_ref) {
@@ -244,7 +205,10 @@ impl RdpManager {
             }
             None => (None, Default::default()),
         };
-        let content = match build_hardened_rdp_content_with_extra(&profile, &connect_host, connect_port, &augment.extra_directives) {
+        let content = ticket
+            .ensure_current(self.store.db_path(), &profile, &start_hash)
+            .and_then(|()| build_hardened_rdp_content_with_extra(&profile, &connect_host, connect_port, &augment.extra_directives));
+        let content = match content {
             Ok(c) => c,
             Err(e) => {
                 if let Some(ref tid) = tunnel_id {
@@ -283,13 +247,13 @@ impl RdpManager {
             }
         };
         crate::job_object::assign_child_to_job(child.id());
-        if self.current_epoch() != epoch {
+        if let Some(err) = self.launch_interrupted(epoch, &ticket) {
             let _ = child.start_kill();
             let _ = std::fs::remove_file(&rdp_path);
             if let Some(ref tid) = tunnel_id {
                 let _ = self.tunnels.stop(tid);
             }
-            return Err(AppError::conflict("sessionInterrupted", "Session was cancelled by lock, suspend, or shutdown."));
+            return Err(err);
         }
 
         let connect_address = format!("{connect_host}:{connect_port}");
@@ -340,14 +304,14 @@ impl RdpManager {
         let (kill_tx, kill_rx) = oneshot::channel::<&'static str>();
         {
             let mut guard = self.sessions.lock().unwrap();
-            if self.current_epoch() != epoch {
+            if let Some(err) = self.launch_interrupted(epoch, &ticket) {
                 drop(guard);
                 let _ = child.start_kill();
                 let _ = std::fs::remove_file(&rdp_path);
                 if let Some(ref tid) = tunnel_id {
                     let _ = self.tunnels.stop(tid);
                 }
-                return Err(AppError::conflict("sessionInterrupted", "Session was cancelled by lock, suspend, or shutdown."));
+                return Err(err);
             }
             guard.insert(session_id.clone(), ActiveRdpSession { info: info.clone(), kill_tx: Some(kill_tx) });
         }
@@ -449,6 +413,7 @@ impl RdpManager {
     }
 
     pub fn stop_for_server(&self, server_id: &str) {
+        self.launching.cancel_server(server_id);
         let ids: Vec<String> = self
             .sessions
             .lock()
@@ -463,6 +428,7 @@ impl RdpManager {
     }
 
     pub fn stop_for_profile(&self, profile_id: &str) {
+        self.launching.cancel_profile(profile_id);
         let ids: Vec<String> = self
             .sessions
             .lock()
@@ -477,6 +443,7 @@ impl RdpManager {
     }
 
     pub fn stop_all(&self, reason: &'static str) {
+        self.launching.cancel_all();
         let ids: Vec<String> = self.sessions.lock().unwrap().keys().cloned().collect();
         for id in ids {
             let _ = self.disconnect(&id, reason);
