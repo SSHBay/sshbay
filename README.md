@@ -92,7 +92,7 @@ $env:SSHBAY_FORMAT = "msi"; $env:SSHBAY_VERSION = "v0.1.3"; irm https://sshbay.c
 - **Network, security and system inspectors**: read-only listening ports, structured UFW firewall rules, systemd timers, cron jobs, live processes with guarded signals, and local Windows `ssh-agent` public-key inspection.
 - **Signed, opt-in application updater**: off by default (zero background phone-home unless enabled or manually checked in Settings).
 - **Command palette** (`Ctrl+K`), built-in English & German (`de`) localization (550 keys + custom JSON language packs), keyboard-accessible `?` contextual field popovers and inline guides, and full dark / light themes tested to zero `axe-core` WCAG 2.2 AA violations.
-- **Serve in browser** (optional): a loopback-only (`127.0.0.1`) web view protected by a 256-bit ephemeral token. An authenticated browser session can also run server operator actions (container, Compose, process and remote file actions).
+- **Serve in browser** (optional): a loopback-only (`127.0.0.1`) web view protected by a 256-bit ephemeral token. An authenticated browser session can also run server operator actions (container, Compose, process and remote file actions), and it can open SSH terminals and container exec shells, so it has a full shell on every server with the Interactive shell permission.
 - Active SSH sessions, terminals, tunnels, transfers, live log streams, and RDP sessions close automatically when Windows locks or suspends.
 
 <details>

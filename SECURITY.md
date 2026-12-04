@@ -28,3 +28,4 @@ SSHBay is designed around these rules. A violation of any of them is a security 
 
 - Operator actions write no entry to the Activity view, which lists only helper changes and RDP sessions.
 - An authenticated loopback Web Access session can run operator actions. The desktop-only command list blocks the Commander transfers that read or write a local path (`commander_upload`, `commander_download`, `download_remote_file`), but not `commander_upload_bytes`, which uploads file content sent with the request.
+- An authenticated loopback Web Access session can also open SSH terminals (`open_terminal`, `terminal_write`) and container exec shells (`open_container_exec`) on servers with the Interactive shell permission. Whoever holds the Web Access token therefore has a full shell on those servers, with the rights of the SSH login user.
