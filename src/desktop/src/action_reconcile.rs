@@ -12,9 +12,12 @@ use serde_json::{json, Value};
 use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
+use tokio::sync::watch;
 
 const CHANGED_DURING_RECONCILE: &str =
     "The server profile changed while this change was being confirmed. Check the server before you retry.";
+const SESSIONS_CLOSED: &str =
+    "SSHBay closed its sessions before this change was confirmed. Check the server before you retry.";
 const RECONCILE_INTERVAL: Duration = Duration::from_secs(3);
 
 impl ActionManager {
@@ -58,7 +61,8 @@ impl ActionManager {
     /// the wait, right before the helper call it protects, and helper results are stored only while
     /// `fence` (the session fence the change was approved under) still holds. A database error retries
     /// the round instead of leaving the operation in a running state; a lost guard records why polling
-    /// stopped.
+    /// stopped. Recovery shutdown ends the wait early and stops the loop before any further helper call
+    /// or write.
     pub(crate) async fn poll_receipts<F, Fut>(
         self: Arc<Self>,
         mut op: ChangeOperation,
@@ -78,10 +82,13 @@ impl ActionManager {
         let mut saved = op.clone();
         let mut unsaved = false;
         let mut noted_unknown = false;
+        let mut cancel = self.tasks.lock().unwrap().as_ref().map(|t| t.subscribe_cancel());
         for _ in 0..120 {
-            tokio::time::sleep(interval).await;
+            if !self.wait_for_next_round(interval, &mut cancel).await {
+                return self.stop_reconcile(saved, SESSIONS_CLOSED);
+            }
             if self.current_teardown_epoch() != start_epoch {
-                return self.stop_reconcile(saved, "SSHBay closed its sessions before this change was confirmed. Check the server before you retry.");
+                return self.stop_reconcile(saved, SESSIONS_CLOSED);
             }
             match crate::asset_query::get_server_os_family(&db_path, &op.server_id) {
                 Ok(family) if family == "linux" => {}
@@ -107,6 +114,9 @@ impl ActionManager {
                 "manifestHash": manifest_hash,
             });
             let Ok(reply) = status_of(req).await else { continue };
+            if self.recovery_started() {
+                return self.stop_reconcile(saved, SESSIONS_CLOSED);
+            }
             if reply.get("operationId").and_then(Value::as_str) != Some(op.id.as_str())
                 || reply.get("manifestHash").and_then(Value::as_str) != Some(manifest_hash.as_str())
             {
@@ -160,6 +170,27 @@ impl ActionManager {
             }
         }
         self.stop_reconcile(saved, "Reconciliation poll budget expired; verify status directly on host.");
+    }
+
+    /// Sleeps one poll interval and wakes early when recovery shutdown cancels background work.
+    /// Returns false once recovery has started.
+    async fn wait_for_next_round(&self, interval: Duration, cancel: &mut Option<watch::Receiver<bool>>) -> bool {
+        let tracker_gone = match cancel.as_mut() {
+            Some(rx) => tokio::select! {
+                _ = tokio::time::sleep(interval) => false,
+                res = rx.wait_for(|cancelled| *cancelled) => res.is_err(),
+            },
+            None => {
+                tokio::time::sleep(interval).await;
+                false
+            }
+        };
+        if tracker_gone {
+            // No cancel signal is left to wait for, so keep the normal pace.
+            *cancel = None;
+            tokio::time::sleep(interval).await;
+        }
+        !self.recovery_started()
     }
 
     /// Records why polling stopped (only while the server still exists) and drops the reconciler.
@@ -255,7 +286,7 @@ impl ActionManager {
 mod tests {
     use super::*;
     use crate::storage_backup::TaskTracker;
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
     const MH: &str = "manifest-1";
 
@@ -327,8 +358,16 @@ mod tests {
             F: FnMut(Value) -> Fut,
             Fut: Future<Output = AppResult<Value>>,
         {
+            self.poll_every(Duration::from_millis(1), status_of).await;
+        }
+
+        async fn poll_every<F, Fut>(&self, interval: Duration, status_of: F)
+        where
+            F: FnMut(Value) -> Fut,
+            Fut: Future<Output = AppResult<Value>>,
+        {
             let target = VerifiedTarget { host_key: "hk".into(), machine_id: "mid".into(), account: "ops".into(), endpoint: "web-1:22".into() };
-            self.mgr.clone().poll_receipts(self.op(), &target, self.fence(), MH.into(), Duration::from_millis(1), status_of).await;
+            self.mgr.clone().poll_receipts(self.op(), &target, self.fence(), MH.into(), interval, status_of).await;
         }
 
         fn stored_op(&self) -> ChangeOperation {
@@ -361,6 +400,52 @@ mod tests {
             op.events
         );
         assert_eq!(op.events.last().map(|e| e.detail.as_str()), Some(CHANGED_DURING_RECONCILE));
+    }
+
+    #[tokio::test]
+    async fn a_reconciler_never_calls_the_helper_once_recovery_has_started() {
+        let fx = fixture();
+        fx.tracker.cancel_and_await_all(Duration::ZERO).await;
+        let calls = Arc::new(AtomicUsize::new(0));
+        let seen = calls.clone();
+        fx.poll(move |_req| {
+            seen.fetch_add(1, Ordering::SeqCst);
+            std::future::ready(Ok(receipt("completed", true)))
+        })
+        .await;
+
+        assert_eq!(calls.load(Ordering::SeqCst), 0, "recovery shutdown must stop helper calls");
+        assert!(fx.stored_op().events.is_empty(), "recovery shutdown must stop operation writes");
+    }
+
+    #[tokio::test]
+    async fn a_status_read_while_recovery_starts_is_not_stored() {
+        let fx = fixture();
+        let tracker = fx.tracker.clone();
+        fx.poll(move |_req| {
+            let tracker = tracker.clone();
+            async move {
+                tracker.cancel_and_await_all(Duration::ZERO).await;
+                Ok(receipt("completed", true))
+            }
+        })
+        .await;
+
+        let op = fx.stored_op();
+        assert_eq!(op.status, "verifying");
+        assert!(op.events.is_empty(), "a result read after recovery started must not be written: {:?}", op.events);
+    }
+
+    #[tokio::test]
+    async fn recovery_wakes_a_reconciler_that_waits_for_its_next_round() {
+        let fx = fixture();
+        let waiting = fx.poll_every(Duration::from_secs(3600), |_req| std::future::ready(Ok(receipt("completed", true))));
+        let finished = tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(waiting, fx.tracker.cancel_and_await_all(Duration::ZERO));
+        })
+        .await;
+        assert!(finished.is_ok(), "a waiting reconciler must end as soon as recovery cancels background work");
+        assert!(fx.stored_op().events.is_empty());
     }
 
     struct DropFlag(Arc<AtomicBool>);
