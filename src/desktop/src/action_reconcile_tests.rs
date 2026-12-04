@@ -119,6 +119,25 @@ async fn a_helper_result_the_fence_discarded_never_reaches_the_history() {
 }
 
 #[tokio::test]
+async fn a_reconciler_stops_when_the_asset_os_is_in_conflict() {
+    let fx = fixture();
+    // A forced merge across conflicting identities keeps the Linux family but marks the source.
+    set_asset_os(&fx.db, &fx.server_id, "linux", "conflicting");
+    let calls = Arc::new(AtomicUsize::new(0));
+    let seen = calls.clone();
+    fx.poll(move |_req| {
+        seen.fetch_add(1, Ordering::SeqCst);
+        std::future::ready(Ok(receipt("completed", true)))
+    })
+    .await;
+
+    assert_eq!(calls.load(Ordering::SeqCst), 0, "a conflicting asset must not reach the helper");
+    let op = fx.stored_op();
+    assert_eq!(op.status, "outcomeUnknown");
+    assert!(op.events.iter().all(|e| e.status != "succeeded"));
+}
+
+#[tokio::test]
 async fn a_reconciler_never_calls_the_helper_once_recovery_has_started() {
     let fx = fixture();
     fx.tracker.cancel_and_await_all(Duration::ZERO).await;

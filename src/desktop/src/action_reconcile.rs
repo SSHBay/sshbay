@@ -94,9 +94,12 @@ impl ActionManager {
             if self.current_teardown_epoch() != start_epoch {
                 return self.stop_reconcile(saved, SESSIONS_CLOSED);
             }
-            match crate::asset_query::get_server_os_family(&db_path, &op.server_id) {
-                Ok(family) if family == "linux" => {}
-                Ok(_) => return self.stop_reconcile(saved, "The server is no longer marked as Linux, so SSHBay stopped checking this change."),
+            // The same gate as every other guided action: a non-conflicting Linux SSH asset.
+            match crate::asset_query::require_linux_server(&db_path, &op.server_id, "Guided actions") {
+                Ok(()) => {}
+                Err(e) if e.code == "unsupportedPlatform" || e.code == "serverNotFound" => {
+                    return self.stop_reconcile(saved, "The server is no longer marked as Linux, or its OS record is in conflict, so SSHBay stopped checking this change.");
+                }
                 Err(e) => {
                     eprintln!("[reconcile] operation {} could not read the server platform: {}", op.id, e.code);
                     continue;

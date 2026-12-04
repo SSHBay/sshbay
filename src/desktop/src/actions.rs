@@ -110,7 +110,7 @@ impl ActionManager {
         if !profile.access.view || (!ignore_guided_flag && !profile.access.guided_actions) {
             return None;
         }
-        if crate::asset_query::get_server_os_family(self.store.db_path(), server_id).ok().as_deref() != Some("linux") {
+        if crate::asset_query::require_linux_server(self.store.db_path(), server_id, "Guided actions").is_err() {
             return None;
         }
         // CollectorFence Site 3: check the result against the fence this session connected under, so a
