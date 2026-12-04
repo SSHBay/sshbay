@@ -587,7 +587,7 @@ fn scenario_16_merge_split_bastion_delete_and_idempotent_backup_v2_assets() {
 
     let exported = export_workspace_backup(&store_a, &prefs_a, &db_a).unwrap();
 
-    // Import into Workspace B simulating e2ee_sync flow: servers pre-inserted, then selective import with servers: false, assets: true, "skip".
+    // Import into Workspace B simulating an encrypted settings sync import: servers pre-inserted, then selective import with servers: false, assets: true, "skip".
     let dir_b = tempfile::tempdir().unwrap();
     let db_b = dir_b.path().join("control.sqlite3");
     let store_b = Store::open(&db_b).unwrap();
