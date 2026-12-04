@@ -131,7 +131,7 @@ pub fn import_workspace_backup_into(
             crate::backup_server_import::import_servers_block(
                 store, prefs, db_path, arr, sections, update_existing,
                 &ident_map, &mut alias_to_id, res,
-            );
+            )?;
         }
     }
 

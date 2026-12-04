@@ -3,7 +3,7 @@
 //! profiles by name only, and must tear down sessions whenever it changed anything they use.
 
 use serde_json::{json, Value};
-use sshbay_lib::backup::{import_workspace_backup_selective, BackupSections};
+use sshbay_lib::backup::{import_workspace_backup_selective, BackupSections, WorkspaceBackupImportResult};
 use sshbay_lib::commands::dispatch_command_with_origin;
 use sshbay_lib::extensions::CallerOrigin;
 use sshbay_lib::identity_store::{IdentityProfile, IdentityProfileInput, IdentityStore};
@@ -11,7 +11,7 @@ use sshbay_lib::rdp_store::RdpStore;
 use sshbay_lib::snippets::WorkspacePrefs;
 use sshbay_lib::state::AppState;
 use sshbay_lib::storage::{ServerAccess, ServerProfile, Store, VerifiedTarget};
-use sshbay_lib::storage_v3::{set_server_ssh_options, ServerSshOptions};
+use sshbay_lib::storage_v3::{set_server_ssh_options, ServerSshOptions, MAX_SERVER_NOTES_CHARS};
 use std::path::Path;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
@@ -53,8 +53,31 @@ fn backup(servers: Value) -> Value {
 }
 
 fn import(store: &Store, db: &Path, raw: Value, mode: &str) {
+    try_import(store, db, raw, mode).unwrap();
+}
+
+fn try_import(store: &Store, db: &Path, raw: Value, mode: &str) -> Result<WorkspaceBackupImportResult, String> {
     let prefs = WorkspacePrefs::open(db).unwrap();
-    import_workspace_backup_selective(store, &prefs, db, raw, &BackupSections::all(), mode).unwrap();
+    import_workspace_backup_selective(store, &prefs, db, raw, &BackupSections::all(), mode).map_err(|e| e.code)
+}
+
+#[test]
+fn backup_import_fails_instead_of_dropping_server_details_it_could_not_store() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("control.sqlite3");
+    let store = Store::open(&db).unwrap();
+
+    let notes = "x".repeat(MAX_SERVER_NOTES_CHARS + 1);
+    let raw = backup(json!([{ "displayName": "Web", "alias": "web-1", "notes": notes }]));
+    assert_eq!(try_import(&store, &db, raw, "skip").unwrap_err(), "invalidNotes", "rejected notes must fail the import");
+
+    // The tag cannot be stored; the import must say so instead of reporting success without it.
+    let conn = rusqlite::Connection::open(&db).unwrap();
+    conn.execute_batch("CREATE TRIGGER test_fail_tag BEFORE INSERT ON server_tags BEGIN SELECT RAISE(ABORT, 'test failure'); END;")
+        .unwrap();
+    drop(conn);
+    let raw = backup(json!([{ "displayName": "Db", "alias": "db-1", "tag": "prod" }]));
+    assert!(try_import(&store, &db, raw, "skip").is_err(), "a tag that was not stored must fail the import");
 }
 
 #[test]

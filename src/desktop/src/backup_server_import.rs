@@ -3,6 +3,7 @@
 
 use crate::backup::BackupSections;
 use crate::backup_import::WorkspaceBackupImportResult;
+use crate::error::AppResult;
 use crate::snippets::WorkspacePrefs;
 use crate::ssh_discovery::DirectSshConfig;
 use crate::storage::{ServerAccess, ServerProfile, Store};
@@ -22,7 +23,7 @@ pub(crate) fn import_servers_block(
     ident_map: &HashMap<(String, String), String>,
     alias_to_id: &mut HashMap<String, String>,
     res: &mut WorkspaceBackupImportResult,
-) {
+) -> AppResult<()> {
     for entry in arr.iter().take(128) {
         let Some(eobj) = entry.as_object() else { continue };
         let Some(display_name) = eobj.get("displayName").and_then(Value::as_str) else { continue };
@@ -39,8 +40,9 @@ pub(crate) fn import_servers_block(
             if sections.servers && update_existing {
                 if let Ok(cur) = store.get_server(&existing_id) {
                     if let Ok((updated, _)) = store.edit_server_with_direct(&cur.id, cur.generation, display_name, alias, direct) {
-                        apply_server_meta(store, prefs, db_path, &updated, Some(cur.generation), eobj, ident_map);
+                        // Counted first: the edit is committed even if a detail below fails.
                         res.servers_updated += 1;
+                        apply_server_meta(store, prefs, db_path, &updated, Some(cur.generation), eobj, ident_map)?;
                     }
                 }
             } else if sections.servers {
@@ -51,7 +53,7 @@ pub(crate) fn import_servers_block(
             match store.add_server_with_direct(display_name, alias, direct) {
                 Ok(saved) => {
                     res.servers_imported += 1;
-                    apply_server_meta(store, prefs, db_path, &saved, None, eobj, ident_map);
+                    apply_server_meta(store, prefs, db_path, &saved, None, eobj, ident_map)?;
                     alias_to_id.insert(saved.alias.to_ascii_lowercase(), saved.id.clone());
                     saved.id
                 }
@@ -84,12 +86,14 @@ pub(crate) fn import_servers_block(
             }
         }
     }
+    Ok(())
 }
 
 /// Applies a backup entry's notes, tag, SSH options and access to `server`. `prior_generation` is
 /// the generation the server had before this import touched it (`None` when the import created
 /// it). When the import ends on another generation, the backup's grants were never given for
-/// this target, so guided actions and the interactive shell stay off.
+/// this target, so guided actions and the interactive shell stay off. A detail that cannot be
+/// stored fails the import instead of being dropped without notice.
 fn apply_server_meta(
     store: &Store,
     prefs: &WorkspacePrefs,
@@ -98,22 +102,21 @@ fn apply_server_meta(
     prior_generation: Option<i64>,
     eobj: &Map<String, Value>,
     ident_map: &HashMap<(String, String), String>,
-) {
+) -> AppResult<()> {
     if let Some(notes) = eobj.get("notes").and_then(Value::as_str) {
-        let _ = set_server_notes(db_path, &server.id, notes);
+        set_server_notes(db_path, &server.id, notes)?;
     }
     if let Some(tag) = eobj.get("tag").and_then(Value::as_str) {
         if !tag.trim().is_empty() {
-            let _ = prefs.set_tag(&server.id, tag);
+            prefs.set_tag(&server.id, tag)?;
         }
     }
     let (mut generation, mut policy_revision) = (server.generation, server.policy_revision);
     if let Some(so) = eobj.get("sshOptions").and_then(Value::as_object) {
         let opts = merge_ssh_options(&server.ssh_options, so, ident_map);
-        if let Ok(updated) = set_server_ssh_options(db_path, &server.id, &opts) {
-            generation = updated.generation;
-            policy_revision = updated.policy_revision;
-        }
+        let updated = set_server_ssh_options(db_path, &server.id, &opts)?;
+        generation = updated.generation;
+        policy_revision = updated.policy_revision;
     }
     if let Some(acc_val) = eobj.get("access") {
         if let Ok(mut acc) = serde_json::from_value::<ServerAccess>(acc_val.clone()) {
@@ -121,9 +124,10 @@ fn apply_server_meta(
                 acc.guided_actions = false;
                 acc.interactive_shell = false;
             }
-            let _ = store.set_access(&server.id, generation, policy_revision, acc);
+            store.set_access(&server.id, generation, policy_revision, acc)?;
         }
     }
+    Ok(())
 }
 
 /// Overlays each backup field on `current` that passes validation on its own; a malformed or
