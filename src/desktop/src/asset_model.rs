@@ -234,10 +234,13 @@ pub fn normalize_target_host(raw: &str) -> String {
         .strip_prefix('[')
         .and_then(|s| s.strip_suffix(']'))
         .unwrap_or(trimmed);
-    if let Ok(ip) = bare.parse::<IpAddr>() {
-        return ip.to_string();
+    // Windows connects the loose IPv4 forms and IPv4-mapped IPv6 addresses to the plain IPv4
+    // host, so they share its canonical form.
+    match bare.parse::<IpAddr>() {
+        Ok(IpAddr::V6(v6)) => v6.to_ipv4_mapped().map_or_else(|| v6.to_string(), |v4| v4.to_string()),
+        Ok(ip) => ip.to_string(),
+        Err(_) => parse_loose_ipv4(bare).map_or_else(|| bare.to_ascii_lowercase(), |v4| v4.to_string()),
     }
-    bare.to_ascii_lowercase()
 }
 
 pub fn extract_endpoint_host(raw: &str) -> Option<String> {
@@ -271,15 +274,10 @@ pub fn is_loopback_target_host(raw: &str) -> bool {
         return true;
     }
     let local_v4 = |v4: Ipv4Addr| v4.is_loopback() || v4.is_unspecified();
-    match norm.parse::<IpAddr>().ok().or_else(|| parse_loose_ipv4(&norm).map(IpAddr::V4)) {
-        Some(IpAddr::V4(v4)) => local_v4(v4),
-        Some(IpAddr::V6(v6)) => {
-            v6.is_loopback()
-                || v6.is_unspecified()
-                || v6.to_ipv4_mapped().is_some_and(local_v4)
-                || v6.to_ipv4().is_some_and(local_v4)
-        }
-        None => false,
+    match norm.parse::<IpAddr>() {
+        Ok(IpAddr::V4(v4)) => local_v4(v4),
+        Ok(IpAddr::V6(v6)) => v6.is_loopback() || v6.is_unspecified() || v6.to_ipv4().is_some_and(local_v4),
+        Err(_) => false,
     }
 }
 
