@@ -482,6 +482,7 @@ pub fn reconcile_unlinked_profiles_on(conn: &Connection) -> AppResult<usize> {
             changes += 1;
         }
     }
+    changes += crate::asset_sync::refresh_stale_target_hashes_on(conn, &now)?;
 
     Ok(changes)
 }

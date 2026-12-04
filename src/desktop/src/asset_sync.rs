@@ -315,3 +315,42 @@ pub fn invalidate_servers_for_identity_on(
     }
     Ok((server_ids, affected_rdp))
 }
+
+/// Rewrites each `bound_target_hash` that no longer matches its profile. Every profile change
+/// rewrites the hash in the same transaction, so a hash that differs at rest was computed with an
+/// older canonical form (for example a loose IPv4 or IPv4-mapped host). The target did not change,
+/// so the identity epoch and the probed capabilities stay as they are.
+pub fn refresh_stale_target_hashes_on(conn: &Connection, now: &str) -> AppResult<usize> {
+    let mut stmt = conn.prepare(
+        "SELECT t.id, t.bound_target_hash, t.ssh_server_id, r.target_host, r.target_port, r.bastion_server_id
+         FROM asset_transports t LEFT JOIN rdp_profiles r ON r.id = t.rdp_profile_id",
+    )?;
+    type TransportRow = (String, String, Option<String>, Option<String>, Option<i64>, Option<String>);
+    let rows: Vec<TransportRow> = stmt
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)))?
+        .collect::<Result<Vec<_>, _>>()?;
+    drop(stmt);
+    let select_sql = format!("SELECT {SERVER_SELECT_COLUMNS} FROM servers WHERE id = ?1");
+    let mut rewritten = 0;
+    for (tid, stored, ssh_id, rdp_host, rdp_port, bastion) in rows {
+        let current = match (ssh_id, rdp_host) {
+            (Some(sid), _) => match conn.query_row(&select_sql, params![sid], map_server_row).optional()? {
+                Some(srv) => compute_ssh_target_hash_on(conn, &srv)?,
+                None => continue,
+            },
+            (None, Some(host)) => {
+                let port = rdp_port.and_then(|p| u16::try_from(p).ok()).unwrap_or(3389);
+                compute_rdp_target_hash_on(conn, &host, port, bastion.as_deref())?
+            }
+            (None, None) => continue,
+        };
+        if current != stored {
+            conn.execute(
+                "UPDATE asset_transports SET bound_target_hash = ?1, updated_at = ?2 WHERE id = ?3",
+                params![&current, now, &tid],
+            )?;
+            rewritten += 1;
+        }
+    }
+    Ok(rewritten)
+}
