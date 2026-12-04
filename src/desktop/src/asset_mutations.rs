@@ -1,7 +1,7 @@
 //! Transactional Unified Asset Merge, Split, and Link mutations (ADR-008).
 
 use crate::asset_model::{
-    ensure_primary_transport_on, validate_asset_display_name, ManagedAsset,
+    ensure_primary_transport_on, validate_asset_display_name, validate_asset_notes_opt, ManagedAsset,
 };
 use crate::asset_query::{
     detect_asset_identity_conflict, downgrade_source_after_ssh_departure, fetch_asset_on,
@@ -23,6 +23,30 @@ pub(crate) fn ensure_identity_epoch(asset: &ManagedAsset, expected: Option<i64>)
         )),
         _ => Ok(()),
     }
+}
+
+/// The identity epoch after `current`, failing instead of overflowing.
+pub(crate) fn next_identity_epoch(current: i64) -> AppResult<i64> {
+    current
+        .checked_add(1)
+        .ok_or_else(|| AppError::internal("The asset identity epoch cannot advance any further."))
+}
+
+/// Keeps the notes of both merged assets; identical notes are kept once.
+fn merged_notes(target: Option<&str>, source: Option<&str>) -> AppResult<Option<String>> {
+    let joined = match (target, source) {
+        (Some(t), Some(s)) if t != s => format!("{t}\n\n{s}"),
+        (Some(n), _) | (None, Some(n)) => n.to_string(),
+        (None, None) => return Ok(None),
+    };
+    let limit = crate::storage_v3::MAX_SERVER_NOTES_CHARS;
+    if joined.chars().count() > limit {
+        return Err(AppError::bad_request(
+            "mergedNotesTooLong",
+            format!("The notes of both assets together exceed {limit} characters. Shorten one of them, then merge again."),
+        ));
+    }
+    validate_asset_notes_opt(Some(&joined))
 }
 
 pub(crate) fn link_transport_to_asset_with_options_on(
@@ -50,6 +74,8 @@ pub(crate) fn link_transport_to_asset_with_options_on(
     }
     let mut old_asset = fetch_asset_on(&tx, &old_aid)?;
     ensure_identity_epoch(&old_asset, expected_source_identity_epoch)?;
+    // The source asset's identity epoch advances below, so its SSH sessions are torn down too.
+    let source_ssh: Vec<String> = old_asset.transports.iter().filter_map(|t| t.ssh_server_id.clone()).collect();
     old_asset.transports.retain(|t| t.id == transport_id);
     let conflict = detect_asset_identity_conflict(&tx, &target, &old_asset)?;
     if conflict && !force_on_conflict {
@@ -98,8 +124,10 @@ pub(crate) fn link_transport_to_asset_with_options_on(
         ensure_primary_transport_on(&tx, &old_aid, &kind, &now)?;
     }
     let mut affected_ssh: Vec<String> = target.transports.iter().filter_map(|t| t.ssh_server_id.clone()).collect();
-    if let Some(sid) = moved_sid {
-        affected_ssh.push(sid);
+    for sid in moved_sid.into_iter().chain(source_ssh) {
+        if !affected_ssh.contains(&sid) {
+            affected_ssh.push(sid);
+        }
     }
     let updated = fetch_asset_on(&tx, target_asset_id)?;
     tx.commit()?;
@@ -131,9 +159,10 @@ pub(crate) fn merge_assets_with_affected_on(
         ));
     }
     let now = Utc::now().to_rfc3339();
-    let next_epoch = target.identity_epoch.max(source.identity_epoch) + 1;
-    let (next_fam, next_src, next_distro, next_ver, next_build, next_arch, next_notes) = if conflict {
-        (target.os_family.clone(), "conflicting".to_string(), None, None, None, None, target.notes.clone())
+    let next_epoch = next_identity_epoch(target.identity_epoch.max(source.identity_epoch))?;
+    let next_notes = merged_notes(target.notes.as_deref(), source.notes.as_deref())?;
+    let (next_fam, next_src, next_distro, next_ver, next_build, next_arch) = if conflict {
+        (target.os_family.clone(), "conflicting".to_string(), None, None, None, None)
     } else {
         let fam = if target.os_family == "unknown" && source.os_family != "unknown" {
             source.os_family.clone()
@@ -153,7 +182,6 @@ pub(crate) fn merge_assets_with_affected_on(
             target.os_version.clone().or_else(|| source.os_version.clone()),
             target.os_build.clone().or_else(|| source.os_build.clone()),
             target.arch.clone().or_else(|| source.arch.clone()),
-            target.notes.clone().or_else(|| source.notes.clone()),
         )
     };
     for tr in &source.transports {

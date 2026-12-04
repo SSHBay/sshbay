@@ -13,7 +13,7 @@ use crate::asset_model::{
 };
 use crate::asset_mutations::{
     ensure_identity_epoch, link_transport_to_asset_with_options_on, merge_assets_with_affected_on,
-    split_asset_transport_with_affected_on,
+    next_identity_epoch, split_asset_transport_with_affected_on,
 };
 use crate::asset_query::{
     delete_asset_on, fetch_asset_on, has_internal_ssh_identity_conflict, list_assets_on,
@@ -188,7 +188,7 @@ impl AssetStore {
             None => cur.notes.clone(),
         };
         let now = Utc::now().to_rfc3339();
-        let next_epoch = if bump_epoch { cur.identity_epoch + 1 } else { cur.identity_epoch };
+        let next_epoch = if bump_epoch { next_identity_epoch(cur.identity_epoch)? } else { cur.identity_epoch };
         tx.execute(
             "UPDATE managed_assets
              SET display_name=?1, os_family=?2, os_distro=?3, os_version=?4, os_build=?5, arch=?6,
