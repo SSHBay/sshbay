@@ -31,6 +31,16 @@ export function renderOverviewView(
   const { snapshot, operations } = detail;
   const m = snapshot.metrics;
   const chart = renderHistoryChartCard(hv.history, hv.range, hv.loading, thresholds, hv.onSelectRange, hv.retentionDays ?? 7);
+  const handleJump =
+    diagOpts?.onJump ??
+    ((target: DiagnosticJumpTarget) => {
+      if (target.kind === "view") onNavigate(target.view);
+      else if (target.kind === "assets") onNavigate("fleet");
+      else if (target.kind === "workloads" || target.kind === "workload-logs") onNavigate("workloads");
+      else if (target.kind === "network") onNavigate("network");
+      else if (target.kind === "updates-dry-run") onNavigate("updates");
+      else if (target.kind === "helper-setup") onNavigate("access");
+    });
   if (!m) {
     const conn = snapshot.connection;
     const connected = conn.state === "connected";
@@ -58,7 +68,7 @@ export function renderOverviewView(
         el("strong", null, title),
         el("p", null, detailText),
         noCollectors
-          ? el("button", { type: "button", className: "btn sm", onClick: () => onNavigate("fleet") }, t("err.act.openAssets"))
+          ? el("button", { type: "button", className: "btn sm", onClick: () => handleJump({ kind: "assets" }) }, t("err.act.openAssets"))
           : null,
       ),
     );
@@ -103,15 +113,6 @@ export function renderOverviewView(
   );
 
   const findings = buildOverviewFindings(detail, thresholds);
-  const handleJump =
-    diagOpts?.onJump ??
-    ((target: DiagnosticJumpTarget) => {
-      if (target.kind === "view") onNavigate(target.view);
-      else if (target.kind === "workloads" || target.kind === "workload-logs") onNavigate("workloads");
-      else if (target.kind === "network") onNavigate("network");
-      else if (target.kind === "updates-dry-run") onNavigate("updates");
-      else if (target.kind === "helper-setup") onNavigate("access");
-    });
 
   const findingsCard = el(
     "section",

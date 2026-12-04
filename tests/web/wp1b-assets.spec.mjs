@@ -682,7 +682,8 @@ test("WP-1b overview explains missing metrics for a connected non-Linux asset", 
   await expect(state).toContainText("Connected, live metrics unavailable");
   await expect(state).toContainText(detail);
   await state.getByRole("button", { name: "Open Unified Assets" }).click();
-  await expect(page.locator('[data-panel="unified-assets"]')).toBeVisible();
+  await expect(page.locator("#unified-assets-card")).toBeFocused();
+  await expect(page.locator("#unified-assets-card")).toBeInViewport();
 
   // A Linux-only call on this asset explains the platform limit and jumps to Unified Assets.
   await page.locator("main").getByRole("button", { name: "Open", exact: true }).first().click();
@@ -692,7 +693,7 @@ test("WP-1b overview explains missing metrics for a connected non-Linux asset", 
   await expect(notice).toContainText("This action needs a Linux asset (mock).");
   await expectAccessible(page, "unsupportedPlatform notice");
   await notice.getByRole("button", { name: "Open Unified Assets" }).click();
-  await expect(page.locator('[data-panel="unified-assets"]')).toBeVisible();
+  await expect(page.locator("#unified-assets-card")).toBeFocused();
 });
 
 test("WP-1b de locale: assets, merge dialog and schema backups render German text", async ({ page }) => {

@@ -20,6 +20,7 @@ import { t } from "./i18n";
 import type { AlertThresholds, HostDiagnostics, ServerDetailPayload } from "./types";
 import { bindContextualSlot } from "./ui-extensions";
 import type { RouterActions, RouterContext } from "./view-context";
+import { ASSETS_CARD_ID } from "./views/assets-modals";
 import { openHelpModal } from "./views/help-panel";
 
 const STANDARD_PUBLIC_PORTS = new Set(["22", "53", "80", "123", "443"]);
@@ -33,6 +34,7 @@ export function errorActionToJumpTarget(kind: ErrorActionKind, serverId?: string
   if (kind === "guide-helper") return { kind: "help", topic: "access" };
   if (kind === "open-access") return { kind: "view", view: "access", serverId };
   if (kind === "open-fleet") return { kind: "view", view: "fleet" };
+  if (kind === "open-assets") return { kind: "assets" };
   if (kind === "open-settings") return { kind: "view", view: "settings" };
   if (kind === "guide-ssh") return { kind: "help", topic: "fleet" };
   if (kind === "guide-tunnel") return { kind: "help", topic: "network" };
@@ -45,6 +47,13 @@ export function errorActionToJumpTarget(kind: ErrorActionKind, serverId?: string
 export function executeDiagnosticJump(target: DiagnosticJumpTarget, ctx: RouterContext, act: RouterActions): void {
   if (target.kind === "help") {
     if (isValidHelpTopic(target.topic)) openHelpModal(target.topic);
+    return;
+  }
+
+  if (target.kind === "assets") {
+    act.navigate("fleet");
+    scheduleFocusById(ASSETS_CARD_ID);
+    consumePendingFocus(document);
     return;
   }
 
@@ -78,7 +87,7 @@ export function executeDiagnosticJump(target: DiagnosticJumpTarget, ctx: RouterC
       () => act.navigate("access", profile.id),
       (next) =>
         executeDiagnosticJump(
-          next.kind !== "help" && !next.serverId ? { ...next, serverId: profile.id } : next,
+          next.kind !== "help" && next.kind !== "assets" && !next.serverId ? { ...next, serverId: profile.id } : next,
           ctx,
           act,
         ),

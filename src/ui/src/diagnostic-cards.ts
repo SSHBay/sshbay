@@ -39,6 +39,7 @@ export type DiagnosticJumpTarget =
   | { kind: "network"; serverId?: string; section?: "diagnostics" | "firewall" | "tunnels" }
   | { kind: "updates-dry-run"; serverId?: string; mode: "select-security" | "apt-refresh" | "open" }
   | { kind: "helper-setup"; serverId?: string }
+  | { kind: "assets" }
   | { kind: "ssh-test"; serverId?: string }
   | { kind: "help"; topic: HelpTopic };
 

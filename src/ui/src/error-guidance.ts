@@ -215,7 +215,7 @@ export function runErrorGuidanceAction(
     host.navigate(host.currentTarget() ? "updates" : "fleet");
     return;
   }
-  if (kind === "open-fleet") {
+  if (kind === "open-fleet" || kind === "open-assets") {
     host.navigate("fleet");
     return;
   }

@@ -9,7 +9,7 @@ export interface GuidanceRule {
   actions: readonly { kind: ErrorActionKind; labelKey: string }[];
 }
 
-const OPEN_ASSETS = { kind: "open-fleet", labelKey: "err.act.openAssets" } as const;
+const OPEN_ASSETS = { kind: "open-assets", labelKey: "err.act.openAssets" } as const;
 const OPEN_FLEET = { kind: "open-fleet", labelKey: "err.act.openFleet" } as const;
 const OPEN_SETTINGS = { kind: "open-settings", labelKey: "err.act.openSettings" } as const;
 
