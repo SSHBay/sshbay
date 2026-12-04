@@ -230,7 +230,7 @@ export const DE_WAVE3_STRINGS: Record<string, string> = {
   "assets.setPrimary": "Als primär setzen",
   "assets.mergedConflict": "Assets mit Konfliktmarkierung zusammengeführt.",
   "assets.conflictTitle": "Konflikt bei der Systemidentität erkannt",
-  "assets.conflictHint": "Diese Assets melden widersprüchliche OS-Familien oder Host-Identitäten. Beim erzwungenen Zusammenführen wird der Status auf Konflikt gesetzt und der Capability-Cache geleert, ohne Berechtigungen zu kopieren.",
+  "assets.conflictHint": "Diese Assets melden widersprüchliche OS-Familien oder Host-Identitäten. Beim erzwungenen Zusammenführen wird der Status auf Konflikt gesetzt und die zwischengespeicherten Fähigkeiten werden gelöscht, ohne Berechtigungen zu kopieren.",
   "assets.forceMerge": "Trotzdem zusammenführen (Konflikt)",
   "assets.deleteTitle": "Einheitliches Asset löschen",
   "assets.deleteHint": "Wähle, ob verknüpfte SSH-/RDP-Profile als eigene 1:1-Assets erhalten bleiben oder dauerhaft gelöscht werden sollen.",
