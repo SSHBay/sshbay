@@ -102,11 +102,26 @@ pub(crate) fn install_live_session(
     }
 }
 
+/// Whether a Linux connect should collect full OS metadata for an asset in this state.
+pub(crate) fn needs_os_metadata(os_source: &str, os_distro: Option<&str>) -> bool {
+    os_source != "probe_verified" || os_distro.is_none()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::sync::mpsc;
     use std::time::Duration;
+
+    #[test]
+    fn os_details_a_probe_did_not_verify_are_collected_again() {
+        for source in ["unverified", "user_declared", "manual_import", "conflicting"] {
+            assert!(needs_os_metadata(source, Some("fake-distro")), "{source} details must be re-probed");
+            assert!(needs_os_metadata(source, None), "{source} without details must be probed");
+        }
+        assert!(needs_os_metadata("probe_verified", None), "a verified record without a distribution is completed");
+        assert!(!needs_os_metadata("probe_verified", Some("ubuntu")), "verified details need no full probe");
+    }
 
     fn session(rev: u64) -> LiveSession {
         LiveSession {

@@ -2,7 +2,9 @@
 //! the fail-closed Web Access command policy, probe metadata handling, and Backup v2 identity conflicts.
 
 use serde_json::{json, Value};
+use sshbay_lib::asset_model::ProbedOsMetadata;
 use sshbay_lib::asset_store::AssetStore;
+use sshbay_lib::asset_target_bind::apply_probed_os_to_asset_on;
 use sshbay_lib::commands::dispatch_command_with_origin;
 use sshbay_lib::extensions::{CallerOrigin, ExtFuture, ExtensionContext, ExtensionDescriptor, SshbayExtension, WebAccessPolicy};
 use sshbay_lib::server_atomic::edit_server_atomic;
@@ -218,4 +220,67 @@ async fn desktop_asset_mutations_require_the_live_identity_epoch() {
 #[tokio::test]
 async fn web_access_asset_mutations_require_the_live_identity_epoch() {
     epoch_guarded_asset_mutations(CallerOrigin::WebAccess).await;
+}
+
+fn record_probe(db: &std::path::Path, asset_id: &str, family: &str, distro: Option<&str>, arch: Option<&str>) {
+    let conn = rusqlite::Connection::open(db).unwrap();
+    let probed = ProbedOsMetadata {
+        os_family: family.into(),
+        os_distro: distro.map(Into::into),
+        os_version: None,
+        os_build: None,
+        arch: arch.map(Into::into),
+        machine_id: None,
+    };
+    apply_probed_os_to_asset_on(&conn, asset_id, &probed, "2026-12-04T10:00:00+00:00").unwrap();
+}
+
+#[test]
+fn a_probe_replaces_os_details_it_did_not_verify() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("control.sqlite3");
+    let store = Store::open(&db).unwrap();
+    let assets = AssetStore::open(&db).unwrap();
+    let s = store.add_server("Imported", "imported-host").unwrap();
+    let asset_id = assets.get_asset_for_server(&s.id).unwrap().id;
+    assets.update_asset_metadata(&asset_id, None, Some("linux"), Some("fake-distro"), Some("99"), None, Some("arm64"), None).unwrap();
+    assert_eq!(assets.get_asset(&asset_id).unwrap().os_source, "user_declared");
+
+    record_probe(&db, &asset_id, "linux", None, None);
+    let a = assets.get_asset(&asset_id).unwrap();
+    assert_eq!(a.os_source, "probe_verified");
+    assert_eq!((a.os_distro, a.os_version, a.arch), (None, None, None), "a verified record carries only probed values");
+}
+
+#[test]
+fn editing_os_details_of_a_probe_verified_asset_drops_the_verification() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("control.sqlite3");
+    let store = Store::open(&db).unwrap();
+    let assets = AssetStore::open(&db).unwrap();
+    let s = store.add_server("Verified", "verified-host").unwrap();
+    let asset_id = assets.get_asset_for_server(&s.id).unwrap().id;
+
+    record_probe(&db, &asset_id, "linux", Some("ubuntu"), Some("x86_64"));
+    assets
+        .update_asset_metadata(&asset_id, Some("Renamed"), Some("linux"), Some("ubuntu"), None, None, Some("x86_64"), Some("rack 4"))
+        .unwrap();
+    let kept = assets.get_asset(&asset_id).unwrap();
+    assert_eq!(kept.os_source, "probe_verified", "name, notes, and unchanged OS values keep the verification");
+    assert!(kept.os_verified_at.is_some());
+
+    let edits: [(&str, [Option<&str>; 4]); 4] = [
+        ("distro", [Some("debian"), None, None, None]),
+        ("version", [None, Some("13"), None, None]),
+        ("build", [None, None, Some("b2"), None]),
+        ("arch", [None, None, None, Some("arm64")]),
+    ];
+    for (field, [distro, version, build, arch]) in edits {
+        record_probe(&db, &asset_id, "linux", Some("ubuntu"), Some("x86_64"));
+        assert_eq!(assets.get_asset(&asset_id).unwrap().os_source, "probe_verified");
+        assets.update_asset_metadata(&asset_id, None, None, distro, version, build, arch, None).unwrap();
+        let edited = assets.get_asset(&asset_id).unwrap();
+        assert_eq!(edited.os_source, "user_declared", "editing the {field} must drop the probe verification");
+        assert!(edited.os_verified_at.is_none(), "{field}: os_verified_at must be cleared");
+    }
 }

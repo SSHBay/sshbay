@@ -158,7 +158,10 @@ impl ObservationManager {
         };
         let (current_os, needs_os_meta) = crate::asset_store::AssetStore::open(self.store.db_path())
             .and_then(|s| s.get_asset_for_server(server_id))
-            .map(|a| (a.os_family, a.os_distro.is_none()))
+            .map(|a| {
+                let needs_meta = crate::observations_types::needs_os_metadata(&a.os_source, a.os_distro.as_deref());
+                (a.os_family, needs_meta)
+            })
             .unwrap_or_else(|_| (get_server_os_family(self.store.db_path(), server_id).unwrap_or_else(|_| "unknown".into()), false));
 
         let binding = match resolve_profile_with_identity(&profile, self.store.db_path()).await {

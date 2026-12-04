@@ -138,7 +138,7 @@ impl AssetStore {
             Some(v) => validate_asset_display_name(v)?,
             None => cur.display_name.clone(),
         };
-        let (fam, source, verified_at, bump_epoch) = match os_family.map(str::trim).filter(|s| !s.is_empty()) {
+        let (fam, mut source, mut verified_at, bump_epoch) = match os_family.map(str::trim).filter(|s| !s.is_empty()) {
             Some(v) => {
                 let next_fam = validate_os_family(v)?;
                 let changed = next_fam != cur.os_family;
@@ -177,6 +177,12 @@ impl AssetStore {
             Some(v) => validate_arch(Some(v))?,
             None => cur.arch.clone(),
         };
+        // A probe verified only the values it wrote; hand-edited OS details are a user declaration.
+        let details_changed = distro != cur.os_distro || ver != cur.os_version || build != cur.os_build || arch != cur.arch;
+        if source == "probe_verified" && details_changed {
+            source = "user_declared".to_string();
+            verified_at = None;
+        }
         let notes = match notes {
             Some(v) => validate_asset_notes_opt(Some(v))?,
             None => cur.notes.clone(),
