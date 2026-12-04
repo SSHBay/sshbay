@@ -1,6 +1,7 @@
-//! WP-1b review remediation: Backup v2 server import must not re-grant access after a target
-//! change, must keep valid SSH options when other fields are malformed, must resolve identity
-//! profiles by name only, and must tear down sessions whenever it changed anything they use.
+//! WP-1b review remediation: Backup v2 server import must never take guided-action or shell grants
+//! from the file, must keep valid SSH options when other fields are malformed, must resolve identity
+//! profiles by name only, must fail rather than drop details it could not store, and must tear
+//! down sessions whenever it changed anything they use.
 
 use serde_json::{json, Value};
 use sshbay_lib::backup::{import_workspace_backup_selective, BackupSections, WorkspaceBackupImportResult};
@@ -81,7 +82,7 @@ fn backup_import_fails_instead_of_dropping_server_details_it_could_not_store() {
 }
 
 #[test]
-fn backup_import_never_grants_guided_or_shell_access_after_a_creation_or_target_change() {
+fn backup_import_never_takes_guided_or_shell_grants_from_the_file_in_update_mode() {
     let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join("control.sqlite3");
     let store = Store::open(&db).unwrap();
@@ -98,13 +99,17 @@ fn backup_import_never_grants_guided_or_shell_access_after_a_creation_or_target_
     let keep = store.add_server("Keep", "keep-1").unwrap();
     let view_only = ServerAccess { view: true, guided_actions: false, interactive_shell: false };
     let keep = bind_and_grant(&store, &keep.id, "k", view_only.clone());
+    let granted = store.add_server("Granted", "granted-1").unwrap();
+    let granted = bind_and_grant(&store, &granted.id, "g", FULL);
 
     let full = json!({ "view": true, "guidedActions": true, "interactiveShell": true });
+    let none = json!({ "view": true, "guidedActions": false, "interactiveShell": false });
     let raw = backup(json!([
         { "displayName": "Web", "alias": "web-1", "access": full, "sshOptions": { "identityProfileName": "id-two" } },
         { "displayName": "Db", "alias": "db-1", "access": full, "direct": { "host": "10.0.0.9", "user": "ops", "port": 22 } },
         { "displayName": "New", "alias": "new-host", "access": full },
         { "displayName": "Keep", "alias": "keep-1", "access": full },
+        { "displayName": "Granted", "alias": "granted-1", "access": none },
     ]));
     import(&store, &db, raw, "update");
 
@@ -117,7 +122,35 @@ fn backup_import_never_grants_guided_or_shell_access_after_a_creation_or_target_
     assert_eq!(by_alias(&store, "new-host").access, view_only, "a created server starts without guided or shell access");
     let keep_after = store.get_server(&keep.id).unwrap();
     assert_eq!(keep_after.generation, keep.generation);
-    assert_eq!(keep_after.access, FULL, "an unchanged target takes the backup's access");
+    assert_eq!(keep_after.access, view_only, "an unchanged target keeps its grants; the file's grants are ignored");
+    let granted_after = store.get_server(&granted.id).unwrap();
+    assert_eq!(granted_after.generation, granted.generation);
+    assert_eq!(granted_after.access, FULL, "the file cannot take grants away either");
+}
+
+#[test]
+fn backup_import_never_takes_guided_or_shell_grants_from_the_file_in_skip_mode() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("control.sqlite3");
+    let store = Store::open(&db).unwrap();
+    let view_only = ServerAccess { view: true, guided_actions: false, interactive_shell: false };
+    let keep = store.add_server("Keep", "keep-1").unwrap();
+    let keep = bind_and_grant(&store, &keep.id, "k", view_only.clone());
+    let granted = store.add_server("Granted", "granted-1").unwrap();
+    let granted = bind_and_grant(&store, &granted.id, "g", FULL);
+
+    let full = json!({ "view": true, "guidedActions": true, "interactiveShell": true });
+    let none = json!({ "view": true, "guidedActions": false, "interactiveShell": false });
+    let raw = backup(json!([
+        { "displayName": "Keep", "alias": "keep-1", "access": full },
+        { "displayName": "Granted", "alias": "granted-1", "access": none },
+        { "displayName": "New", "alias": "new-host", "access": full },
+    ]));
+    import(&store, &db, raw, "skip");
+
+    assert_eq!(store.get_server(&keep.id).unwrap().access, keep.access, "an existing server keeps its grants");
+    assert_eq!(store.get_server(&granted.id).unwrap().access, granted.access);
+    assert_eq!(by_alias(&store, "new-host").access, ServerAccess::default(), "a new server gets the default grants");
 }
 
 #[test]

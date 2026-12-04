@@ -42,7 +42,7 @@ pub(crate) fn import_servers_block(
                     if let Ok((updated, _)) = store.edit_server_with_direct(&cur.id, cur.generation, display_name, alias, direct) {
                         // Counted first: the edit is committed even if a detail below fails.
                         res.servers_updated += 1;
-                        apply_server_meta(store, prefs, db_path, &updated, Some(cur.generation), eobj, ident_map)?;
+                        apply_server_meta(store, prefs, db_path, &updated, eobj, ident_map)?;
                     }
                 }
             } else if sections.servers {
@@ -53,7 +53,7 @@ pub(crate) fn import_servers_block(
             match store.add_server_with_direct(display_name, alias, direct) {
                 Ok(saved) => {
                     res.servers_imported += 1;
-                    apply_server_meta(store, prefs, db_path, &saved, None, eobj, ident_map)?;
+                    apply_server_meta(store, prefs, db_path, &saved, eobj, ident_map)?;
                     alias_to_id.insert(saved.alias.to_ascii_lowercase(), saved.id.clone());
                     saved.id
                 }
@@ -89,17 +89,15 @@ pub(crate) fn import_servers_block(
     Ok(())
 }
 
-/// Applies a backup entry's notes, tag, SSH options and access to `server`. `prior_generation` is
-/// the generation the server had before this import touched it (`None` when the import created
-/// it). When the import ends on another generation, the backup's grants were never given for
-/// this target, so guided actions and the interactive shell stay off. A detail that cannot be
-/// stored fails the import instead of being dropped without notice.
+/// Applies a backup entry's notes, tag, SSH options and View permission to `server`. Guided
+/// actions and the interactive shell never come from the file: the server keeps the grants it has
+/// in the database (the defaults for a server the import created, none after a target change).
+/// A detail that cannot be stored fails the import instead of being dropped without notice.
 fn apply_server_meta(
     store: &Store,
     prefs: &WorkspacePrefs,
     db_path: &Path,
     server: &ServerProfile,
-    prior_generation: Option<i64>,
     eobj: &Map<String, Value>,
     ident_map: &HashMap<(String, String), String>,
 ) -> AppResult<()> {
@@ -111,21 +109,14 @@ fn apply_server_meta(
             prefs.set_tag(&server.id, tag)?;
         }
     }
-    let (mut generation, mut policy_revision) = (server.generation, server.policy_revision);
+    let (mut generation, mut policy_revision, mut access) = (server.generation, server.policy_revision, server.access.clone());
     if let Some(so) = eobj.get("sshOptions").and_then(Value::as_object) {
         let opts = merge_ssh_options(&server.ssh_options, so, ident_map);
         let updated = set_server_ssh_options(db_path, &server.id, &opts)?;
-        generation = updated.generation;
-        policy_revision = updated.policy_revision;
+        (generation, policy_revision, access) = (updated.generation, updated.policy_revision, updated.access);
     }
-    if let Some(acc_val) = eobj.get("access") {
-        if let Ok(mut acc) = serde_json::from_value::<ServerAccess>(acc_val.clone()) {
-            if prior_generation != Some(generation) {
-                acc.guided_actions = false;
-                acc.interactive_shell = false;
-            }
-            store.set_access(&server.id, generation, policy_revision, acc)?;
-        }
+    if let Some(view) = eobj.get("access").and_then(|a| a.get("view")).and_then(Value::as_bool) {
+        store.set_access(&server.id, generation, policy_revision, ServerAccess { view, ..access })?;
     }
     Ok(())
 }
