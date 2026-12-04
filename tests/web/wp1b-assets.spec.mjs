@@ -468,9 +468,12 @@ test("WP-1b assets: a failed list reload after a change warns instead of reporti
   await expect(page.getByText("Updated asset Win Bastion Target.")).toHaveCount(0);
   await expect(panel.locator('[data-asset-load-error="true"]')).toContainText("Database is busy (mock).");
 
-  // Inline row action: same warning, no success message.
+  // Inline row action: same warning, no success message. Wait for its own list reload, so the
+  // banner reload below is counted on its own.
+  const loadsBeforeRowAction = be.sent("list_assets").length;
   await winRow.getByRole("button", { name: "Set primary win-ssh-alt (SSH)" }).click();
   await expect.poll(() => be.sent("set_primary_asset_transport").length).toBe(1);
+  await expect.poll(() => be.sent("list_assets").length).toBe(loadsBeforeRowAction + 1);
   await expect(reloadWarn).toBeVisible();
   await expect(page.getByText("Set win-ssh-alt as primary SSH transport.")).toHaveCount(0);
 
