@@ -8,6 +8,7 @@ use crate::collectors::{collect_metrics, collect_updates, collect_workloads, pro
 use crate::error::{AppError, AppResult};
 use crate::extensions::MetricAlertEvent;
 use crate::observations::{push_ring, ObservationManager};
+use crate::observations_types::FenceVerdict;
 use crate::ssh::{acquire_pinned_known_hosts, PinnedKnownHostsLease, SshAliasBinding};
 use crate::ssh_os_probe::probe_ssh_os;
 use crate::storage::VerifiedTarget;
@@ -202,7 +203,7 @@ pub(crate) async fn poll_loop(
                         .and_then(|d| d.with_nanosecond(0))
                         .unwrap_or_else(Utc::now)
                         .to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
-                    let accepted = record_metric_minute_fenced(
+                    let recorded = record_metric_minute_fenced(
                         mgr.store.db_path(),
                         &fence,
                         &server_id,
@@ -212,25 +213,26 @@ pub(crate) async fn poll_loop(
                         sample.memory_percent,
                         sample.disk_percent,
                         sample.uptime_seconds.map(|u| u as f64),
-                    )
-                    .unwrap_or(false);
-                    if !accepted {
-                        mgr.disconnect_if_revision(&server_id, fence.session_revision);
-                        return;
+                    );
+                    match mgr.settle_fence_check(&server_id, fence.session_revision, "metrics", recorded) {
+                        FenceVerdict::Holds => {}
+                        FenceVerdict::Broken => return,
+                        FenceVerdict::Unchecked => continue,
                     }
                     if !session_revision_matches(&mgr, &server_id, fence.session_revision) {
                         return;
                     }
-                    if let Some(hook) = mgr.sample_hook.lock().unwrap().clone() {
+                    // A stored sample was checked against this fence, so it carries the SSH generation.
+                    if let Some(generation) = fence.profile_generation {
                         let name = mgr
                             .store
                             .get_server(&server_id)
                             .map(|p| p.display_name)
                             .unwrap_or_else(|_| binding.alias.clone());
-                        hook(MetricAlertEvent {
+                        mgr.dispatch_sample_hook(MetricAlertEvent {
                             asset_id: fence.asset_id.clone(),
                             identity_epoch: fence.identity_epoch,
-                            profile_generation: fence.profile_generation.unwrap_or(1),
+                            profile_generation: generation,
                             server_id: server_id.clone(),
                             display_name: name,
                             alias: binding.alias.clone(),
@@ -279,10 +281,11 @@ pub(crate) async fn poll_loop(
                         if !session_revision_matches(&mgr, &server_id, fence.session_revision) {
                             return;
                         }
-                        if !verify_collector_fence(mgr.store.db_path(), &fence).unwrap_or(false) {
-                            log_fence_discard("workloads", &server_id, &fence.asset_id, fence.identity_epoch, fence.profile_generation, fence.session_revision);
-                            mgr.disconnect_if_revision(&server_id, fence.session_revision);
-                            return;
+                        let checked = verify_collector_fence(mgr.store.db_path(), &fence);
+                        match mgr.settle_fence_check(&server_id, fence.session_revision, "workloads", checked) {
+                            FenceVerdict::Holds => {}
+                            FenceVerdict::Broken => return log_fence_discard("workloads", &server_id, &fence.asset_id, fence.identity_epoch, fence.profile_generation, fence.session_revision),
+                            FenceVerdict::Unchecked => continue,
                         }
                         if let Some(sess) = mgr.sessions.lock().unwrap().get_mut(&server_id) {
                             if sess.session_rev != fence.session_revision {
@@ -322,10 +325,11 @@ pub(crate) async fn poll_loop(
                         if !session_revision_matches(&mgr, &server_id, fence.session_revision) {
                             return;
                         }
-                        if !verify_collector_fence(mgr.store.db_path(), &fence).unwrap_or(false) {
-                            log_fence_discard("updates", &server_id, &fence.asset_id, fence.identity_epoch, fence.profile_generation, fence.session_revision);
-                            mgr.disconnect_if_revision(&server_id, fence.session_revision);
-                            return;
+                        let checked = verify_collector_fence(mgr.store.db_path(), &fence);
+                        match mgr.settle_fence_check(&server_id, fence.session_revision, "updates", checked) {
+                            FenceVerdict::Holds => {}
+                            FenceVerdict::Broken => return log_fence_discard("updates", &server_id, &fence.asset_id, fence.identity_epoch, fence.profile_generation, fence.session_revision),
+                            FenceVerdict::Unchecked => continue,
                         }
                         if let Some(sess) = mgr.sessions.lock().unwrap().get_mut(&server_id) {
                             if sess.session_rev != fence.session_revision {

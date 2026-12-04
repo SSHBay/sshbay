@@ -2,7 +2,9 @@
 
 use crate::collector_fence::CollectorFence;
 use crate::collectors::{MetricsSample, UpdatesSample, WorkloadsSample};
+use crate::error::AppResult;
 use crate::extensions::MetricAlertEvent;
+use crate::observations::ObservationManager;
 use crate::ssh::SshAliasBinding;
 use crate::storage::{ServerProfile, VerifiedTarget};
 use serde::{Deserialize, Serialize};
@@ -110,6 +112,50 @@ pub(crate) fn needs_os_metadata(os_source: &str, os_distro: Option<&str>) -> boo
     os_source != "probe_verified" || os_distro.is_none()
 }
 
+/// What a collector round does after checking its fence against the database.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum FenceVerdict {
+    /// The fence holds: keep the sample.
+    Holds,
+    /// The target changed: the session is closed.
+    Broken,
+    /// The database could not be read: the session stays, shows the error and skips this sample.
+    Unchecked,
+}
+
+impl ObservationManager {
+    /// Turns a fence check for `area` into a verdict. Only a fence that no longer holds closes the
+    /// session; a database error is shown on the session and the poller tries again next round.
+    pub(crate) fn settle_fence_check(&self, server_id: &str, session_rev: u64, area: &str, checked: AppResult<bool>) -> FenceVerdict {
+        match checked {
+            Ok(true) => FenceVerdict::Holds,
+            Ok(false) => {
+                self.disconnect_if_revision(server_id, session_rev);
+                FenceVerdict::Broken
+            }
+            Err(e) => {
+                eprintln!("[observations] {area} sample for {server_id} skipped, fence not checked: {}", e.code);
+                if let Some(sess) = self.sessions.lock().unwrap().get_mut(server_id) {
+                    if sess.session_rev == session_rev {
+                        sess.errors.insert(area.to_string(), e.code);
+                    }
+                }
+                self.emit_change(server_id);
+                FenceVerdict::Unchecked
+            }
+        }
+    }
+
+    /// Hands a stored sample to the extension hook after releasing the hook lock, so a slow hook
+    /// cannot hold up other pollers or a hook change.
+    pub(crate) fn dispatch_sample_hook(&self, event: MetricAlertEvent) {
+        let hook = self.sample_hook.lock().unwrap().clone();
+        if let Some(hook) = hook {
+            hook(event);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -194,15 +240,61 @@ mod tests {
         assert!(sessions.lock().unwrap().get("srv").is_some_and(|s| s.task.is_some()));
     }
 
+    fn manager(dir: &std::path::Path) -> (Arc<crate::storage::Store>, ObservationManager) {
+        let store = Arc::new(crate::storage::Store::open(dir.join("control.sqlite3")).unwrap());
+        let (events, _) = tokio::sync::broadcast::channel(4);
+        (store.clone(), ObservationManager::new(dir.to_path_buf(), store, events))
+    }
+
+    #[test]
+    fn a_database_error_during_a_fence_check_keeps_the_session() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_, mgr) = manager(dir.path());
+        install_live_session(&mgr.sessions, "srv", session(7), || None);
+        let busy = Err(crate::error::AppError::unavailable("databaseBusy", "The database is busy."));
+        assert_eq!(mgr.settle_fence_check("srv", 7, "metrics", busy), FenceVerdict::Unchecked);
+        {
+            let guard = mgr.sessions.lock().unwrap();
+            let sess = guard.get("srv").expect("a database error must not end the session");
+            assert_eq!(sess.errors.get("metrics").map(String::as_str), Some("databaseBusy"));
+        }
+        assert_eq!(mgr.settle_fence_check("srv", 7, "metrics", Ok(true)), FenceVerdict::Holds);
+        assert_eq!(mgr.settle_fence_check("srv", 7, "metrics", Ok(false)), FenceVerdict::Broken);
+        assert!(mgr.sessions.lock().unwrap().get("srv").is_none(), "a broken fence ends the session");
+    }
+
+    #[test]
+    fn the_sample_hook_runs_without_holding_the_hook_lock() {
+        let dir = tempfile::tempdir().unwrap();
+        let mgr = Arc::new(manager(dir.path()).1);
+        let (tx, rx) = mpsc::channel();
+        let weak = Arc::downgrade(&mgr);
+        mgr.set_sample_hook(Arc::new(move |_| {
+            let free = weak.upgrade().is_some_and(|m| m.sample_hook.try_lock().is_ok());
+            let _ = tx.send(free);
+        }));
+        mgr.dispatch_sample_hook(MetricAlertEvent {
+            asset_id: "a".into(),
+            identity_epoch: 1,
+            profile_generation: 1,
+            server_id: "srv".into(),
+            display_name: "Web".into(),
+            alias: "srv".into(),
+            cpu: Some(1.0),
+            memory: None,
+            disk: None,
+            observed_at: "2026-12-04T00:00:00Z".into(),
+        });
+        assert!(rx.recv_timeout(Duration::from_secs(1)).unwrap(), "a slow extension hook must not block the hook lock");
+    }
+
     #[test]
     fn a_session_hands_out_the_fence_it_connected_under() {
         let dir = tempfile::tempdir().unwrap();
         let db = dir.path().join("control.sqlite3");
-        let store = Arc::new(crate::storage::Store::open(&db).unwrap());
+        let (store, mgr) = manager(dir.path());
         let srv = store.add_server("Web", "web-1").unwrap();
         let connected = crate::collector_fence::capture_ssh_collector_fence(&db, &srv.id, 7).unwrap();
-        let (events, _) = tokio::sync::broadcast::channel(4);
-        let mgr = crate::observations::ObservationManager::new(dir.path().to_path_buf(), store.clone(), events);
         install_live_session(&mgr.sessions, &srv.id, session_with(7, connected.clone()), || None);
 
         // The profile moves to a new target before teardown reaches the session.
