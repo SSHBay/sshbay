@@ -148,7 +148,8 @@ impl Store {
         if dup.is_some() {
             return Err(AppError::conflict("duplicateAlias", "This OpenSSH alias is already registered."));
         }
-        let target_changed = current.alias != alias || current.direct != direct;
+        // OpenSSH matches Host aliases case-insensitively, so a case-only rename keeps the same target.
+        let target_changed = !current.alias.eq_ignore_ascii_case(&alias) || current.direct != direct;
         let now = Utc::now().to_rfc3339();
         let rows = if target_changed {
             tx.execute(
@@ -160,7 +161,7 @@ impl Store {
                 params![&name, &alias, direct.as_ref().map(|d| d.host.as_str()), direct.as_ref().map(|d| d.user.as_str()), direct.as_ref().map(|d| i64::from(d.port)), direct.as_ref().and_then(|d| d.identity_file.as_deref()), direct.as_ref().and_then(|d| d.proxy_jump.as_deref()), &now, id, generation],
             )?
         } else {
-            tx.execute("UPDATE servers SET display_name=?1, updated_at=?2 WHERE id=?3 AND generation=?4", params![&name, &now, id, generation])?
+            tx.execute("UPDATE servers SET display_name=?1, alias=?2, updated_at=?3 WHERE id=?4 AND generation=?5", params![&name, &alias, &now, id, generation])?
         };
         if rows != 1 {
             return Err(AppError::conflict("staleGeneration", "The server profile has changed."));

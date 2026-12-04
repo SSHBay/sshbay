@@ -48,7 +48,8 @@ pub fn edit_server_atomic(
             }
         }
     }
-    let target_changed = current.alias != alias
+    // OpenSSH matches Host aliases case-insensitively, so a case-only rename keeps the same target.
+    let target_changed = !current.alias.eq_ignore_ascii_case(&alias)
         || current.direct != direct
         || clean_opts.as_ref().is_some_and(|o| o.identity_profile_id != current.ssh_options.identity_profile_id);
     let eff_notes: Option<String> = match clean_notes {
@@ -76,10 +77,12 @@ pub fn edit_server_atomic(
     } else {
         tx.execute(
             "UPDATE servers SET display_name=?1, notes=?2, close_on_exit=?3, keepalive_interval=?4,
-             default_remote_dir=?5, mac_address=?6, identity_profile_id=?7, updated_at=?8 WHERE id=?9 AND generation=?10",
+             default_remote_dir=?5, mac_address=?6, identity_profile_id=?7, updated_at=?8, alias=?11
+             WHERE id=?9 AND generation=?10",
             params![
                 &name, eff_notes, eff_opts.close_on_exit, i64::from(eff_opts.keepalive_interval),
-                eff_opts.default_remote_dir, eff_opts.mac_address, eff_opts.identity_profile_id, &now, server_id, generation
+                eff_opts.default_remote_dir, eff_opts.mac_address, eff_opts.identity_profile_id, &now, server_id, generation,
+                &alias
             ],
         )?
     };
