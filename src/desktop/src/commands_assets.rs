@@ -91,6 +91,7 @@ pub async fn dispatch_assets(state: Arc<AppState>, cmd: &str, args: Value) -> Op
                 os_build: Option<String>,
                 arch: Option<String>,
                 notes: Option<String>,
+                expected_identity_epoch: Option<i64>,
             }
             let input: Input = match parse(args) { Ok(v) => v, Err(e) => return Some(Err(e)) };
             let res = state
@@ -104,6 +105,7 @@ pub async fn dispatch_assets(state: Arc<AppState>, cmd: &str, args: Value) -> Op
                     input.os_build.as_deref(),
                     input.arch.as_deref(),
                     input.notes.as_deref(),
+                    input.expected_identity_epoch,
                 )
                 .map(|(v, affected_ssh)| {
                     for sid in &affected_ssh {
@@ -122,11 +124,11 @@ pub async fn dispatch_assets(state: Arc<AppState>, cmd: &str, args: Value) -> Op
         "set_primary_asset_transport" => {
             #[derive(Deserialize)]
             #[serde(rename_all = "camelCase")]
-            struct Input { asset_id: String, transport_id: String }
+            struct Input { asset_id: String, transport_id: String, expected_identity_epoch: Option<i64> }
             let input: Input = match parse(args) { Ok(v) => v, Err(e) => return Some(Err(e)) };
             let res = state
                 .asset_store
-                .set_primary_transport(&input.asset_id, &input.transport_id)
+                .set_primary_transport(&input.asset_id, &input.transport_id, input.expected_identity_epoch)
                 .map(|v| serde_json::to_value(v).unwrap_or(Value::Null));
             if res.is_ok() {
                 state.emit("assets-changed", json!({ "assetId": input.asset_id }));
@@ -141,11 +143,19 @@ pub async fn dispatch_assets(state: Arc<AppState>, cmd: &str, args: Value) -> Op
                 transport_id: String,
                 #[serde(default)]
                 force_on_conflict: bool,
+                expected_identity_epoch: i64,
+                expected_source_identity_epoch: Option<i64>,
             }
             let input: Input = match parse(args) { Ok(v) => v, Err(e) => return Some(Err(e)) };
             let res = state
                 .asset_store
-                .link_transport_to_asset_with_options(&input.asset_id, &input.transport_id, input.force_on_conflict)
+                .link_transport_to_asset_with_options(
+                    &input.asset_id,
+                    &input.transport_id,
+                    input.force_on_conflict,
+                    input.expected_identity_epoch,
+                    input.expected_source_identity_epoch,
+                )
                 .map(|(v, affected_ssh)| {
                     for sid in &affected_ssh {
                         state.teardown_server_sessions(sid);
@@ -163,11 +173,19 @@ pub async fn dispatch_assets(state: Arc<AppState>, cmd: &str, args: Value) -> Op
                 source_asset_id: String,
                 #[serde(default)]
                 force_on_conflict: bool,
+                expected_identity_epoch: i64,
+                expected_source_identity_epoch: Option<i64>,
             }
             let input: Input = match parse(args) { Ok(v) => v, Err(e) => return Some(Err(e)) };
             let res = state
                 .asset_store
-                .merge_assets_with_affected(&input.target_asset_id, &input.source_asset_id, input.force_on_conflict)
+                .merge_assets_with_affected(
+                    &input.target_asset_id,
+                    &input.source_asset_id,
+                    input.force_on_conflict,
+                    input.expected_identity_epoch,
+                    input.expected_source_identity_epoch,
+                )
                 .map(|(v, affected_ssh)| {
                     for sid in &affected_ssh {
                         state.teardown_server_sessions(sid);
@@ -180,11 +198,15 @@ pub async fn dispatch_assets(state: Arc<AppState>, cmd: &str, args: Value) -> Op
         "split_asset_transport" => {
             #[derive(Deserialize)]
             #[serde(rename_all = "camelCase")]
-            struct Input { transport_id: String, new_display_name: Option<String> }
+            struct Input { transport_id: String, new_display_name: Option<String>, expected_identity_epoch: i64 }
             let input: Input = match parse(args) { Ok(v) => v, Err(e) => return Some(Err(e)) };
             let res = state
                 .asset_store
-                .split_asset_transport_with_affected(&input.transport_id, input.new_display_name.as_deref())
+                .split_asset_transport_with_affected(
+                    &input.transport_id,
+                    input.new_display_name.as_deref(),
+                    input.expected_identity_epoch,
+                )
                 .map(|(old_a, new_a, affected_ssh)| {
                     for sid in &affected_ssh {
                         state.teardown_server_sessions(sid);
@@ -203,6 +225,7 @@ pub async fn dispatch_assets(state: Arc<AppState>, cmd: &str, args: Value) -> Op
                 mode: Option<String>,
                 #[serde(default)]
                 dependent_rdp_action: Option<String>,
+                expected_identity_epoch: i64,
             }
             let input: Input = match parse(args) { Ok(v) => v, Err(e) => return Some(Err(e)) };
             let mode = match input.mode.as_deref().map(str::trim).unwrap_or("detach") {
@@ -214,7 +237,7 @@ pub async fn dispatch_assets(state: Arc<AppState>, cmd: &str, args: Value) -> Op
                 Ok(s) => s,
                 Err(e) => return Some(Err(e)),
             };
-            let res = state.asset_store.delete_asset(&input.asset_id, mode, strategy).map(|(ssh_ids, rdp_ids)| {
+            let res = state.asset_store.delete_asset(&input.asset_id, mode, strategy, input.expected_identity_epoch).map(|(ssh_ids, rdp_ids)| {
                 let deleting_profiles = matches!(mode, AssetProfileDeleteMode::DeleteProfiles);
                 for sid in &ssh_ids {
                     state.teardown_server_sessions(sid);

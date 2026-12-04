@@ -13,15 +13,30 @@ use rusqlite::{params, OptionalExtension, TransactionBehavior};
 use std::path::Path;
 use uuid::Uuid;
 
+/// Refuses a change the caller prepared against an older identity of the asset, so a merge,
+/// split, link, or delete never applies to an asset that changed since the caller loaded it.
+pub(crate) fn ensure_identity_epoch(asset: &ManagedAsset, expected: Option<i64>) -> AppResult<()> {
+    match expected {
+        Some(epoch) if epoch != asset.identity_epoch => Err(AppError::conflict(
+            "staleGeneration",
+            "The asset changed since it was loaded. Reload the asset list.",
+        )),
+        _ => Ok(()),
+    }
+}
+
 pub(crate) fn link_transport_to_asset_with_options_on(
     db_path: &Path,
     target_asset_id: &str,
     transport_id: &str,
     force_on_conflict: bool,
+    expected_identity_epoch: i64,
+    expected_source_identity_epoch: Option<i64>,
 ) -> AppResult<(ManagedAsset, Vec<String>)> {
     let mut conn = open_hardened_connection_v4(db_path)?;
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let target = fetch_asset_on(&tx, target_asset_id)?;
+    ensure_identity_epoch(&target, Some(expected_identity_epoch))?;
     let (old_aid, kind, was_primary, moved_sid): (String, String, i32, Option<String>) = tx
         .query_row(
             "SELECT asset_id, transport_kind, is_primary, ssh_server_id FROM asset_transports WHERE id = ?1",
@@ -34,6 +49,7 @@ pub(crate) fn link_transport_to_asset_with_options_on(
         return Ok((target, Vec::new()));
     }
     let mut old_asset = fetch_asset_on(&tx, &old_aid)?;
+    ensure_identity_epoch(&old_asset, expected_source_identity_epoch)?;
     old_asset.transports.retain(|t| t.id == transport_id);
     let conflict = detect_asset_identity_conflict(&tx, &target, &old_asset)?;
     if conflict && !force_on_conflict {
@@ -95,6 +111,8 @@ pub(crate) fn merge_assets_with_affected_on(
     target_asset_id: &str,
     source_asset_id: &str,
     force_on_conflict: bool,
+    expected_identity_epoch: i64,
+    expected_source_identity_epoch: Option<i64>,
 ) -> AppResult<(ManagedAsset, Vec<String>)> {
     if target_asset_id == source_asset_id {
         return Err(AppError::bad_request("invalidMerge", "Choose two distinct assets to merge."));
@@ -103,6 +121,8 @@ pub(crate) fn merge_assets_with_affected_on(
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let target = fetch_asset_on(&tx, target_asset_id)?;
     let source = fetch_asset_on(&tx, source_asset_id)?;
+    ensure_identity_epoch(&target, Some(expected_identity_epoch))?;
+    ensure_identity_epoch(&source, expected_source_identity_epoch)?;
     let conflict = detect_asset_identity_conflict(&tx, &target, &source)?;
     if conflict && !force_on_conflict {
         return Err(AppError::conflict(
@@ -177,6 +197,7 @@ pub(crate) fn split_asset_transport_with_affected_on(
     db_path: &Path,
     transport_id: &str,
     new_display_name: Option<&str>,
+    expected_identity_epoch: i64,
 ) -> AppResult<(ManagedAsset, ManagedAsset, Vec<String>)> {
     let mut conn = open_hardened_connection_v4(db_path)?;
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -189,6 +210,7 @@ pub(crate) fn split_asset_transport_with_affected_on(
         .optional()?
         .ok_or_else(|| AppError::not_found("transportNotFound", "Asset transport not found."))?;
     let old_asset = fetch_asset_on(&tx, &old_asset_id)?;
+    ensure_identity_epoch(&old_asset, Some(expected_identity_epoch))?;
     if old_asset.transports.len() <= 1 {
         return Err(AppError::bad_request(
             "cannotSplitSingleTransport",

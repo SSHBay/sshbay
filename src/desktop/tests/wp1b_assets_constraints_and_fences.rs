@@ -42,6 +42,11 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tokio::sync::broadcast;
 
+/// Live identity epoch, which the epoch-guarded asset mutations require.
+fn epoch(assets: &AssetStore, asset_id: &str) -> i64 {
+    assets.get_asset(asset_id).unwrap().identity_epoch
+}
+
 struct RpcHarness {
     data_dir: PathBuf,
     store: Arc<Store>,
@@ -176,10 +181,10 @@ fn scenario_12_partial_unique_primary_multi_transport_and_sibling_promotion() {
     let ar1 = assets.list_assets().unwrap().into_iter().find(|a| a.transports.iter().any(|t| t.rdp_profile_id.as_deref() == Some(&r1.id))).unwrap();
     let ar2 = assets.list_assets().unwrap().into_iter().find(|a| a.transports.iter().any(|t| t.rdp_profile_id.as_deref() == Some(&r2.id))).unwrap();
 
-    assets.merge_assets(&a1.id, &a2.id, false).unwrap();
-    assets.merge_assets(&a1.id, &a3.id, false).unwrap();
-    assets.merge_assets(&a1.id, &ar1.id, false).unwrap();
-    let merged = assets.merge_assets(&a1.id, &ar2.id, false).unwrap();
+    assets.merge_assets(&a1.id, &a2.id, false, epoch(&assets, &a1.id), None).unwrap();
+    assets.merge_assets(&a1.id, &a3.id, false, epoch(&assets, &a1.id), None).unwrap();
+    assets.merge_assets(&a1.id, &ar1.id, false, epoch(&assets, &a1.id), None).unwrap();
+    let merged = assets.merge_assets(&a1.id, &ar2.id, false, epoch(&assets, &a1.id), None).unwrap();
     assert_eq!(merged.transports.len(), 5);
 
     // Partial unique index rejects forcing a second primary SSH transport simultaneously.
@@ -199,20 +204,20 @@ fn scenario_12_partial_unique_primary_multi_transport_and_sibling_promotion() {
 
     // Splitting the primary RDP transport promotes r2 on the original asset and marks r1 primary on the new asset.
     let prim_rdp = after_del.transports.iter().find(|t| t.transport_kind == "rdp" && t.is_primary).unwrap();
-    let (orig, split_new) = assets.split_asset_transport(&prim_rdp.id, Some("Split RDP")).unwrap();
+    let (orig, split_new) = assets.split_asset_transport(&prim_rdp.id, Some("Split RDP"), epoch(&assets, &after_del.id)).unwrap();
     assert_eq!(orig.transports.iter().filter(|t| t.transport_kind == "rdp" && t.is_primary).count(), 1);
     assert_eq!(split_new.transports.iter().filter(|t| t.transport_kind == "rdp" && t.is_primary).count(), 1);
 
     // Moving primary SSH transport via link_transport_to_asset promotes remaining SSH sibling on orig.
     let prim_ssh_now = orig.transports.iter().find(|t| t.transport_kind == "ssh" && t.is_primary).unwrap();
-    assets.link_transport_to_asset(&split_new.id, &prim_ssh_now.id).unwrap();
+    assets.link_transport_to_asset(&split_new.id, &prim_ssh_now.id, epoch(&assets, &split_new.id)).unwrap();
     let orig_after_link = assets.get_asset(&orig.id).unwrap();
     assert_eq!(orig_after_link.transports.iter().filter(|t| t.transport_kind == "ssh" && t.is_primary).count(), 1);
 
     // RdpStore::delete_profile promotes remaining RDP sibling when primary RDP is deleted.
     let r3 = rdp.save_profile(None, RdpProfileInput { name: "Host RDP 3".into(), target_host: "10.0.1.7".into(), ..Default::default() }).unwrap();
     let ar3 = assets.list_assets().unwrap().into_iter().find(|a| a.transports.iter().any(|t| t.rdp_profile_id.as_deref() == Some(&r3.id))).unwrap();
-    let merged_rdp = assets.merge_assets(&orig.id, &ar3.id, false).unwrap();
+    let merged_rdp = assets.merge_assets(&orig.id, &ar3.id, false, epoch(&assets, &orig.id), None).unwrap();
     let del_rdp_id = merged_rdp.transports.iter().find(|t| t.transport_kind == "rdp" && t.is_primary).unwrap().rdp_profile_id.clone().unwrap();
     rdp.delete_profile(&del_rdp_id).unwrap();
     let orig_after_rdp_del = assets.get_asset(&orig.id).unwrap();
@@ -581,8 +586,8 @@ fn scenario_16_merge_split_bastion_delete_and_idempotent_backup_v2_assets() {
     assets_a.update_asset_metadata(&a_win.id, None, Some("windows"), None, None, None, None, None).unwrap();
 
     // Conflicting merge fails without force_on_conflict; forced merge sets os_source = 'conflicting' and NEVER transfers ServerAccess.
-    assert_eq!(assets_a.merge_assets(&a_lin.id, &a_win.id, false).unwrap_err().code, "assetIdentityConflict");
-    let forced = assets_a.merge_assets(&a_lin.id, &a_win.id, true).unwrap();
+    assert_eq!(assets_a.merge_assets(&a_lin.id, &a_win.id, false, epoch(&assets_a, &a_lin.id), None).unwrap_err().code, "assetIdentityConflict");
+    let forced = assets_a.merge_assets(&a_lin.id, &a_win.id, true, epoch(&assets_a, &a_lin.id), None).unwrap();
     assert_eq!(forced.os_source, "conflicting");
     let win_after = store_a.get_server(&s_win.id).unwrap();
     assert!(!win_after.access.guided_actions && !win_after.access.interactive_shell, "Merge must never copy ServerAccess");
@@ -600,7 +605,7 @@ fn scenario_16_merge_split_bastion_delete_and_idempotent_backup_v2_assets() {
     let r_grp = rdp_a.save_profile(None, RdpProfileInput { name: "Grouped RDP".into(), target_host: "10.9.0.1".into(), ..Default::default() }).unwrap();
     let a_grp_ssh = assets_a.get_asset_for_server(&s_grp.id).unwrap();
     let a_grp_rdp = assets_a.list_assets().unwrap().into_iter().find(|a| a.transports.iter().any(|t| t.rdp_profile_id.as_deref() == Some(&r_grp.id))).unwrap();
-    assets_a.merge_assets(&a_grp_ssh.id, &a_grp_rdp.id, false).unwrap();
+    assets_a.merge_assets(&a_grp_ssh.id, &a_grp_rdp.id, false, epoch(&assets_a, &a_grp_ssh.id), None).unwrap();
 
     let exported = export_workspace_backup(&store_a, &prefs_a, &db_a).unwrap();
 
@@ -641,8 +646,10 @@ fn scenario_16_merge_split_bastion_delete_and_idempotent_backup_v2_assets() {
     }).unwrap();
     let a_self_s = assets_a.get_asset_for_server(&self_ssh.id).unwrap();
     let a_self_r = assets_a.list_assets().unwrap().into_iter().find(|a| a.transports.iter().any(|t| t.rdp_profile_id.as_deref() == Some(&self_rdp.id))).unwrap();
-    let merged_self = assets_a.merge_assets(&a_self_s.id, &a_self_r.id, false).unwrap();
-    let (del_s, del_r) = assets_a.delete_asset(&merged_self.id, AssetProfileDeleteMode::DeleteProfiles, DependentRdpStrategy::BlockIfDependent).unwrap();
+    let merged_self = assets_a.merge_assets(&a_self_s.id, &a_self_r.id, false, epoch(&assets_a, &a_self_s.id), None).unwrap();
+    let (del_s, del_r) = assets_a
+        .delete_asset(&merged_self.id, AssetProfileDeleteMode::DeleteProfiles, DependentRdpStrategy::BlockIfDependent, merged_self.identity_epoch)
+        .unwrap();
     assert_eq!(del_s.len(), 1);
     assert_eq!(del_r.len(), 1);
 
@@ -653,10 +660,14 @@ fn scenario_16_merge_split_bastion_delete_and_idempotent_backup_v2_assets() {
     let ac2 = assets_a.get_asset_for_server(&s_conf2.id).unwrap();
     assets_a.update_asset_metadata(&ac1.id, None, Some("linux"), None, None, None, None, None).unwrap();
     assets_a.update_asset_metadata(&ac2.id, None, Some("windows"), None, None, None, None, None).unwrap();
-    assert_eq!(assets_a.link_transport_to_asset(&ac1.id, &ac2.transports[0].id).unwrap_err().code, "assetIdentityConflict");
+    assert_eq!(assets_a.link_transport_to_asset(&ac1.id, &ac2.transports[0].id, epoch(&assets_a, &ac1.id)).unwrap_err().code, "assetIdentityConflict");
 
     // Delete asset with DetachProfiles keeps linked profiles as standalone assets AND returns detached SSH IDs for session teardown.
-    let detached = AssetStore::open(&db_b).unwrap().delete_asset(&grouped_b.id, AssetProfileDeleteMode::DetachProfiles, DependentRdpStrategy::BlockIfDependent).unwrap();
+    let assets_b_store = AssetStore::open(&db_b).unwrap();
+    let grouped_b_epoch = epoch(&assets_b_store, &grouped_b.id);
+    let detached = assets_b_store
+        .delete_asset(&grouped_b.id, AssetProfileDeleteMode::DetachProfiles, DependentRdpStrategy::BlockIfDependent, grouped_b_epoch)
+        .unwrap();
     assert_eq!(detached.0.len(), 1);
     assert!(detached.1.is_empty());
     assert_eq!(store_b.list_servers().unwrap().len(), 1);

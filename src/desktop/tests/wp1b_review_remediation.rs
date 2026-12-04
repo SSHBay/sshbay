@@ -27,6 +27,23 @@ fn assert_refused(res: Result<Value, (u16, String)>, status: u16, code: &str, wh
     }
 }
 
+/// `base` with every field of `extra` added or replaced.
+fn with(base: &Value, extra: Value) -> Value {
+    let mut out = base.clone();
+    for (k, v) in extra.as_object().unwrap() {
+        out[k.as_str()] = v.clone();
+    }
+    out
+}
+
+fn asset_epoch(state: &Arc<AppState>, asset_id: &str) -> i64 {
+    state.asset_store.get_asset(asset_id).unwrap().identity_epoch
+}
+
+async fn all_assets(state: &Arc<AppState>) -> Value {
+    run(state, CallerOrigin::Desktop, "list_assets", json!({})).await.unwrap()
+}
+
 fn bound_server_with_access(store: &Store, name: &str, alias: &str, key: &str) -> ServerProfile {
     let s = store.add_server(name, alias).unwrap();
     let target = VerifiedTarget {
@@ -131,4 +148,74 @@ async fn extensions_receive_the_caller_origin_and_explicit_web_decisions_apply()
     let desk = run(&state, CallerOrigin::Desktop, "ext_desktop", json!({})).await.unwrap();
     assert_eq!(desk["origin"], "Desktop");
     assert_refused(run(&state, CallerOrigin::WebAccess, "ext_desktop", json!({})).await, 403, "desktopOnlyCommand", "explicit DesktopOnly extension command");
+}
+
+/// A guarded asset mutation refuses a missing epoch (400) and a stale epoch (409, database
+/// unchanged), then succeeds with the live epoch. `source` names a second guarded asset.
+async fn assert_epoch_guarded(state: &Arc<AppState>, origin: CallerOrigin, cmd: &str, args: Value, asset_id: &str, source: Option<&str>) -> Value {
+    let live = asset_epoch(state, asset_id);
+    let before = all_assets(state).await;
+    assert_refused(run(state, origin, cmd, args.clone()).await, 400, "invalidArguments", &format!("{cmd} without expectedIdentityEpoch"));
+    let stale = with(&args, json!({ "expectedIdentityEpoch": live + 1 }));
+    assert_refused(run(state, origin, cmd, stale).await, 409, "staleGeneration", &format!("{cmd} with a stale epoch"));
+    if let Some(src) = source {
+        let stale_src = with(&args, json!({ "expectedIdentityEpoch": live, "expectedSourceIdentityEpoch": asset_epoch(state, src) + 1 }));
+        assert_refused(run(state, origin, cmd, stale_src).await, 409, "staleGeneration", &format!("{cmd} with a stale source epoch"));
+    }
+    assert_eq!(all_assets(state).await, before, "{cmd}: refused calls must not change the database");
+    let mut ok = with(&args, json!({ "expectedIdentityEpoch": live }));
+    if let Some(src) = source {
+        ok = with(&ok, json!({ "expectedSourceIdentityEpoch": asset_epoch(state, src) }));
+    }
+    run(state, origin, cmd, ok).await.unwrap_or_else(|e| panic!("{cmd} with the live epoch: {e:?}"))
+}
+
+async fn epoch_guarded_asset_mutations(origin: CallerOrigin) {
+    let dir = tempfile::tempdir().unwrap();
+    let state = app_state(dir.path(), Vec::new());
+    let assets: Vec<_> = (0..4)
+        .map(|n| {
+            let s = state.store.add_server(&format!("Host {n}"), &format!("host-{n}")).unwrap();
+            state.asset_store.get_asset_for_server(&s.id).unwrap()
+        })
+        .collect();
+    let (a, b, c, d) = (&assets[0], &assets[1], &assets[2], &assets[3]);
+
+    let merge = json!({ "targetAssetId": a.id, "sourceAssetId": b.id });
+    assert_epoch_guarded(&state, origin, "merge_assets", merge, &a.id, Some(&b.id)).await;
+    assert!(state.asset_store.get_asset(&b.id).is_err(), "merge removes the source asset");
+
+    let link = json!({ "assetId": a.id, "transportId": c.transports[0].id });
+    let linked = assert_epoch_guarded(&state, origin, "link_asset_transport", link, &a.id, Some(&c.id)).await;
+    assert_eq!(linked["transports"].as_array().unwrap().len(), 3, "link moves the transport onto the target");
+
+    let split = json!({ "transportId": b.transports[0].id });
+    assert_epoch_guarded(&state, origin, "split_asset_transport", split, &a.id, None).await;
+
+    let delete = json!({ "assetId": d.id });
+    assert_epoch_guarded(&state, origin, "delete_asset", delete, &d.id, None).await;
+    assert!(state.asset_store.get_asset(&d.id).is_err(), "delete removes the asset");
+
+    // The epoch stays optional on metadata edits and primary changes, but a stale one is refused.
+    let live = asset_epoch(&state, &a.id);
+    let before = all_assets(&state).await;
+    let rename = json!({ "assetId": a.id, "displayName": "Renamed", "expectedIdentityEpoch": live + 1 });
+    assert_refused(run(&state, origin, "update_asset_metadata", rename).await, 409, "staleGeneration", "stale metadata edit");
+    let secondary = state.asset_store.get_asset(&a.id).unwrap().transports.into_iter().find(|t| !t.is_primary).unwrap();
+    let primary = json!({ "assetId": a.id, "transportId": secondary.id, "expectedIdentityEpoch": live + 1 });
+    assert_refused(run(&state, origin, "set_primary_asset_transport", primary).await, 409, "staleGeneration", "stale primary change");
+    assert_eq!(all_assets(&state).await, before, "refused optional-epoch calls must not change the database");
+    run(&state, origin, "update_asset_metadata", json!({ "assetId": a.id, "displayName": "Renamed" })).await.unwrap();
+    let primary_ok = json!({ "assetId": a.id, "transportId": secondary.id, "expectedIdentityEpoch": live });
+    run(&state, origin, "set_primary_asset_transport", primary_ok).await.unwrap();
+}
+
+#[tokio::test]
+async fn desktop_asset_mutations_require_the_live_identity_epoch() {
+    epoch_guarded_asset_mutations(CallerOrigin::Desktop).await;
+}
+
+#[tokio::test]
+async fn web_access_asset_mutations_require_the_live_identity_epoch() {
+    epoch_guarded_asset_mutations(CallerOrigin::WebAccess).await;
 }

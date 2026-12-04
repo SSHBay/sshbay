@@ -12,7 +12,7 @@ use crate::asset_model::{
     validate_optional_os_text, validate_os_family,
 };
 use crate::asset_mutations::{
-    link_transport_to_asset_with_options_on, merge_assets_with_affected_on,
+    ensure_identity_epoch, link_transport_to_asset_with_options_on, merge_assets_with_affected_on,
     split_asset_transport_with_affected_on,
 };
 use crate::asset_query::{
@@ -113,7 +113,7 @@ impl AssetStore {
         notes: Option<&str>,
     ) -> AppResult<ManagedAsset> {
         Ok(self.update_asset_metadata_with_affected(
-            asset_id, display_name, os_family, os_distro, os_version, os_build, arch, notes,
+            asset_id, display_name, os_family, os_distro, os_version, os_build, arch, notes, None,
         )?.0)
     }
 
@@ -128,10 +128,12 @@ impl AssetStore {
         os_build: Option<&str>,
         arch: Option<&str>,
         notes: Option<&str>,
+        expected_identity_epoch: Option<i64>,
     ) -> AppResult<(ManagedAsset, Vec<String>)> {
         let mut conn = open_hardened_connection_v4(&self.db_path)?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let cur = fetch_asset_on(&tx, asset_id)?;
+        ensure_identity_epoch(&cur, expected_identity_epoch)?;
         let name = match display_name {
             Some(v) => validate_asset_display_name(v)?,
             None => cur.display_name.clone(),
@@ -202,9 +204,17 @@ impl AssetStore {
         Ok((updated, affected_ssh))
     }
 
-    pub fn set_primary_transport(&self, asset_id: &str, transport_id: &str) -> AppResult<ManagedAsset> {
+    pub fn set_primary_transport(
+        &self,
+        asset_id: &str,
+        transport_id: &str,
+        expected_identity_epoch: Option<i64>,
+    ) -> AppResult<ManagedAsset> {
         let mut conn = open_hardened_connection_v4(&self.db_path)?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if expected_identity_epoch.is_some() {
+            ensure_identity_epoch(&fetch_asset_on(&tx, asset_id)?, expected_identity_epoch)?;
+        }
         let kind: String = tx
             .query_row(
                 "SELECT transport_kind FROM asset_transports WHERE id = ?1 AND asset_id = ?2",
@@ -227,8 +237,13 @@ impl AssetStore {
         Ok(updated)
     }
 
-    pub fn link_transport_to_asset(&self, target_asset_id: &str, transport_id: &str) -> AppResult<ManagedAsset> {
-        Ok(self.link_transport_to_asset_with_options(target_asset_id, transport_id, false)?.0)
+    pub fn link_transport_to_asset(
+        &self,
+        target_asset_id: &str,
+        transport_id: &str,
+        expected_identity_epoch: i64,
+    ) -> AppResult<ManagedAsset> {
+        Ok(self.link_transport_to_asset_with_options(target_asset_id, transport_id, false, expected_identity_epoch, None)?.0)
     }
 
     pub fn link_transport_to_asset_with_options(
@@ -236,8 +251,17 @@ impl AssetStore {
         target_asset_id: &str,
         transport_id: &str,
         force_on_conflict: bool,
+        expected_identity_epoch: i64,
+        expected_source_identity_epoch: Option<i64>,
     ) -> AppResult<(ManagedAsset, Vec<String>)> {
-        link_transport_to_asset_with_options_on(&self.db_path, target_asset_id, transport_id, force_on_conflict)
+        link_transport_to_asset_with_options_on(
+            &self.db_path,
+            target_asset_id,
+            transport_id,
+            force_on_conflict,
+            expected_identity_epoch,
+            expected_source_identity_epoch,
+        )
     }
 
     pub fn merge_assets(
@@ -245,8 +269,18 @@ impl AssetStore {
         target_asset_id: &str,
         source_asset_id: &str,
         force_on_conflict: bool,
+        expected_identity_epoch: i64,
+        expected_source_identity_epoch: Option<i64>,
     ) -> AppResult<ManagedAsset> {
-        Ok(self.merge_assets_with_affected(target_asset_id, source_asset_id, force_on_conflict)?.0)
+        Ok(self
+            .merge_assets_with_affected(
+                target_asset_id,
+                source_asset_id,
+                force_on_conflict,
+                expected_identity_epoch,
+                expected_source_identity_epoch,
+            )?
+            .0)
     }
 
     pub fn merge_assets_with_affected(
@@ -254,16 +288,26 @@ impl AssetStore {
         target_asset_id: &str,
         source_asset_id: &str,
         force_on_conflict: bool,
+        expected_identity_epoch: i64,
+        expected_source_identity_epoch: Option<i64>,
     ) -> AppResult<(ManagedAsset, Vec<String>)> {
-        merge_assets_with_affected_on(&self.db_path, target_asset_id, source_asset_id, force_on_conflict)
+        merge_assets_with_affected_on(
+            &self.db_path,
+            target_asset_id,
+            source_asset_id,
+            force_on_conflict,
+            expected_identity_epoch,
+            expected_source_identity_epoch,
+        )
     }
 
     pub fn split_asset_transport(
         &self,
         transport_id: &str,
         new_display_name: Option<&str>,
+        expected_identity_epoch: i64,
     ) -> AppResult<(ManagedAsset, ManagedAsset)> {
-        let (a, b, _) = self.split_asset_transport_with_affected(transport_id, new_display_name)?;
+        let (a, b, _) = self.split_asset_transport_with_affected(transport_id, new_display_name, expected_identity_epoch)?;
         Ok((a, b))
     }
 
@@ -271,8 +315,9 @@ impl AssetStore {
         &self,
         transport_id: &str,
         new_display_name: Option<&str>,
+        expected_identity_epoch: i64,
     ) -> AppResult<(ManagedAsset, ManagedAsset, Vec<String>)> {
-        split_asset_transport_with_affected_on(&self.db_path, transport_id, new_display_name)
+        split_asset_transport_with_affected_on(&self.db_path, transport_id, new_display_name, expected_identity_epoch)
     }
 
     pub fn delete_asset(
@@ -280,9 +325,11 @@ impl AssetStore {
         asset_id: &str,
         mode: AssetProfileDeleteMode,
         dependent_rdp: DependentRdpStrategy,
+        expected_identity_epoch: i64,
     ) -> AppResult<(Vec<String>, Vec<String>)> {
         let mut conn = open_hardened_connection_v4(&self.db_path)?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        ensure_identity_epoch(&fetch_asset_on(&tx, asset_id)?, Some(expected_identity_epoch))?;
         let now = Utc::now().to_rfc3339();
         let res = delete_asset_on(&tx, asset_id, mode, dependent_rdp, &now)?;
         tx.commit()?;

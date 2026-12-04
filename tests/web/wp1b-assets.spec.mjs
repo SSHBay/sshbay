@@ -46,6 +46,7 @@ test("WP-1b Unified Assets, CRUD/Clear, Conflict Merge, Split/Delete, Schema Bac
   let theme = "dark";
   let lastUpdateArgs = null;
   let forceConflictOnce = true;
+  const guardedCalls = [];
 
   // Uses exact Rust camelCase JSON contract (sharedHost, capabilities object, profileLabel/profileEndpoint).
   let assets = [
@@ -59,7 +60,7 @@ test("WP-1b Unified Assets, CRUD/Clear, Conflict Merge, Split/Delete, Schema Bac
       arch: "x86_64",
       osSource: "probe_verified",
       osVerifiedAt: now,
-      identityEpoch: 1,
+      identityEpoch: 2,
       notes: "Dual-transport Windows server",
       managementState: "unsupportedPlatform",
       managementStateLabel: "Unsupported Platform",
@@ -94,7 +95,7 @@ test("WP-1b Unified Assets, CRUD/Clear, Conflict Merge, Split/Delete, Schema Bac
       arch: null,
       osSource: "unverified",
       osVerifiedAt: null,
-      identityEpoch: 1,
+      identityEpoch: 5,
       notes: null,
       managementState: "connectionOnly",
       managementStateLabel: "Connection Only (Inventory Unavailable)",
@@ -191,6 +192,14 @@ test("WP-1b Unified Assets, CRUD/Clear, Conflict Merge, Split/Delete, Schema Bac
         if (args.notes !== undefined) target.notes = args.notes || null;
       }
       return target;
+    }
+    // Like the backend, refuse a guarded asset mutation that does not carry the loaded epoch.
+    if (["merge_assets", "split_asset_transport", "delete_asset"].includes(cmd)) {
+      guardedCalls.push({ cmd, args });
+      const sourceMissing = cmd === "merge_assets" && typeof args.expectedSourceIdentityEpoch !== "number";
+      if (typeof args.expectedIdentityEpoch !== "number" || sourceMissing) {
+        return { __error: true, status: 400, code: "invalidArguments", message: "Invalid command arguments." };
+      }
     }
     if (cmd === "merge_assets") {
       if (forceConflictOnce && !args.forceOnConflict) {
@@ -300,6 +309,12 @@ test("WP-1b Unified Assets, CRUD/Clear, Conflict Merge, Split/Delete, Schema Bac
   // Split transport back out cleanly.
   await panel.getByRole("button", { name: "Split" }).last().click();
   await expect(panel.locator("tbody tr")).toHaveCount(2);
+
+  // Each guarded mutation sent the identity epoch of the asset the panel had loaded.
+  const sent = (cmd) => guardedCalls.filter((c) => c.cmd === cmd).map((c) => c.args);
+  expect(sent("delete_asset").map((a) => [a.assetId, a.expectedIdentityEpoch])).toEqual([["asset-new-1", 1]]);
+  expect(sent("merge_assets").map((a) => [a.expectedIdentityEpoch, a.expectedSourceIdentityEpoch])).toEqual([[2, 5], [2, 5]]);
+  expect(sent("split_asset_transport").map((a) => a.expectedIdentityEpoch)).toEqual([2]);
 
   // Navigate to Settings -> verify Schema Backups section & Backup v2 Assets checkbox.
   await page.getByRole("button", { name: "Settings" }).click();

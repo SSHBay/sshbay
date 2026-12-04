@@ -226,7 +226,8 @@ mod tests {
         assets.update_asset_metadata(&a_lin.id, None, Some("linux"), Some("ubuntu"), Some("24.04"), None, Some("x86_64"), None).unwrap();
         assets.update_asset_metadata(&a_win.id, None, Some("windows"), None, None, None, None, None).unwrap();
 
-        let merged = assets.merge_assets(&a_lin.id, &a_win.id, true).unwrap();
+        let lin_epoch = assets.get_asset(&a_lin.id).unwrap().identity_epoch;
+        let merged = assets.merge_assets(&a_lin.id, &a_win.id, true, lin_epoch, None).unwrap();
         assert_eq!(merged.os_source, "conflicting");
 
         let fence = capture_ssh_collector_fence(&db, &s_lin.id, 1).unwrap();
@@ -340,7 +341,8 @@ mod tests {
         assets.update_asset_metadata(&a2.id, None, Some("windows"), None, None, None, None, None).unwrap();
         assets.update_asset_metadata(&a3.id, None, Some("linux"), None, None, None, None, None).unwrap();
 
-        let conf = assets.merge_assets(&a1.id, &a2.id, true).unwrap();
+        let epoch = |id: &str| assets.get_asset(id).unwrap().identity_epoch;
+        let conf = assets.merge_assets(&a1.id, &a2.id, true, epoch(&a1.id), None).unwrap();
         assert_eq!(conf.os_source, "conflicting");
         assert_eq!(conf.os_family, "linux");
 
@@ -348,14 +350,14 @@ mod tests {
         assert_eq!(require_linux_server(&db, &s1.id, "Files").unwrap_err().code, "unsupportedPlatform");
 
         // Unforced merge or link with conflicting asset must reject with assetIdentityConflict
-        assert_eq!(assets.merge_assets(&a3.id, &conf.id, false).unwrap_err().code, "assetIdentityConflict");
-        assert_eq!(assets.merge_assets(&conf.id, &a3.id, false).unwrap_err().code, "assetIdentityConflict");
+        assert_eq!(assets.merge_assets(&a3.id, &conf.id, false, epoch(&a3.id), None).unwrap_err().code, "assetIdentityConflict");
+        assert_eq!(assets.merge_assets(&conf.id, &a3.id, false, epoch(&conf.id), None).unwrap_err().code, "assetIdentityConflict");
         assert_eq!(
-            assets.link_transport_to_asset(&conf.id, &a3.transports[0].id).unwrap_err().code,
+            assets.link_transport_to_asset(&conf.id, &a3.transports[0].id, epoch(&conf.id)).unwrap_err().code,
             "assetIdentityConflict"
         );
         // Forced merge keeps conflicting
-        let still_conf = assets.merge_assets(&a3.id, &conf.id, true).unwrap();
+        let still_conf = assets.merge_assets(&a3.id, &conf.id, true, epoch(&a3.id), None).unwrap();
         assert_eq!(still_conf.os_source, "conflicting");
     }
 

@@ -194,7 +194,7 @@ function openDeleteAssetModal(asset: ManagedAsset, cb: AssetsPanelCallbacks): vo
     detachBtn.disabled = true;
     deleteBtn.disabled = true;
     try {
-      await assetApi.deleteAsset(asset.id, mode);
+      await assetApi.deleteAsset(asset, mode);
       closeModal();
       cb.onFlash("ok", t("assets.deletedOk", { name: asset.displayName }));
       await cb.onRefresh();
@@ -204,7 +204,7 @@ function openDeleteAssetModal(asset: ManagedAsset, cb: AssetsPanelCallbacks): vo
         const choice = await promptBastionDependentRdpStrategy(asset.displayName, errMsg(err));
         if (!choice) return;
         try {
-          await assetApi.deleteAsset(asset.id, "delete", choice);
+          await assetApi.deleteAsset(asset, "delete", choice);
           cb.onFlash("ok", t("assets.deletedOk", { name: asset.displayName }));
           await cb.onRefresh();
         } catch (err2) {
@@ -247,9 +247,9 @@ function openDeleteAssetModal(asset: ManagedAsset, cb: AssetsPanelCallbacks): vo
   closeModal = showManagedModal(dlg);
 }
 
-async function runMergeFlow(targetId: string, sourceId: string, cb: AssetsPanelCallbacks): Promise<void> {
+async function runMergeFlow(target: ManagedAsset, source: ManagedAsset, cb: AssetsPanelCallbacks): Promise<void> {
   try {
-    await assetApi.mergeAssets(targetId, sourceId, false);
+    await assetApi.mergeAssets(target, source, false);
     cb.onFlash("ok", t("assets.mergedOk"));
     await cb.onRefresh();
   } catch (err) {
@@ -288,7 +288,7 @@ async function runMergeFlow(targetId: string, sourceId: string, cb: AssetsPanelC
     });
     if (!confirmed) return;
     try {
-      await assetApi.mergeAssets(targetId, sourceId, true);
+      await assetApi.mergeAssets(target, source, true);
       cb.onFlash("warn", t("assets.mergedConflict"));
       await cb.onRefresh();
     } catch (err2) {
@@ -302,6 +302,7 @@ export function renderAssetsWorkspaceCard(
   suggestions: AssetDuplicateSuggestion[],
   cb: AssetsPanelCallbacks,
 ): HTMLElement {
+  const assetsById = new Map(assets.map((a) => [a.id, a]));
   const suggestionNodes = suggestions.map((s) => {
     let mergeBtn: HTMLButtonElement | null = null;
     if (s.assetIds[0] && s.assetIds[1]) {
@@ -310,8 +311,8 @@ export function renderAssetsWorkspaceCard(
         : t("assets.mergeBtn");
       mergeBtn = el("button", { type: "button", className: "btn sm" }, btnLabel) as HTMLButtonElement;
       mergeBtn.addEventListener("click", async () => {
-        const a = s.assetIds[0];
-        const b = s.assetIds[1];
+        const a = assetsById.get(s.assetIds[0] ?? "");
+        const b = assetsById.get(s.assetIds[1] ?? "");
         if (!a || !b || !mergeBtn) return;
         mergeBtn.disabled = true;
         try {
@@ -396,7 +397,7 @@ export function renderAssetsWorkspaceCard(
                             btn.addEventListener("click", async () => {
                               btn.disabled = true;
                               try {
-                                await assetApi.setPrimaryTransport(asset.id, tr.id);
+                                await assetApi.setPrimaryTransport(asset, tr.id);
                                 cb.onFlash("ok", t("assets.primarySetOk", { label, kind: tr.transportKind.toUpperCase() }));
                                 await cb.onRefresh();
                               } catch (err) {
@@ -414,7 +415,7 @@ export function renderAssetsWorkspaceCard(
                               if (!splitBtn) return;
                               splitBtn.disabled = true;
                               try {
-                                await assetApi.splitTransport(tr.id);
+                                await assetApi.splitTransport(asset, tr.id);
                                 cb.onFlash("ok", t("assets.splitOk", { label }));
                                 await cb.onRefresh();
                               } catch (err) {
