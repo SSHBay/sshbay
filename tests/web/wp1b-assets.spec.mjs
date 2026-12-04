@@ -205,6 +205,13 @@ function createBackend(options = {}) {
         for (const k of ["displayName", "osDistro", "osVersion", "osBuild", "arch", "notes"]) {
           if (args[k] !== undefined) a[k] = args[k] || null;
         }
+        // Like the Rust side: a sent OS family on a changed or conflicting asset becomes user declared and advances the epoch.
+        if (args.osFamily !== undefined && (args.osFamily !== a.osFamily || a.osSource === "conflicting")) {
+          a.osFamily = args.osFamily;
+          a.osSource = "user_declared";
+          a.osVerifiedAt = null;
+          a.identityEpoch += 1;
+        }
         return a;
       }
       case "set_primary_asset_transport": {
@@ -412,6 +419,24 @@ test("WP-1b assets: editor, link and delete dialogs send identity epochs, keep e
     { assetId: "asset-ssh-1", mode: "delete", expectedIdentityEpoch: 2 },
     { assetId: "asset-ssh-1", mode: "delete", expectedIdentityEpoch: 2, dependentRdpAction: "detach" },
   ]);
+});
+
+test("WP-1b assets: saving a conflicting asset sends its unchanged OS family so the conflict resolves", async ({ page }) => {
+  test.setTimeout(60_000);
+  const be = createBackend();
+  be.assets[0].osSource = "conflicting";
+  await openWebAccess(page, be);
+  const panel = page.locator('[data-panel="unified-assets"]');
+  const winRow = panel.locator('tr[data-asset-id="asset-ssh-1"]');
+  await expect(winRow).toContainText("Conflicting");
+  await winRow.getByRole("button", { name: "Edit" }).click();
+  await expect(dialog(page).getByLabel("OS family")).toHaveValue("windows");
+  await dialog(page).getByRole("button", { name: "Save asset" }).click();
+  await expect(dialog(page)).toHaveCount(0);
+  const update = be.sent("update_asset_metadata").at(-1);
+  expect(update).toMatchObject({ assetId: "asset-ssh-1", expectedIdentityEpoch: 2, osFamily: "windows" });
+  await expect(winRow).toContainText("User declared");
+  await expect(winRow).not.toContainText("Conflicting");
 });
 
 test("WP-1b assets: merge needs a confirmation that names the survivor, conflict merge, split guidance, list errors", async ({ page }) => {

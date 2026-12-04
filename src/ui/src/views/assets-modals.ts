@@ -134,7 +134,8 @@ export function openAssetEditorModal(existing: ManagedAsset | null, cb: AssetsPa
           if (existing) {
             await assetApi.updateAssetMetadata(existing, {
               displayName,
-              ...(famSel.value !== existing.osFamily ? { osFamily: famSel.value } : {}),
+              // A conflicting asset is resolved by declaring its OS family, even when the family stays the same.
+              ...(famSel.value !== existing.osFamily || existing.osSource === "conflicting" ? { osFamily: famSel.value } : {}),
               osDistro: distroIn.value.trim(),
               osVersion: verIn.value.trim(),
               osBuild: buildIn.value.trim(),
