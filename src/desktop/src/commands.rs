@@ -145,11 +145,11 @@ pub async fn dispatch_command_with_origin(
                 notes: Option<String>, ssh_options: Option<crate::storage_v3::ServerSshOptions>,
             }
             let input: Input = parse_args(args)?;
-            let mut profile = state.store.add_server_with_direct(&input.display_name, &input.alias, input.direct)?;
-            if let Some(updated) = crate::storage_v3::apply_optional_server_extras(
-                state.store.db_path(), &profile.id, input.notes.as_deref(), input.ssh_options.as_ref(),
-            )? { profile = updated; }
-            profile = apply_initial_shell(&state.store, profile, input.interactive_shell)?;
+            let profile = crate::server_atomic::add_server_atomic(
+                state.store.db_path(), &input.display_name, &input.alias, input.direct,
+                input.notes.as_deref(), input.ssh_options.as_ref(),
+            )?;
+            let profile = apply_initial_shell(&state.store, profile, input.interactive_shell)?;
             if let Some(tag) = input.tag.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
                 let _ = state.prefs.set_tag(&profile.id, tag);
             }
@@ -175,12 +175,12 @@ pub async fn dispatch_command_with_origin(
             let mut imported = Vec::new();
             let mut skipped = Vec::new();
             for item in input.items {
-                match state.store.add_server_with_direct(&item.display_name, &item.alias, item.direct) {
-                    Ok(mut prof) => {
-                        if let Ok(Some(updated)) = crate::storage_v3::apply_optional_server_extras(
-                            state.store.db_path(), &prof.id, item.notes.as_deref(), item.ssh_options.as_ref(),
-                        ) { prof = updated; }
-                        prof = apply_initial_shell(&state.store, prof, item.interactive_shell)?;
+                match crate::server_atomic::add_server_atomic(
+                    state.store.db_path(), &item.display_name, &item.alias, item.direct,
+                    item.notes.as_deref(), item.ssh_options.as_ref(),
+                ) {
+                    Ok(prof) => {
+                        let prof = apply_initial_shell(&state.store, prof, item.interactive_shell)?;
                         if let Some(tag) = item.tag.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
                             let _ = state.prefs.set_tag(&prof.id, tag);
                         }

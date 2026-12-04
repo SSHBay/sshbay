@@ -314,22 +314,6 @@ pub fn set_server_notes(db_path: &Path, server_id: &str, notes: &str) -> AppResu
 
 pub use crate::asset_query::edit_server_atomic;
 
-pub fn apply_optional_server_extras(
-    db_path: &Path,
-    server_id: &str,
-    notes: Option<&str>,
-    ssh_options: Option<&ServerSshOptions>,
-) -> AppResult<Option<ServerProfile>> {
-    let mut latest = None;
-    if let Some(n) = notes {
-        latest = Some(set_server_notes(db_path, server_id, n)?);
-    }
-    if let Some(opts) = ssh_options {
-        latest = Some(set_server_ssh_options(db_path, server_id, opts)?);
-    }
-    Ok(latest)
-}
-
 pub fn get_meta_string(db_path: &Path, key: &str) -> AppResult<Option<String>> {
     let conn = open_hardened_connection(db_path)?;
     Ok(conn

@@ -5,7 +5,7 @@ pub use crate::storage_schema::{
     MetricMinute, RetentionStatus, ServerAccess, ServerProfile, VerifiedTarget,
 };
 use crate::asset_model::{
-    bind_or_check_target_fenced_on, create_asset_for_new_ssh_on, ensure_primary_transport_on,
+    bind_or_check_target_fenced_on, ensure_primary_transport_on,
     handle_dependent_rdp_on_server_delete, sync_ssh_transport_after_change_on,
     DependentRdpStrategy, ProbedOsMetadata,
 };
@@ -15,13 +15,10 @@ use crate::metrics_history::{
     run_retention_cleanup_days_on,
 };
 use crate::storage_backup::ManagedConn;
-use crate::storage_schema::{
-    map_server_row, validate_direct_opt, validate_profile_input, MAX_SERVERS,
-};
+use crate::storage_schema::{map_server_row, validate_direct_opt, validate_profile_input};
 use chrono::Utc;
 use rusqlite::{params, Connection, OptionalExtension};
 use std::path::{Path, PathBuf};
-use uuid::Uuid;
 
 pub struct Store {
     path: PathBuf,
@@ -79,34 +76,7 @@ impl Store {
         alias: &str,
         direct: Option<DirectSshConfig>,
     ) -> AppResult<ServerProfile> {
-        let (name, alias) = validate_profile_input(display_name, alias)?;
-        let direct = validate_direct_opt(direct)?;
-        let mut conn = self.conn()?;
-        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        let count: i64 = tx.query_row("SELECT COUNT(*) FROM servers", [], |r| r.get(0))?;
-        if count as usize >= MAX_SERVERS {
-            return Err(AppError::conflict("profileLimit", "The maximum number of registered servers (128) has been reached."));
-        }
-        let dup: Option<String> = tx
-            .query_row("SELECT id FROM servers WHERE lower(alias) = lower(?1)", params![&alias], |r| r.get(0))
-            .optional()?;
-        if dup.is_some() {
-            return Err(AppError::conflict("duplicateAlias", "This OpenSSH alias is already registered."));
-        }
-        let id = Uuid::new_v4().to_string();
-        let now = Utc::now().to_rfc3339();
-        tx.execute(
-            "INSERT INTO servers (id, display_name, alias, generation, policy_revision,
-              access_view, access_guided, access_shell,
-              direct_host, direct_user, direct_port, direct_identity_file, direct_proxy_jump, created_at, updated_at)
-             VALUES (?1, ?2, ?3, 1, 1, 1, 0, 0, ?4, ?5, ?6, ?7, ?8, ?9, ?9)",
-            params![&id, &name, &alias, direct.as_ref().map(|d| d.host.as_str()), direct.as_ref().map(|d| d.user.as_str()), direct.as_ref().map(|d| i64::from(d.port)), direct.as_ref().and_then(|d| d.identity_file.as_deref()), direct.as_ref().and_then(|d| d.proxy_jump.as_deref()), &now],
-        )?;
-        tx.execute("INSERT OR REPLACE INTO app_meta (key, value) VALUES ('seeded_default', '1')", [])?;
-        let created = Self::fetch_server_on(&tx, &id)?;
-        create_asset_for_new_ssh_on(&tx, &created, &now)?;
-        tx.commit()?;
-        Ok(created)
+        crate::server_atomic::add_server_atomic(&self.path, display_name, alias, direct, None, None)
     }
 
     pub fn edit_server(&self, id: &str, generation: i64, display_name: &str, alias: &str) -> AppResult<(ServerProfile, bool)> {

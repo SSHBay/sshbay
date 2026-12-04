@@ -1,13 +1,15 @@
-//! WP-1b review remediation tests: case-only alias edits, expected identity epoch guards,
-//! the fail-closed Web Access command policy, probe metadata handling, and Backup v2 identity conflicts.
+//! WP-1b review remediation tests: case-only alias edits, atomic server creation, expected identity
+//! epoch guards, the fail-closed Web Access command policy, probe metadata handling, and Backup v2
+//! identity conflicts.
 
 use serde_json::{json, Value};
 use sshbay_lib::asset_backup::import_assets_section;
-use sshbay_lib::asset_model::ProbedOsMetadata;
+use sshbay_lib::asset_model::{compute_ssh_target_hash_on, ProbedOsMetadata};
 use sshbay_lib::asset_store::AssetStore;
 use sshbay_lib::asset_target_bind::apply_probed_os_to_asset_on;
 use sshbay_lib::commands::dispatch_command_with_origin;
 use sshbay_lib::extensions::{CallerOrigin, ExtFuture, ExtensionContext, ExtensionDescriptor, SshbayExtension, WebAccessPolicy};
+use sshbay_lib::identity_store::{IdentityProfileInput, IdentityStore};
 use sshbay_lib::server_atomic::edit_server_atomic;
 use sshbay_lib::state::AppState;
 use sshbay_lib::storage::{ServerAccess, ServerProfile, Store, VerifiedTarget};
@@ -343,4 +345,67 @@ fn backup_import_never_folds_a_different_verified_identity_into_an_asset_silentl
             assert_eq!(after.os_source, "probe_verified", "skip mode leaves the existing asset as it was");
         }
     }
+}
+
+#[tokio::test]
+async fn add_server_with_a_rejected_field_leaves_no_server_or_asset_behind() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = app_state(dir.path(), vec![]);
+    let base = json!({ "displayName": "Web 01", "alias": "web-01" });
+    let cases = [
+        (json!({ "notes": "x".repeat(2001) }), "invalidNotes"),
+        (json!({ "sshOptions": { "keepaliveInterval": 3 } }), "invalidSshOptions"),
+        (json!({ "sshOptions": { "identityProfileId": "no-such-identity" } }), "invalidIdentityProfile"),
+    ];
+    for (extra, code) in cases {
+        assert_refused(run(&state, CallerOrigin::Desktop, "add_server", with(&base, extra)).await, 400, code, code);
+        assert!(state.store.list_servers().unwrap().is_empty(), "{code}: no half-created server");
+        assert!(state.asset_store.list_assets().unwrap().is_empty(), "{code}: no orphan asset");
+    }
+}
+
+#[tokio::test]
+async fn add_server_with_notes_and_an_identity_starts_at_the_first_generation() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = app_state(dir.path(), vec![]);
+    let identity = IdentityStore::open(state.store.db_path())
+        .unwrap()
+        .save(None, IdentityProfileInput {
+            name: "Deploy key".into(),
+            kind: "ssh".into(),
+            username: Some("deploy".into()),
+            domain: None,
+            identity_file: Some("~/.ssh/id_deploy".into()),
+            key_fingerprint: None,
+            auth_mode: None,
+        })
+        .unwrap();
+    let args = json!({ "displayName": "Web 01", "alias": "web-01", "notes": "Rack 4", "sshOptions": { "identityProfileId": identity.id } });
+    let created = run(&state, CallerOrigin::Desktop, "add_server", args).await.unwrap();
+    let server = state.store.get_server(created["id"].as_str().unwrap()).unwrap();
+    assert_eq!((server.generation, server.policy_revision), (1, 1), "creation is one change");
+    assert_eq!(server.notes.as_deref(), Some("Rack 4"));
+    assert_eq!(server.ssh_options.identity_profile_id.as_deref(), Some(identity.id.as_str()));
+    let asset = state.asset_store.get_asset_for_server(&server.id).unwrap();
+    assert_eq!(asset.identity_epoch, 1, "a new asset starts at the first identity epoch");
+    assert_eq!(asset.notes.as_deref(), Some("Rack 4"), "the new asset carries the server notes");
+    let conn = rusqlite::Connection::open(state.store.db_path()).unwrap();
+    assert_eq!(asset.transports[0].bound_target_hash, compute_ssh_target_hash_on(&conn, &server).unwrap());
+    assert_eq!(asset.transports[0].bound_generation, Some(1));
+}
+
+#[tokio::test]
+async fn import_servers_skips_an_item_whose_notes_are_rejected() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = app_state(dir.path(), vec![]);
+    let items = json!({ "items": [
+        { "displayName": "Good", "alias": "good", "notes": "Rack 1" },
+        { "displayName": "Bad", "alias": "bad", "notes": "x".repeat(2001) },
+    ] });
+    let out = run(&state, CallerOrigin::Desktop, "import_servers", items).await.unwrap();
+    assert_eq!(out["imported"].as_array().unwrap().len(), 1, "{out}");
+    assert_eq!(out["skipped"][0]["alias"], "bad", "{out}");
+    let servers = state.store.list_servers().unwrap();
+    assert_eq!(servers.len(), 1, "the rejected item is not created without its notes");
+    assert_eq!(state.asset_store.get_asset_for_server(&servers[0].id).unwrap().notes.as_deref(), Some("Rack 1"));
 }
