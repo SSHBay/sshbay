@@ -73,16 +73,19 @@ impl ActionManager {
     {
         let start_epoch = self.current_teardown_epoch();
         let db_path = self.store.db_path().to_path_buf();
+        // The last state stored under `fence`. A stop reason is recorded on top of it, so a helper
+        // result that was never stored (the fence failed, or the write did) never reaches the history.
+        let mut saved = op.clone();
         let mut unsaved = false;
         let mut noted_unknown = false;
         for _ in 0..120 {
             tokio::time::sleep(interval).await;
             if self.current_teardown_epoch() != start_epoch {
-                return self.stop_reconcile(op, "SSHBay closed its sessions before this change was confirmed. Check the server before you retry.");
+                return self.stop_reconcile(saved, "SSHBay closed its sessions before this change was confirmed. Check the server before you retry.");
             }
             match crate::asset_query::get_server_os_family(&db_path, &op.server_id) {
                 Ok(family) if family == "linux" => {}
-                Ok(_) => return self.stop_reconcile(op, "The server is no longer marked as Linux, so SSHBay stopped checking this change."),
+                Ok(_) => return self.stop_reconcile(saved, "The server is no longer marked as Linux, so SSHBay stopped checking this change."),
                 Err(e) => {
                     eprintln!("[reconcile] operation {} could not read the server platform: {}", op.id, e.code);
                     continue;
@@ -90,7 +93,7 @@ impl ActionManager {
             }
             match verify_collector_fence(&db_path, &fence) {
                 Ok(true) => {}
-                Ok(false) => return self.stop_reconcile(op, CHANGED_DURING_RECONCILE),
+                Ok(false) => return self.stop_reconcile(saved, CHANGED_DURING_RECONCILE),
                 Err(e) => {
                     eprintln!("[reconcile] operation {} could not check its server fence: {}", op.id, e.code);
                     continue;
@@ -131,8 +134,11 @@ impl ActionManager {
             }
             if unsaved {
                 match self.persist_operation_fenced(&op, Some(&fence)) {
-                    Ok(true) => unsaved = false,
-                    Ok(false) => return self.stop_reconcile(op, CHANGED_DURING_RECONCILE),
+                    Ok(true) => {
+                        saved = op.clone();
+                        unsaved = false;
+                    }
+                    Ok(false) => return self.stop_reconcile(saved, CHANGED_DURING_RECONCILE),
                     Err(e) => {
                         eprintln!("[reconcile] operation {} status not saved yet: {}", op.id, e.code);
                         continue;
@@ -153,7 +159,7 @@ impl ActionManager {
                 return;
             }
         }
-        self.stop_reconcile(op, "Reconciliation poll budget expired; verify status directly on host.");
+        self.stop_reconcile(saved, "Reconciliation poll budget expired; verify status directly on host.");
     }
 
     /// Records why polling stopped (only while the server still exists) and drops the reconciler.
@@ -250,6 +256,112 @@ mod tests {
     use super::*;
     use crate::storage_backup::TaskTracker;
     use std::sync::atomic::{AtomicBool, Ordering};
+
+    const MH: &str = "manifest-1";
+
+    struct Fixture {
+        _dir: tempfile::TempDir,
+        db: std::path::PathBuf,
+        store: Arc<crate::storage::Store>,
+        mgr: Arc<ActionManager>,
+        tracker: Arc<TaskTracker>,
+        server_id: String,
+        generation: i64,
+    }
+
+    /// A Linux server with one guided change waiting for its outcome, as `approve_plan` leaves it.
+    fn fixture() -> Fixture {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("control.sqlite3");
+        let store = Arc::new(crate::storage::Store::open(&db).unwrap());
+        let srv = store.add_server("Web", "web-1").unwrap();
+        set_asset_os(&db, &srv.id, "linux", "user_declared");
+        let (events, _) = tokio::sync::broadcast::channel(16);
+        let observations = Arc::new(crate::observations::ObservationManager::new(dir.path().to_path_buf(), store.clone(), events.clone()));
+        let mgr = Arc::new(ActionManager::new(dir.path().to_path_buf(), store.clone(), observations, events));
+        let tracker = Arc::new(TaskTracker::new());
+        mgr.set_tasks(tracker.clone());
+        let fx = Fixture { _dir: dir, db, store, mgr, tracker, server_id: srv.id, generation: srv.generation };
+        fx.mgr.persist_operation(&fx.op()).unwrap();
+        fx
+    }
+
+    fn set_asset_os(db: &std::path::Path, server_id: &str, family: &str, source: &str) {
+        rusqlite::Connection::open(db)
+            .unwrap()
+            .execute(
+                "UPDATE managed_assets SET os_family = ?1, os_source = ?2
+                 WHERE id = (SELECT asset_id FROM asset_transports WHERE ssh_server_id = ?3)",
+                rusqlite::params![family, source, server_id],
+            )
+            .unwrap();
+    }
+
+    impl Fixture {
+        fn op(&self) -> ChangeOperation {
+            ChangeOperation {
+                id: "op-1".into(),
+                plan_id: "plan-1".into(),
+                server_id: self.server_id.clone(),
+                generation: self.generation,
+                policy_revision: 0,
+                display_name: "Web".into(),
+                alias: "web-1".into(),
+                endpoint: "web-1:22".into(),
+                account: "ops".into(),
+                host_key: "hk".into(),
+                kind: "serviceRestart".into(),
+                targets: vec!["nginx.service".into()],
+                status: "verifying".into(),
+                updated_at: "2026-12-04T00:00:00Z".into(),
+                events: Vec::new(),
+            }
+        }
+
+        fn fence(&self) -> CollectorFence {
+            crate::collector_fence::capture_ssh_collector_fence(&self.db, &self.server_id, 1).unwrap()
+        }
+
+        async fn poll<F, Fut>(&self, status_of: F)
+        where
+            F: FnMut(Value) -> Fut,
+            Fut: Future<Output = AppResult<Value>>,
+        {
+            let target = VerifiedTarget { host_key: "hk".into(), machine_id: "mid".into(), account: "ops".into(), endpoint: "web-1:22".into() };
+            self.mgr.clone().poll_receipts(self.op(), &target, self.fence(), MH.into(), Duration::from_millis(1), status_of).await;
+        }
+
+        fn stored_op(&self) -> ChangeOperation {
+            let mut ops = self.mgr.list_operations(&self.server_id).unwrap();
+            assert_eq!(ops.len(), 1);
+            ops.remove(0)
+        }
+    }
+
+    fn receipt(status: &str, verified: bool) -> Value {
+        json!({ "protocol": 1, "ok": true, "machineId": "mid", "operationId": "op-1", "manifestHash": MH, "status": status, "verified": verified })
+    }
+
+    #[tokio::test]
+    async fn a_helper_result_the_fence_discarded_never_reaches_the_history() {
+        let fx = fixture();
+        let (store, sid, generation) = (fx.store.clone(), fx.server_id.clone(), fx.generation);
+        fx.poll(move |_req| {
+            // The profile moves to another target while the status call is in flight.
+            let _ = store.edit_server(&sid, generation, "Web", "web-2");
+            std::future::ready(Ok(receipt("completed", true)))
+        })
+        .await;
+
+        let op = fx.stored_op();
+        assert_eq!(op.status, "outcomeUnknown");
+        assert!(
+            op.events.iter().all(|e| e.status != "succeeded" && e.detail != "Verification passed."),
+            "a result read under a changed target must not be recorded: {:?}",
+            op.events
+        );
+        assert_eq!(op.events.last().map(|e| e.detail.as_str()), Some(CHANGED_DURING_RECONCILE));
+    }
 
     struct DropFlag(Arc<AtomicBool>);
 
