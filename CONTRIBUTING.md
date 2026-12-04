@@ -33,7 +33,7 @@ Changes violating [SECURITY.md](SECURITY.md) will not be accepted:
 2. Never modify `~/.ssh/config` or `~/.ssh/known_hosts` (direct OpenSSH profiles run via `-F none` + explicit flags and still enforce pinned `known_hosts`).
 3. Bind Web Access strictly to `127.0.0.1` with a rotatable 256-bit ephemeral token.
 4. Keep privileged server changes routed through the helper (`/usr/local/libexec/sshbay-action`, root-owned and allowlisted, protocol v1) after a two-step preview (`dry-run` manifest + explicit user approval). Operator actions (container, Compose, process and remote file changes) run as the SSH login user behind the per-server Interactive shell permission. A new change path of either kind needs an ADR in `docs/ARCHITECTURE_DECISIONS.md`.
-5. Preserve SQLite schema compatibility (`PRAGMA user_version` + idempotent additive migrations in `src/desktop/src/storage_schema.rs`).
+5. Preserve SQLite schema compatibility (`PRAGMA user_version` + idempotent additive migrations in `src/desktop/src/storage_schema.rs` and `src/desktop/src/storage_v4.rs`).
 
 ---
 
