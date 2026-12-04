@@ -18,7 +18,18 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
   - Progressive named-slot rendering (`createNamedSlotGroup`) with indeterminate `<progress>` indicators (`aria-busy`, `forced-colors: active`, and `prefers-reduced-motion: reduce` support) eliminating layout jumps during multi-step SSH connection tests, host diagnostics, and schedule/firewall inspections.
   - Minimal, provider-agnostic `contextualActions` / `renderContextualSlot` extension hook in `src/ui/src/ui-extensions.ts` across `error-notice`, `diagnostic-finding`, `workload-logs` (bounded & live stream), and `updates-summary` surfaces with full error isolation and zero extra DOM in standalone Open Source builds.
 
+### Changed
+- **Asset merge, split, link and delete require the identity epoch (`ADR-008`):** `merge_assets`, `split_asset_transport`, `link_asset_transport` and `delete_asset` take a mandatory `expectedIdentityEpoch` from the desktop app and from browser Web Access. A call without it fails with `400 invalidArguments`, and a call whose epoch no longer matches fails with `409 staleGeneration` before any write. The Unified Assets panel sends the epoch of the asset the operator saw.
+- **Security and helper docs match the code:** `SECURITY.md` and `README.md` name the four change kinds the root helper accepts. Both, and `CONTRIBUTING.md`, state that container, Compose, process and remote file actions run over SSH as the login user behind the Interactive shell permission, without the helper. A new Known limits section in `SECURITY.md` says that these operator actions do not appear in the Activity view and that an authenticated Web Access session can run them. Docs and the app say "no analytics, no crash reports" instead of "zero telemetry".
+
+### Fixed
+- **Unified Assets dialogs:** The merge dialog names the asset that stays before you confirm, and merge, link and delete errors show inside the open dialog instead of closing it.
+- **Asset and schema backup lists show load errors:** A failed list call shows an error banner with a Reload button instead of an empty list.
+- **Schema backup restore ends in a blocking exit step:** After a pre-v4 restore the dialog stays locked and ends in an Exit SSHBay step that calls the desktop-only `confirm_recovery_exit`, so nobody keeps working on the replaced database.
+- **German WP-1b strings:** Hard-coded Unified Assets, schema backup and error guidance strings moved to the English and German catalogs, which keep the same keys.
+
 ### Security
+- **Web Access fails closed:** Every core command has an explicit Web Access decision. A command without an `Allowed` decision, including unknown commands and extension commands the extension did not classify, returns `403 desktopOnlyCommand` over browser Web Access. `SshbayExtension::web_access_policy` replaces `is_desktop_only_command`: its default keeps a command desktop-only, and any extension `DesktopOnly` decision wins.
 - **Workspace Backup v2 import keeps access grants local (`ADR-008`):** An import never restores Guided actions or Interactive shell grants from the backup file. Servers that already exist keep their stored grants, new servers get the default grants, and the grant fields in the file are ignored.
 
 ## [0.1.3] - 2026-12-02
