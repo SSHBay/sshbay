@@ -6,7 +6,7 @@ pub use crate::action_types::{
     ProductionCapabilities, WorkloadChange, ADAPTER_VERSION, MAX_SERVICES,
 };
 use crate::action_types::{
-    build_operation, compute_manifest_hash, map_remote_status, parse_capabilities, push_op_event,
+    build_operation, capabilities_record, compute_manifest_hash, map_remote_status, push_op_event,
     str_vec, validate_targets,
 };
 use crate::error::{AppError, AppResult};
@@ -117,8 +117,10 @@ impl ActionManager {
         if crate::asset_query::get_server_os_family(self.store.db_path(), server_id).ok().as_deref() != Some("linux") {
             return None;
         }
-        let (binding, target, _, session_rev) = self.observations.verified_binding_with_rev(server_id).ok()?;
-        let fence = crate::collector_fence::capture_ssh_collector_fence(self.store.db_path(), server_id, session_rev).ok()?;
+        // CollectorFence Site 3: check the result against the fence this session connected under, so a
+        // profile change between connect and teardown discards it instead of passing a freshly read fence.
+        let (binding, target, fence) = self.observations.verified_session(server_id).ok()?;
+        let session_rev = fence.session_revision;
         if !force_refresh {
             let guard = self.caps_cache.lock().unwrap();
             if let Some(entry) = guard.get(server_id) {
@@ -134,23 +136,21 @@ impl ActionManager {
             }
         }
         let req = json!({ "protocol": 1, "verb": "capabilities", "machineId": target.machine_id });
-        let caps = match self.invoke_helper(&binding, &target, &req).await {
-            Ok(reply) => parse_capabilities(&reply, &target.machine_id),
-            Err(_) => None,
-        };
-        // CollectorFence Site 3: discard late capabilities if session disconnected or asset fence drifted.
+        let reply = self.invoke_helper(&binding, &target, &req).await;
+        let (caps, caps_json) = capabilities_record(&reply, &target.machine_id)?;
         if !self.observations.session_revision_matches(server_id, session_rev) {
             crate::collector_fence::log_fence_discard(
                 "capabilities_session", server_id, &fence.asset_id, fence.identity_epoch, fence.profile_generation, session_rev,
             );
             return None;
         }
-        let caps_json = match &caps {
-            Some(c) => serde_json::to_string(&json!({ "guidedHelper": true, "capabilityVersion": c.capability_version, "policyHash": c.policy_hash })).unwrap_or_else(|_| "{}".into()),
-            None => "{}".into(),
-        };
-        if !crate::collector_fence::update_transport_capabilities_fenced(self.store.db_path(), &fence, &caps_json).unwrap_or(false) {
-            return None;
+        match crate::collector_fence::update_transport_capabilities_fenced(self.store.db_path(), &fence, server_id, &caps_json) {
+            Ok(true) => {}
+            Ok(false) => return None,
+            Err(e) => {
+                eprintln!("[capabilities] could not store helper capabilities for server {server_id}: {}", e.code);
+                return None;
+            }
         }
         if !self.observations.session_revision_matches(server_id, session_rev) {
             return None;

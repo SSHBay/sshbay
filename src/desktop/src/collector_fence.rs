@@ -160,6 +160,7 @@ pub fn record_metric_minute_fenced(
 pub fn update_transport_capabilities_fenced(
     db_path: &Path,
     fence: &CollectorFence,
+    server_id: &str,
     capabilities_json: &str,
 ) -> AppResult<bool> {
     let mut conn = open_hardened_connection_v4(db_path)?;
@@ -167,7 +168,7 @@ pub fn update_transport_capabilities_fenced(
     if !verify_collector_fence_on(&tx, fence)? {
         log_fence_discard(
             "capabilities",
-            &fence.transport_id,
+            server_id,
             &fence.asset_id,
             fence.identity_epoch,
             fence.profile_generation,

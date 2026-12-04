@@ -2,7 +2,7 @@
 //! SQLite 1-minute rollup recording, and on-demand / post-action refresh.
 
 use crate::asset_query::{get_server_os_family, require_linux_server};
-use crate::collector_fence::capture_ssh_collector_fence;
+use crate::collector_fence::{capture_ssh_collector_fence, CollectorFence};
 use crate::collectors::{collect_workload_logs, WorkloadLogs};
 use crate::error::{AppError, AppResult};
 use crate::observations_poll::{poll_loop, probe_target_for_os};
@@ -103,17 +103,21 @@ impl ObservationManager {
     }
 
     pub fn verified_binding(&self, server_id: &str) -> AppResult<(SshAliasBinding, VerifiedTarget, String)> {
-        let (b, t, r, _) = self.verified_binding_with_rev(server_id)?;
-        Ok((b, t, r))
-    }
-
-    pub fn verified_binding_with_rev(&self, server_id: &str) -> AppResult<(SshAliasBinding, VerifiedTarget, String, u64)> {
         let guard = self.sessions.lock().unwrap();
         let sess = guard
             .get(server_id)
             .ok_or_else(|| AppError::unavailable("serverNotConnected", "Connect this server first."))?;
         let rev = sess.connection.revision.clone().unwrap_or_default();
-        Ok((sess.binding.clone(), sess.target.clone(), rev, sess.session_rev))
+        Ok((sess.binding.clone(), sess.target.clone(), rev))
+    }
+
+    /// Binding, target and the fence this session connected under, for collectors that write results back.
+    pub fn verified_session(&self, server_id: &str) -> AppResult<(SshAliasBinding, VerifiedTarget, CollectorFence)> {
+        let guard = self.sessions.lock().unwrap();
+        let sess = guard
+            .get(server_id)
+            .ok_or_else(|| AppError::unavailable("serverNotConnected", "Connect this server first."))?;
+        Ok((sess.binding.clone(), sess.target.clone(), sess.fence.clone()))
     }
 
     pub fn session_revision_matches(&self, server_id: &str, expected_rev: u64) -> bool {
@@ -262,6 +266,7 @@ impl ObservationManager {
         let gen = updated_profile.generation;
         let poller_args = (binding.clone(), target.clone(), wake_metrics.clone(), wake_workloads.clone(), wake_updates.clone());
         let (mgr, sid) = (self.clone(), server_id.to_string());
+        let session_fence = live_fence.clone();
         let spawn_poller = move || {
             can_poll_linux.then(move || {
                 let (b, t, wm, ww, wu) = poller_args;
@@ -292,6 +297,7 @@ impl ObservationManager {
             diag.remove(server_id);
             let session = LiveSession {
                 session_rev,
+                fence: session_fence,
                 binding,
                 target,
                 connection: conn,

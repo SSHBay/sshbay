@@ -215,6 +215,26 @@ pub fn parse_capabilities(reply: &Value, expected_machine: &str) -> Option<Produ
     Some(caps)
 }
 
+/// Capabilities parsed from a helper reply plus the transport record to store for it. A failed call
+/// returns `None`: an SSH timeout or a busy host says nothing about the helper, so the stored record stays.
+pub(crate) fn capabilities_record(
+    reply: &AppResult<Value>,
+    expected_machine: &str,
+) -> Option<(Option<ProductionCapabilities>, String)> {
+    let reply = reply.as_ref().ok()?;
+    let caps = parse_capabilities(reply, expected_machine);
+    let stored = match &caps {
+        Some(c) => serde_json::to_string(&json!({
+            "guidedHelper": true,
+            "capabilityVersion": c.capability_version,
+            "policyHash": c.policy_hash,
+        }))
+        .unwrap_or_else(|_| "{}".into()),
+        None => "{}".into(),
+    };
+    Some((caps, stored))
+}
+
 pub fn compute_manifest_hash(
     profile: &ServerProfile,
     target: &VerifiedTarget,
@@ -305,5 +325,16 @@ mod tests {
         assert!(validate_targets("packageUpdate", &twenty).is_ok());
         let twenty_one: Vec<String> = (0..21).map(|i| format!("pkg{i}")).collect();
         assert!(validate_targets("packageUpdate", &twenty_one).is_err());
+    }
+
+    #[test]
+    fn a_failed_capabilities_call_leaves_the_stored_record_alone() {
+        let failed: AppResult<Value> = Err(AppError::unavailable("sshTimeout", "The SSH command timed out."));
+        assert!(capabilities_record(&failed, "mid-1").is_none(), "a failed call must not overwrite stored capabilities");
+
+        let unusable: AppResult<Value> = Ok(json!({ "protocol": 1, "ok": true, "machineId": "mid-1" }));
+        let (caps, stored) = capabilities_record(&unusable, "mid-1").expect("a helper reply is recorded");
+        assert!(caps.is_none());
+        assert_eq!(stored, "{}");
     }
 }

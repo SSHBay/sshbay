@@ -1,5 +1,6 @@
 //! Shared types and ring-buffer helpers for `ObservationManager`.
 
+use crate::collector_fence::CollectorFence;
 use crate::collectors::{MetricsSample, UpdatesSample, WorkloadsSample};
 use crate::extensions::MetricAlertEvent;
 use crate::ssh::SshAliasBinding;
@@ -55,6 +56,8 @@ pub struct LiveServerSnapshot {
 
 pub(crate) struct LiveSession {
     pub(crate) session_rev: u64,
+    /// Fence captured when this session bound its target; late collector writes are checked against it.
+    pub(crate) fence: CollectorFence,
     pub(crate) binding: SshAliasBinding,
     pub(crate) target: VerifiedTarget,
     pub(crate) connection: ConnectionState,
@@ -123,9 +126,25 @@ mod tests {
         assert!(!needs_os_metadata("probe_verified", Some("ubuntu")), "verified details need no full probe");
     }
 
+    fn fence(rev: u64) -> CollectorFence {
+        CollectorFence {
+            asset_id: "a".into(),
+            identity_epoch: 1,
+            transport_id: "t".into(),
+            profile_generation: Some(1),
+            bound_target_hash: "0".repeat(64),
+            session_revision: rev,
+        }
+    }
+
     fn session(rev: u64) -> LiveSession {
+        session_with(rev, fence(rev))
+    }
+
+    fn session_with(rev: u64, fence: CollectorFence) -> LiveSession {
         LiveSession {
             session_rev: rev,
+            fence,
             binding: SshAliasBinding {
                 alias: "srv".into(),
                 host: "10.0.0.1".into(),
@@ -173,5 +192,27 @@ mod tests {
         let found = rx.recv_timeout(Duration::from_secs(5)).expect("poller ran");
         assert!(found, "the poller must never see the sessions map before its own session is in it");
         assert!(sessions.lock().unwrap().get("srv").is_some_and(|s| s.task.is_some()));
+    }
+
+    #[test]
+    fn a_session_hands_out_the_fence_it_connected_under() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("control.sqlite3");
+        let store = Arc::new(crate::storage::Store::open(&db).unwrap());
+        let srv = store.add_server("Web", "web-1").unwrap();
+        let connected = crate::collector_fence::capture_ssh_collector_fence(&db, &srv.id, 7).unwrap();
+        let (events, _) = tokio::sync::broadcast::channel(4);
+        let mgr = crate::observations::ObservationManager::new(dir.path().to_path_buf(), store.clone(), events);
+        install_live_session(&mgr.sessions, &srv.id, session_with(7, connected.clone()), || None);
+
+        // The profile moves to a new target before teardown reaches the session.
+        store.edit_server(&srv.id, srv.generation, "Web", "web-2").unwrap();
+
+        let (_, _, held) = mgr.verified_session(&srv.id).unwrap();
+        assert_eq!(held, connected, "collectors must check writes against the connect-time fence");
+        assert!(
+            !crate::collector_fence::verify_collector_fence(&db, &held).unwrap(),
+            "a write under the connect-time fence must be refused after the target changed"
+        );
     }
 }

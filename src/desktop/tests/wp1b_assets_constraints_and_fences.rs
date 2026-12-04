@@ -497,7 +497,7 @@ async fn scenario_15_collector_fence_discards_late_writes_across_sites_1_to_4() 
     assert!(!wrote_metric);
 
     // Site 3: update_transport_capabilities_fenced discards late capability update.
-    let wrote_caps = update_transport_capabilities_fenced(&db, &stale_fence, r#"{"guidedHelper":true}"#).unwrap();
+    let wrote_caps = update_transport_capabilities_fenced(&db, &stale_fence, &srv.id, r#"{"guidedHelper":true}"#).unwrap();
     assert!(!wrote_caps);
 
     // Site 4: save_checks_json_fenced & run_all_checks_with discard stale check writes.
