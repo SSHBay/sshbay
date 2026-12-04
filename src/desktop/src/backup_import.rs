@@ -103,6 +103,10 @@ pub fn import_workspace_backup_into(
     if fmt != BACKUP_FORMAT {
         return Err(AppError::bad_request("invalidBackup", "Unrecognized backup format (expected sshbay-workspace-backup)."));
     }
+    // Checked before any section writes, so a file past the limit changes nothing.
+    if let Some(aarr) = obj.get("assets").and_then(Value::as_array).filter(|_| sections.assets) {
+        crate::asset_backup::check_backup_asset_count(aarr)?;
+    }
 
     if sections.ui_and_thresholds {
         apply_ui_and_thresholds(prefs, db_path, obj);

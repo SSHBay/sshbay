@@ -1,13 +1,16 @@
 //! WP-1b review remediation: the Backup v2 assets section must match standalone assets
 //! unambiguously, skip ambiguous RDP names, keep repeated skip imports stable, never prune curated
-//! assets, keep current metadata for omitted or invalid fields, and never truncate an export.
+//! assets, keep current metadata for omitted or invalid fields, and never truncate an export or
+//! an import.
 
 use rusqlite::{params, Connection};
 use serde_json::{json, Value};
-use sshbay_lib::asset_backup::{export_assets_section, import_assets_section};
+use sshbay_lib::asset_backup::{export_assets_section, import_assets_section, MAX_BACKUP_ASSETS};
 use sshbay_lib::asset_store::AssetStore;
+use sshbay_lib::backup::{import_workspace_backup_selective, BackupSections};
 use sshbay_lib::rdp_store::RdpStore;
 use sshbay_lib::rdp_types::RdpProfileInput;
+use sshbay_lib::snippets::WorkspacePrefs;
 use sshbay_lib::storage::Store;
 use std::collections::HashMap;
 use std::path::Path;
@@ -161,4 +164,26 @@ fn asset_export_never_truncates_silently() {
     insert(1025, 4097);
     let err = export_assets_section(&db, &aliases, &names).expect_err("an export past the limit fails");
     assert_eq!(err.code, "backupAssetLimitExceeded");
+}
+
+#[test]
+fn asset_import_refuses_a_file_past_the_limit_instead_of_truncating_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("control.sqlite3");
+    let store = Store::open(&db).unwrap();
+    let entries: Vec<Value> = (0..=MAX_BACKUP_ASSETS).map(|i| json!({ "displayName": format!("Asset {i}") })).collect();
+
+    let err = import_assets_section(&db, &entries, false).expect_err("an import past the limit fails");
+    assert_eq!(err.code, "backupAssetLimitExceeded");
+    let raw = json!({
+        "format": "sshbay-workspace-backup",
+        "servers": [{ "displayName": "Web", "alias": "web-1" }],
+        "assets": entries,
+    });
+    let prefs = WorkspacePrefs::open(&db).unwrap();
+    let err = import_workspace_backup_selective(&store, &prefs, &db, raw, &BackupSections::all(), "skip")
+        .expect_err("a backup past the limit fails");
+    assert_eq!(err.code, "backupAssetLimitExceeded");
+    assert!(store.list_servers().unwrap().is_empty(), "the file is refused before any section writes");
+    assert!(AssetStore::open(&db).unwrap().list_assets().unwrap().is_empty());
 }

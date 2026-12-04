@@ -23,6 +23,17 @@ use uuid::Uuid;
 
 pub const MAX_BACKUP_ASSETS: usize = 4096;
 
+/// Refuses an `assets` array longer than an export writes, instead of importing only part of it.
+pub fn check_backup_asset_count(arr: &[Value]) -> AppResult<()> {
+    if arr.len() > MAX_BACKUP_ASSETS {
+        return Err(AppError::bad_request(
+            "backupAssetLimitExceeded",
+            format!("This backup lists more than {MAX_BACKUP_ASSETS} assets, more than one backup can hold. Leave the assets section out of this import."),
+        ));
+    }
+    Ok(())
+}
+
 pub fn export_assets_section(
     db_path: &Path,
     server_id_to_alias: &HashMap<&str, &str>,
@@ -158,6 +169,7 @@ pub fn import_assets_section(
     arr: &[Value],
     update_existing: bool,
 ) -> AppResult<(usize, usize, usize)> {
+    check_backup_asset_count(arr)?;
     let mut conn = open_hardened_connection_v4(db_path)?;
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
 
@@ -167,7 +179,7 @@ pub fn import_assets_section(
     let now = Utc::now().to_rfc3339();
     let (mut imported, mut updated, mut moved) = (0usize, 0usize, 0usize);
 
-    for entry in arr.iter().take(MAX_BACKUP_ASSETS) {
+    for entry in arr {
         let Some(obj) = entry.as_object() else { continue };
         let Ok(name) = validate_asset_display_name(
             obj.get("displayName").and_then(Value::as_str).unwrap_or(""),
