@@ -18,6 +18,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
   - Progressive named-slot rendering (`createNamedSlotGroup`) with indeterminate `<progress>` indicators (`aria-busy`, `forced-colors: active`, and `prefers-reduced-motion: reduce` support) eliminating layout jumps during multi-step SSH connection tests, host diagnostics, and schedule/firewall inspections.
   - Minimal, provider-agnostic `contextualActions` / `renderContextualSlot` extension hook in `src/ui/src/ui-extensions.ts` across `error-notice`, `diagnostic-finding`, `workload-logs` (bounded & live stream), and `updates-summary` surfaces with full error isolation and zero extra DOM in standalone Open Source builds.
 
+### Security
+- **Workspace Backup v2 import keeps access grants local (`ADR-008`):** An import never restores Guided actions or Interactive shell grants from the backup file. Servers that already exist keep their stored grants, new servers get the default grants, and the grant fields in the file are ignored.
+
 ## [0.1.3] - 2026-12-02
 
 ### Added
