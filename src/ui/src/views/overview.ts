@@ -45,13 +45,13 @@ export function renderOverviewView(
     const conn = snapshot.connection;
     const connected = conn.state === "connected";
     // Connected non-Linux or conflicting assets skip Linux collectors, so no metrics will ever arrive.
-    const noCollectors = connected && Boolean(conn.diagnosticDetail)
+    const noCollectors = connected
       && (conn.diagnostic === "unsupportedPlatform" || conn.diagnostic === "assetIdentityConflict");
     let title: string;
     let detailText: string;
     if (noCollectors) {
       title = t("overview.noMetricsTitle");
-      detailText = conn.diagnosticDetail ?? "";
+      detailText = conn.diagnosticDetail || t("overview.noMetricsDesc");
     } else if (connected) {
       title = t("overview.collectingTitle");
       detailText = t("overview.collectingDesc");

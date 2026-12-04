@@ -72,6 +72,7 @@ export const EN_WP1B_STRINGS: Record<string, string> = {
   "overview.disconnectedTitle": "Server disconnected",
   "overview.disconnectedDesc": "Click Connect in the top bar to start live monitoring.",
   "overview.noMetricsTitle": "Connected, live metrics unavailable",
+  "overview.noMetricsDesc": "SSHBay does not run its Linux metric collectors on this asset, because it is not a Linux system or its identity is in conflict. Terminal and SSH tunnels still work.",
   "err.act.openAssets": "Open Unified Assets",
   "err.act.openFleet": "Open All servers",
   "err.wp1b.loopbackRdp.why": "This RDP profile points at a loopback address (127.0.0.1, ::1 or localhost) and has no SSH bastion, so a launch would connect to this computer.",

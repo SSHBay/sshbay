@@ -696,6 +696,20 @@ test("WP-1b overview explains missing metrics for a connected non-Linux asset", 
   await expect(page.locator("#unified-assets-card")).toBeFocused();
 });
 
+test("WP-1b overview explains missing metrics even when the backend sends no detail text", async ({ page }) => {
+  test.setTimeout(60_000);
+  const be = createBackend({ connection: { state: "connected", revision: "r1", diagnostic: "assetIdentityConflict", diagnosticDetail: null } });
+  await openWebAccess(page, be);
+  await page.locator("main").getByRole("button", { name: "Open", exact: true }).first().click();
+  const state = page.locator('[data-overview-state="no-collectors"]');
+  await expect(state).toContainText("Connected, live metrics unavailable");
+  await expect(state).toContainText("SSHBay does not run its Linux metric collectors on this asset");
+  await expect(page.getByText("Collecting first metrics...")).toHaveCount(0);
+  await expectAccessible(page, "overview no-collectors fallback");
+  await state.getByRole("button", { name: "Open Unified Assets" }).click();
+  await expect(page.locator("#unified-assets-card")).toBeFocused();
+});
+
 test("WP-1b de locale: assets, merge dialog and schema backups render German text", async ({ page }) => {
   test.setTimeout(90_000);
   const be = createBackend({ locale: "de" });

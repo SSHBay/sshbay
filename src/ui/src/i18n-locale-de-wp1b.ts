@@ -72,6 +72,7 @@ export const DE_WP1B_STRINGS: Record<string, string> = {
   "overview.disconnectedTitle": "Server getrennt",
   "overview.disconnectedDesc": "Klicke oben auf Verbinden, um das Live-Monitoring zu starten.",
   "overview.noMetricsTitle": "Verbunden, Live-Metriken nicht verfügbar",
+  "overview.noMetricsDesc": "SSHBay sammelt auf diesem Asset keine Live-Metriken, weil es kein Linux-System ist oder seine Identität im Konflikt steht. Terminal und SSH-Tunnel funktionieren weiterhin.",
   "err.act.openAssets": "Einheitliche Assets öffnen",
   "err.act.openFleet": "Alle Server öffnen",
   "err.wp1b.loopbackRdp.why": "Dieses RDP-Profil zeigt auf eine Loopback-Adresse (127.0.0.1, ::1 oder localhost) und hat keine SSH-Bastion. Ein Start würde sich also mit diesem Computer verbinden.",
