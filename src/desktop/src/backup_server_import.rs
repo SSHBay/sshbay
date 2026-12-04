@@ -5,8 +5,8 @@ use crate::backup::BackupSections;
 use crate::backup_import::WorkspaceBackupImportResult;
 use crate::snippets::WorkspacePrefs;
 use crate::ssh_discovery::DirectSshConfig;
-use crate::storage::{ServerAccess, Store};
-use crate::storage_v3::{set_server_notes, set_server_ssh_options, ServerSshOptions};
+use crate::storage::{ServerAccess, ServerProfile, Store};
+use crate::storage_v3::{set_server_notes, set_server_ssh_options, validate_server_ssh_options, ServerSshOptions};
 use serde_json::{Map, Value};
 use std::collections::HashMap;
 use std::path::Path;
@@ -39,7 +39,7 @@ pub(crate) fn import_servers_block(
             if sections.servers && update_existing {
                 if let Ok(cur) = store.get_server(&existing_id) {
                     if let Ok((updated, _)) = store.edit_server_with_direct(&cur.id, cur.generation, display_name, alias, direct) {
-                        apply_server_meta(store, prefs, db_path, &updated.id, updated.generation, updated.policy_revision, eobj, ident_map);
+                        apply_server_meta(store, prefs, db_path, &updated, Some(cur.generation), eobj, ident_map);
                         res.servers_updated += 1;
                     }
                 }
@@ -51,7 +51,7 @@ pub(crate) fn import_servers_block(
             match store.add_server_with_direct(display_name, alias, direct) {
                 Ok(saved) => {
                     res.servers_imported += 1;
-                    apply_server_meta(store, prefs, db_path, &saved.id, saved.generation, saved.policy_revision, eobj, ident_map);
+                    apply_server_meta(store, prefs, db_path, &saved, None, eobj, ident_map);
                     alias_to_id.insert(saved.alias.to_ascii_lowercase(), saved.id.clone());
                     saved.id
                 }
@@ -86,38 +86,95 @@ pub(crate) fn import_servers_block(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+/// Applies a backup entry's notes, tag, SSH options and access to `server`. `prior_generation` is
+/// the generation the server had before this import touched it (`None` when the import created
+/// it). When the import ends on another generation, the backup's grants were never given for
+/// this target, so guided actions and the interactive shell stay off.
 fn apply_server_meta(
     store: &Store,
     prefs: &WorkspacePrefs,
     db_path: &Path,
-    server_id: &str,
-    mut generation: i64,
-    mut policy_revision: i64,
+    server: &ServerProfile,
+    prior_generation: Option<i64>,
     eobj: &Map<String, Value>,
     ident_map: &HashMap<(String, String), String>,
 ) {
     if let Some(notes) = eobj.get("notes").and_then(Value::as_str) {
-        let _ = set_server_notes(db_path, server_id, notes);
+        let _ = set_server_notes(db_path, &server.id, notes);
     }
     if let Some(tag) = eobj.get("tag").and_then(Value::as_str) {
         if !tag.trim().is_empty() {
-            let _ = prefs.set_tag(server_id, tag);
+            let _ = prefs.set_tag(&server.id, tag);
         }
     }
+    let (mut generation, mut policy_revision) = (server.generation, server.policy_revision);
     if let Some(so) = eobj.get("sshOptions").and_then(Value::as_object) {
-        let mut opts: ServerSshOptions = serde_json::from_value(Value::Object(so.clone())).unwrap_or_default();
-        if let Some(iname) = so.get("identityProfileName").and_then(Value::as_str) {
-            opts.identity_profile_id = ident_map.get(&("ssh".into(), iname.trim().to_ascii_lowercase())).cloned();
-        }
-        if let Ok(updated) = set_server_ssh_options(db_path, server_id, &opts) {
+        let opts = merge_ssh_options(&server.ssh_options, so, ident_map);
+        if let Ok(updated) = set_server_ssh_options(db_path, &server.id, &opts) {
             generation = updated.generation;
             policy_revision = updated.policy_revision;
         }
     }
     if let Some(acc_val) = eobj.get("access") {
-        if let Ok(acc) = serde_json::from_value::<ServerAccess>(acc_val.clone()) {
-            let _ = store.set_access(server_id, generation, policy_revision, acc);
+        if let Ok(mut acc) = serde_json::from_value::<ServerAccess>(acc_val.clone()) {
+            if prior_generation != Some(generation) {
+                acc.guided_actions = false;
+                acc.interactive_shell = false;
+            }
+            let _ = store.set_access(&server.id, generation, policy_revision, acc);
         }
+    }
+}
+
+/// Overlays each backup field on `current` that passes validation on its own; a malformed or
+/// invalid field, or an omitted one, keeps the current value. The identity profile resolves by
+/// name only: a raw `identityProfileId` in the file is never used, and an unknown name keeps the
+/// current identity.
+fn merge_ssh_options(
+    current: &ServerSshOptions,
+    so: &Map<String, Value>,
+    ident_map: &HashMap<(String, String), String>,
+) -> ServerSshOptions {
+    let mut opts = current.clone();
+    if let Some(v) = so.get("closeOnExit").and_then(Value::as_str) {
+        overlay(&mut opts, |o| o.close_on_exit = v.to_string());
+    }
+    if let Some(v) = so.get("keepaliveInterval").and_then(Value::as_u64).and_then(|n| u16::try_from(n).ok()) {
+        overlay(&mut opts, |o| o.keepalive_interval = v);
+    }
+    if let Some(v) = so.get("defaultRemoteDir").and_then(optional_text) {
+        overlay(&mut opts, |o| o.default_remote_dir = v.clone());
+    }
+    if let Some(v) = so.get("macAddress").and_then(optional_text) {
+        overlay(&mut opts, |o| o.mac_address = v.clone());
+    }
+    match so.get("identityProfileName") {
+        Some(Value::Null) => opts.identity_profile_id = None,
+        Some(Value::String(name)) => {
+            if let Some(id) = ident_map.get(&("ssh".into(), name.trim().to_ascii_lowercase())) {
+                opts.identity_profile_id = Some(id.clone());
+            }
+        }
+        _ => {}
+    }
+    opts
+}
+
+/// Applies `apply` to `opts` when the field it sets is valid; the validator checks every field
+/// independently, so a default base isolates the one field.
+fn overlay(opts: &mut ServerSshOptions, apply: impl Fn(&mut ServerSshOptions)) {
+    let mut probe = ServerSshOptions::default();
+    apply(&mut probe);
+    if validate_server_ssh_options(&probe).is_ok() {
+        apply(opts);
+    }
+}
+
+/// A string sets the field, `null` clears it, any other type is malformed.
+fn optional_text(v: &Value) -> Option<Option<String>> {
+    match v {
+        Value::Null => Some(None),
+        Value::String(s) => Some(Some(s.clone())),
+        _ => None,
     }
 }

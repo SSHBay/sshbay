@@ -85,21 +85,19 @@ pub async fn dispatch_tools(state: Arc<AppState>, cmd: &str, args: Value) -> Opt
             } else {
                 (args, backup::BackupSections::all(), "skip".to_string())
             };
-            let res = backup::import_workspace_backup_selective(&state.store, &state.prefs, db_path, raw_backup, &sections, &conflict_mode)
-                .map(|r| {
-                    if conflict_mode.eq_ignore_ascii_case("update")
-                        && (r.servers_updated > 0 || r.identities_updated > 0 || r.rdp_profiles_updated > 0 || r.assets_updated > 0)
-                    {
-                        state.teardown_all_sessions("backup-import-update");
-                    }
-                    state.emit("fleet-changed", json!({}));
-                    state.emit("assets-changed", json!({}));
-                    state.emit("identities-changed", json!({}));
-                    state.emit("rdp-profiles-changed", json!({}));
-                    state.emit("snippets-changed", json!({}));
-                    serde_json::to_value(r).unwrap_or(Value::Null)
-                });
-            Some(res)
+            let mut res = backup::WorkspaceBackupImportResult::default();
+            let outcome =
+                backup::import_workspace_backup_into(&state.store, &state.prefs, db_path, raw_backup, &sections, &conflict_mode, &mut res);
+            // A failing later section does not undo what the earlier sections committed.
+            if res.changed_live_targets() {
+                state.teardown_all_sessions("backup-import");
+            }
+            state.emit("fleet-changed", json!({}));
+            state.emit("assets-changed", json!({}));
+            state.emit("identities-changed", json!({}));
+            state.emit("rdp-profiles-changed", json!({}));
+            state.emit("snippets-changed", json!({}));
+            Some(outcome.map(|()| serde_json::to_value(res).unwrap_or(Value::Null)))
         }
         "get_ui_prefs" => Some(read_ui_prefs_json(state.store.db_path())),
         "set_ui_prefs" => {

@@ -14,7 +14,7 @@ use std::collections::HashMap;
 use std::path::Path;
 
 pub use crate::backup_import::{
-    import_rdp_catalog, import_snippets_catalog, import_workspace_backup,
+    import_rdp_catalog, import_snippets_catalog, import_workspace_backup, import_workspace_backup_into,
     import_workspace_backup_selective, WorkspaceBackupImportResult,
 };
 

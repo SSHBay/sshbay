@@ -42,7 +42,22 @@ pub struct WorkspaceBackupImportResult {
     pub assets_imported: usize,
     #[serde(default)]
     pub assets_updated: usize,
+    /// Profiles the assets section moved from one asset to another.
+    #[serde(default)]
+    pub transports_moved: usize,
     pub stripped_secret_fields: usize,
+}
+
+impl WorkspaceBackupImportResult {
+    /// Whether the import changed a server target, an identity, an RDP profile or an asset
+    /// grouping that live sessions may be using, so the caller must tear them down.
+    pub fn changed_live_targets(&self) -> bool {
+        self.servers_updated > 0
+            || self.identities_updated > 0
+            || self.rdp_profiles_updated > 0
+            || self.assets_updated > 0
+            || self.transports_moved > 0
+    }
 }
 
 pub fn import_workspace_backup(
@@ -62,8 +77,24 @@ pub fn import_workspace_backup_selective(
     sections: &BackupSections,
     conflict_mode: &str,
 ) -> AppResult<WorkspaceBackupImportResult> {
-    let update_existing = conflict_mode.eq_ignore_ascii_case("update");
     let mut res = WorkspaceBackupImportResult::default();
+    import_workspace_backup_into(store, prefs, db_path, raw, sections, conflict_mode, &mut res)?;
+    Ok(res)
+}
+
+/// Runs the selective import into `res`. Sections commit one after another, so after an error
+/// `res` still counts what the earlier sections committed and the caller can tear down sessions.
+#[allow(clippy::too_many_arguments)]
+pub fn import_workspace_backup_into(
+    store: &Store,
+    prefs: &WorkspacePrefs,
+    db_path: &Path,
+    raw: Value,
+    sections: &BackupSections,
+    conflict_mode: &str,
+    res: &mut WorkspaceBackupImportResult,
+) -> AppResult<()> {
+    let update_existing = conflict_mode.eq_ignore_ascii_case("update");
     let clean = strip_secrets_recursive(raw, &mut res.stripped_secret_fields);
     let obj = clean
         .as_object()
@@ -80,7 +111,7 @@ pub fn import_workspace_backup_selective(
     let id_store = IdentityStore::open(db_path)?;
     if sections.identities {
         if let Some(arr) = obj.get("identities").and_then(Value::as_array) {
-            import_identities(&id_store, arr, update_existing, &mut res);
+            import_identities(&id_store, arr, update_existing, res);
         }
     }
     let ident_map: HashMap<(String, String), String> = id_store
@@ -99,7 +130,7 @@ pub fn import_workspace_backup_selective(
         if let Some(arr) = obj.get("servers").and_then(Value::as_array) {
             crate::backup_server_import::import_servers_block(
                 store, prefs, db_path, arr, sections, update_existing,
-                &ident_map, &mut alias_to_id, &mut res,
+                &ident_map, &mut alias_to_id, res,
             );
         }
     }
@@ -128,13 +159,14 @@ pub fn import_workspace_backup_selective(
 
     if sections.assets {
         if let Some(aarr) = obj.get("assets").and_then(Value::as_array) {
-            let (imp, upd) = crate::asset_backup::import_assets_section(db_path, aarr, update_existing)?;
+            let (imp, upd, moved) = crate::asset_backup::import_assets_section(db_path, aarr, update_existing)?;
             res.assets_imported = imp;
             res.assets_updated = upd;
+            res.transports_moved = moved;
         }
     }
 
-    Ok(res)
+    Ok(())
 }
 
 pub fn import_snippets_catalog(
@@ -317,9 +349,11 @@ fn import_rdp_array(
             },
             None => None,
         };
-        if let Some(iname) = robj.get("identityProfileName").and_then(Value::as_str) {
-            input.identity_profile_id = ident_map.get(&("rdp".into(), iname.trim().to_ascii_lowercase())).cloned();
-        }
+        // Identity profiles resolve by name only; a raw id from the file is never used.
+        input.identity_profile_id = robj
+            .get("identityProfileName")
+            .and_then(Value::as_str)
+            .and_then(|iname| ident_map.get(&("rdp".into(), iname.trim().to_ascii_lowercase())).cloned());
         let key = input.name.trim().to_ascii_lowercase();
         if let Some(existing_id) = existing.get(&key) {
             if update_existing && rdp_store.save_profile(Some(existing_id), input).is_ok() {

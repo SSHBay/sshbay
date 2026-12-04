@@ -65,12 +65,12 @@ pub fn export_assets_section(
 /// Handles `e2ee_sync` (`servers: false, assets: true, "skip"`): re-binds transports currently on
 /// 1:1 placeholder assets into the imported grouped asset, prunes empty 1:1 placeholders, stays
 /// idempotent on repeated `"skip"` runs, downgrades `probe_verified` -> `user_declared`, and resets
-/// `capabilities_json` to `'{}'`.
+/// `capabilities_json` to `'{}'`. Returns `(imported, updated, transports_moved)`.
 pub fn import_assets_section(
     db_path: &Path,
     arr: &[Value],
     update_existing: bool,
-) -> AppResult<(usize, usize)> {
+) -> AppResult<(usize, usize, usize)> {
     let mut conn = open_hardened_connection_v4(db_path)?;
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
 
@@ -94,7 +94,7 @@ pub fn import_assets_section(
     };
 
     let now = Utc::now().to_rfc3339();
-    let (mut imported, mut updated) = (0usize, 0usize);
+    let (mut imported, mut updated, mut moved) = (0usize, 0usize, 0usize);
 
     for entry in arr.iter().take(MAX_BACKUP_ASSETS) {
         let Some(obj) = entry.as_object() else { continue };
@@ -210,6 +210,7 @@ pub fn import_assets_section(
         if has_internal_ssh_identity_conflict(&tx, &fetch_asset_on(&tx, &asset_id)?)? {
             mark_import_conflicting_on(&tx, &asset_id, &now)?;
         }
+        moved += rebind_count;
         if rebind_count > 0 && !created_new {
             tx.execute(
                 "UPDATE managed_assets SET identity_epoch = identity_epoch + 1, updated_at = ?1 WHERE id = ?2",
@@ -240,5 +241,5 @@ pub fn import_assets_section(
     }
 
     tx.commit()?;
-    Ok((imported, updated))
+    Ok((imported, updated, moved))
 }
