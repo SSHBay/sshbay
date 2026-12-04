@@ -136,6 +136,8 @@ export function renderActiveView(ctx: RouterContext, act: RouterActions): HTMLEl
           onRefresh: async () => {
             await Promise.all([act.loadFleet(), loadRdpStateOp(ctx), loadAssetsStateOp(ctx)]);
             act.renderBody();
+            // The panel shows the load error; throwing lets the caller report "saved, but not reloaded".
+            if (ctx.assetsLoadError) throw new Error(ctx.assetsLoadError);
           },
           onFlash: act.flash,
         }),
@@ -184,6 +186,7 @@ export function renderActiveView(ctx: RouterContext, act: RouterActions): HTMLEl
           onRefresh: async () => {
             await loadSchemaBackupsOp(ctx);
             act.renderBody();
+            if (ctx.schemaBackupsLoadError) throw new Error(ctx.schemaBackupsLoadError);
           },
           onFlash: act.flash,
         }),

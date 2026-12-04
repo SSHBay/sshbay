@@ -87,8 +87,11 @@ function openDeleteBackupModal(bak: SchemaBackupInfo, cb: SchemaBackupCallbacks)
       refreshErr = err;
     }
     closeModal();
-    cb.onFlash("ok", t("schemaBackups.deletedOk", { filename: bak.filename }));
-    if (refreshErr) cb.onFlash("err", errMsg(refreshErr), refreshErr);
+    if (refreshErr) {
+      cb.onFlash("warn", t("schemaBackups.deletedReloadFailed", { filename: bak.filename, message: errMsg(refreshErr) }), refreshErr);
+    } else {
+      cb.onFlash("ok", t("schemaBackups.deletedOk", { filename: bak.filename }));
+    }
   });
   d.foot.append(cancelBtn, confirmBtn);
   closeModal = showManagedModal(d.dlg, { describedBy: "schema-bak-del-desc", fallbackFocus: [`#${SECTION_ID}`] });
@@ -278,8 +281,8 @@ export function renderSchemaBackupsSection(
     reloadBtn.disabled = true;
     try {
       await cb.onRefresh();
-    } catch (err) {
-      cb.onFlash("err", errMsg(err), err);
+    } catch {
+      // A failed reload re-renders this banner with the new error, so no second notice is needed.
     } finally {
       reloadBtn.disabled = false;
     }

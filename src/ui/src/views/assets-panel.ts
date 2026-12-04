@@ -235,8 +235,8 @@ export function renderAssetsWorkspaceCard(
     reloadBtn.disabled = true;
     try {
       await cb.onRefresh();
-    } catch (err) {
-      cb.onFlash("err", errMsg(err), err);
+    } catch {
+      // A failed reload re-renders this banner with the new error, so no second notice is needed.
     } finally {
       reloadBtn.disabled = false;
     }

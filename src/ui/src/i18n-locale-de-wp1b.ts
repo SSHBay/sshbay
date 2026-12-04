@@ -32,6 +32,7 @@ export const DE_WP1B_STRINGS: Record<string, string> = {
   "schemaBackups.sizeKiB": "{value} KiB",
   "schemaBackups.sizeMiB": "{value} MiB",
   "schemaBackups.sizeGiB": "{value} GiB",
+  "schemaBackups.deletedReloadFailed": "{filename} gelöscht, aber die Backup-Liste konnte nicht neu geladen werden: {message}",
   "schemaBackups.deletePreDowngradeWarn": "Dieses Sicherheits-Backup enthält deine v4-Daten vom Stand vor der Downgrade-Wiederherstellung, also auch alle Änderungen nach dem v4-Upgrade. Diese Änderungen wurden nicht übernommen. Lösche es nur, wenn du sie nicht mehr brauchst.",
   "schemaBackups.restoreRunning": "Der Snapshot wird wiederhergestellt. Lass dieses Fenster offen, bis SSHBay das Ergebnis meldet.",
   "schemaBackups.restoreDoneTitle": "Datenbank wiederhergestellt",

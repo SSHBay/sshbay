@@ -439,6 +439,37 @@ test("WP-1b assets: saving a conflicting asset sends its unchanged OS family so 
   await expect(winRow).not.toContainText("Conflicting");
 });
 
+test("WP-1b assets: a failed list reload after a change warns instead of reporting plain success", async ({ page }) => {
+  test.setTimeout(60_000);
+  const be = createBackend();
+  await openWebAccess(page, be);
+  const panel = page.locator('[data-panel="unified-assets"]');
+  const winRow = panel.locator('tr[data-asset-id="asset-ssh-1"]');
+  const reloadWarn = page.locator(".banner.warn", { hasText: "Saved, but the asset list could not be reloaded: Database is busy (mock)." });
+
+  // Dialog save: the change is stored, but the list reload fails.
+  await winRow.getByRole("button", { name: "Edit" }).click();
+  be.failAssets = true;
+  await dialog(page).getByRole("button", { name: "Save asset" }).click();
+  await expect(dialog(page)).toHaveCount(0);
+  await expect(reloadWarn).toBeVisible();
+  await expect(page.getByText("Updated asset Win Bastion Target.")).toHaveCount(0);
+  await expect(panel.locator('[data-asset-load-error="true"]')).toContainText("Database is busy (mock).");
+
+  // Inline row action: same warning, no success message.
+  await winRow.getByRole("button", { name: "Set primary win-ssh-alt (SSH)" }).click();
+  await expect.poll(() => be.sent("set_primary_asset_transport").length).toBe(1);
+  await expect(reloadWarn).toBeVisible();
+  await expect(page.getByText("Set win-ssh-alt as primary SSH transport.")).toHaveCount(0);
+
+  // Reload from the banner: the banner itself reports the error, so no second error notice appears.
+  const loadsBefore = be.sent("list_assets").length;
+  await panel.locator('[data-asset-load-error="true"]').getByRole("button", { name: "Reload" }).click();
+  await expect.poll(() => be.sent("list_assets").length).toBe(loadsBefore + 1);
+  await expect(page.locator(".banner.err", { hasText: "Database is busy (mock)." })).toHaveCount(1);
+  await expectAccessible(page, "asset reload warning");
+});
+
 test("WP-1b assets: merge needs a confirmation that names the survivor, conflict merge, split guidance, list errors", async ({ page }) => {
   test.setTimeout(120_000);
   const be = createBackend();
@@ -604,6 +635,24 @@ test("WP-1b schema backups on the desktop: delete warning, locked restore and bl
   await exitBtn.click();
   await expect.poll(() => be.sent("confirm_recovery_exit").length).toBe(2);
   expect(be.sent("restore_schema_backup")).toEqual([{ filename: preV4 }, { filename: preV4 }]);
+});
+
+test("WP-1b schema backups: a delete whose list reload fails shows one warning", async ({ page }) => {
+  test.setTimeout(60_000);
+  const be = createBackend();
+  await openDesktop(page, be);
+  await page.getByRole("button", { name: "Settings" }).click();
+  const bak = page.locator('[data-panel="schema-backups"]');
+  await bak.getByRole("button", { name: `Delete ${preDowngrade}` }).click();
+  be.failBackups = true;
+  await dialog(page).getByRole("button", { name: "Delete snapshot" }).click();
+  await expect(dialog(page)).toHaveCount(0);
+  await expect(page.locator(".banner.warn", {
+    hasText: `Deleted ${preDowngrade}, but the backup list could not be reloaded: Backup folder ACL check failed (mock).`,
+  })).toBeVisible();
+  await expect(page.getByText(`Deleted ${preDowngrade}.`, { exact: true })).toHaveCount(0);
+  await expect(page.locator(".banner.err", { hasText: "Backup folder ACL check failed (mock)." })).toHaveCount(1);
+  await expectAccessible(page, "schema backup delete reload warning");
 });
 
 test("WP-1b restore aborted after shutdown still requires Exit SSHBay", async ({ page }) => {
