@@ -31,8 +31,12 @@ impl ActionManager {
         if self.recovery_started() {
             return;
         }
+        // The entry goes in under the lock before the task can run, so a loop that ends at once
+        // (and removes its own entry) never leaves a stale one behind.
+        let mut running = self.reconcilers.lock().unwrap();
         let handle = tokio::spawn(fut);
-        self.reconcilers.lock().unwrap().insert(op_id, (server_id, handle.abort_handle()));
+        running.insert(op_id, (server_id, handle.abort_handle()));
+        drop(running);
         let tasks = self.tasks.lock().unwrap().clone();
         if let Some(tasks) = tasks {
             tasks.track_handle(handle);
@@ -446,6 +450,24 @@ mod tests {
         .await;
         assert!(finished.is_ok(), "a waiting reconciler must end as soon as recovery cancels background work");
         assert!(fx.stored_op().events.is_empty());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_reconciler_that_ends_at_once_leaves_no_entry_behind() {
+        let fx = fixture();
+        for round in 0..500 {
+            let op_id = format!("op-{round}");
+            let (done_tx, done_rx) = tokio::sync::oneshot::channel();
+            let mgr = fx.mgr.clone();
+            let own_id = op_id.clone();
+            // Like the real loop, the task drops its own entry when it ends.
+            fx.mgr.start_reconciler(op_id, "srv".into(), async move {
+                mgr.reconcilers.lock().unwrap().remove(&own_id);
+                let _ = done_tx.send(());
+            });
+            done_rx.await.unwrap();
+            assert!(fx.mgr.reconcilers.lock().unwrap().is_empty(), "round {round} left a stale reconciler entry");
+        }
     }
 
     struct DropFlag(Arc<AtomicBool>);
