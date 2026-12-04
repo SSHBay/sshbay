@@ -220,15 +220,8 @@ where
     }
     latest.revision += 1;
     let payload = serde_json::to_string(&latest).map_err(|e| AppError::internal(e.to_string()))?;
-    let persisted = crate::collector_fence::save_checks_json_fenced(
-        store.db_path(),
-        server_id,
-        &fence.asset_id,
-        fence.identity_epoch,
-        fence.profile_generation.unwrap_or(1),
-        Some(pre_checks_rev),
-        &payload,
-    )?;
+    let persisted =
+        crate::collector_fence::save_checks_json_fenced(store.db_path(), &fence, server_id, Some(pre_checks_rev), &payload)?;
     if !persisted {
         return read_checks(store, server_id);
     }

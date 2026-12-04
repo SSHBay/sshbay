@@ -87,8 +87,9 @@ pub fn verify_collector_fence(db_path: &Path, fence: &CollectorFence) -> AppResu
     verify_collector_fence_on(&conn, fence)
 }
 
-/// The fence still holds and its SSH transport is still bound to `server_id`.
-fn fence_holds_for_server_on(conn: &Connection, fence: &CollectorFence, server_id: &str) -> AppResult<bool> {
+/// The SSH generation `fence` was verified at, or `None` once the fence no longer holds or its
+/// transport is no longer bound to `server_id`. A holding SSH fence always carries its generation.
+fn fenced_ssh_generation_on(conn: &Connection, fence: &CollectorFence, server_id: &str) -> AppResult<Option<i64>> {
     let bound_sid: Option<String> = conn
         .query_row(
             "SELECT ssh_server_id FROM asset_transports WHERE id = ?1 AND transport_kind = 'ssh'",
@@ -97,7 +98,11 @@ fn fence_holds_for_server_on(conn: &Connection, fence: &CollectorFence, server_i
         )
         .optional()?
         .flatten();
-    Ok(bound_sid.as_deref() == Some(server_id) && verify_collector_fence_on(conn, fence)?)
+    if bound_sid.as_deref() == Some(server_id) && verify_collector_fence_on(conn, fence)? {
+        Ok(fence.profile_generation)
+    } else {
+        Ok(None)
+    }
 }
 
 /// Records a guided-change operation in one write transaction. With a fence the record needs the
@@ -117,7 +122,7 @@ pub fn save_operation_fenced(
     let mut conn = open_hardened_connection_v4(db_path)?;
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let current = match fence {
-        Some(f) => fence_holds_for_server_on(&tx, f, server_id)?,
+        Some(f) => fenced_ssh_generation_on(&tx, f, server_id)?.is_some(),
         None => tx
             .query_row("SELECT 1 FROM servers WHERE id = ?1", params![server_id], |r| r.get::<_, i64>(0))
             .optional()?
@@ -161,7 +166,7 @@ pub fn record_metric_minute_fenced(
 ) -> AppResult<bool> {
     let mut conn = open_hardened_connection_v4(db_path)?;
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    if !fence_holds_for_server_on(&tx, fence, server_id)? {
+    let Some(generation) = fenced_ssh_generation_on(&tx, fence, server_id)? else {
         log_fence_discard(
             "metrics_rollup",
             server_id,
@@ -171,8 +176,7 @@ pub fn record_metric_minute_fenced(
             fence.session_revision,
         );
         return Ok(false);
-    }
-    let generation = fence.profile_generation.unwrap_or(1);
+    };
     tx.execute(
         "INSERT INTO metric_rollups
          (server_id, generation, boot_id, bucket_at, samples, cpu, cpu_samples, memory, memory_samples, disk, disk_samples, uptime, uptime_samples)
@@ -224,34 +228,24 @@ pub fn update_transport_capabilities_fenced(
     Ok(true)
 }
 
+/// Stores a checks document while `fence` still holds for `server_id` and, when given, the stored
+/// document is still at `expected_checks_revision`. A missing document reads as revision 0, as
+/// `checks::read_checks` returns it; checks rows are only ever deleted together with their server,
+/// which fails the fence first. Checks run outside a live session, so their fence revision is 0.
 pub fn save_checks_json_fenced(
     db_path: &Path,
+    fence: &CollectorFence,
     server_id: &str,
-    expected_asset_id: &str,
-    expected_epoch: i64,
-    expected_generation: i64,
     expected_checks_revision: Option<i64>,
     payload: &str,
 ) -> AppResult<bool> {
     let mut conn = open_hardened_connection_v4(db_path)?;
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let live: Option<(String, i64, i64)> = tx
-        .query_row(
-            "SELECT a.id, a.identity_epoch, s.generation
-             FROM asset_transports t
-             JOIN managed_assets a ON a.id = t.asset_id
-             JOIN servers s ON s.id = t.ssh_server_id
-             WHERE t.ssh_server_id = ?1 AND t.transport_kind = 'ssh'",
-            params![server_id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-        )
-        .optional()?;
-    let Some((aid, epoch, gen)) = live else {
-        log_fence_discard("checks", server_id, expected_asset_id, expected_epoch, Some(expected_generation), 0);
-        return Ok(false);
+    let discard = |site: &str| {
+        log_fence_discard(site, server_id, &fence.asset_id, fence.identity_epoch, fence.profile_generation, fence.session_revision)
     };
-    if aid != expected_asset_id || epoch != expected_epoch || gen != expected_generation {
-        log_fence_discard("checks", server_id, expected_asset_id, expected_epoch, Some(expected_generation), 0);
+    if fenced_ssh_generation_on(&tx, fence, server_id)?.is_none() {
+        discard("checks");
         return Ok(false);
     }
     if let Some(exp_rev) = expected_checks_revision {
@@ -261,7 +255,7 @@ pub fn save_checks_json_fenced(
             .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
             .and_then(|v| v.get("revision").and_then(serde_json::Value::as_i64));
         if cur_rev.unwrap_or(0) != exp_rev {
-            log_fence_discard("checks_revision", server_id, expected_asset_id, expected_epoch, Some(expected_generation), 0);
+            discard("checks_revision");
             return Ok(false);
         }
     }

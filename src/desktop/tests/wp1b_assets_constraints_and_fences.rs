@@ -501,15 +501,7 @@ async fn scenario_15_collector_fence_discards_late_writes_across_sites_1_to_4() 
     assert!(!wrote_caps);
 
     // Site 4: save_checks_json_fenced & run_all_checks_with discard stale check writes.
-    let wrote_checks = save_checks_json_fenced(
-        &db,
-        &srv.id,
-        &stale_fence.asset_id,
-        stale_fence.identity_epoch,
-        stale_fence.profile_generation.unwrap(),
-        None,
-        r#"{"endpoints":[],"recovery":[]}"#,
-    ).unwrap();
+    let wrote_checks = save_checks_json_fenced(&db, &stale_fence, &srv.id, None, r#"{"endpoints":[],"recovery":[]}"#).unwrap();
     assert!(!wrote_checks);
 
     // Simulate retarget happening mid-HTTP-probe in run_all_checks_with.
@@ -541,29 +533,15 @@ async fn scenario_15_collector_fence_discards_late_writes_across_sites_1_to_4() 
     assert!(!record_metric_minute_fenced(&db, &live_fence_now, "other-server-id", "b1", "2026-12-01T00:00:00Z", Some(10.0), None, None, None).unwrap());
 
     // Site 4 rejects mismatched expected_checks_revision AND deleted checks_config row when expected_checks_revision > 0.
-    let wrote_bad_rev = save_checks_json_fenced(
-        &db,
-        &srv.id,
-        &live_fence_now.asset_id,
-        live_fence_now.identity_epoch,
-        live_fence_now.profile_generation.unwrap(),
-        Some(999),
-        r#"{"revision":1000,"endpoints":[],"recovery":[]}"#,
-    ).unwrap();
+    let wrote_bad_rev =
+        save_checks_json_fenced(&db, &live_fence_now, &srv.id, Some(999), r#"{"revision":1000,"endpoints":[],"recovery":[]}"#).unwrap();
     assert!(!wrote_bad_rev, "Mismatched checks_revision must be rejected");
     {
         let conn = open_hardened_connection_v4(&db).unwrap();
         conn.execute("DELETE FROM checks_config WHERE server_id = ?1", params![&srv.id]).unwrap();
     }
-    let wrote_deleted = save_checks_json_fenced(
-        &db,
-        &srv.id,
-        &live_fence_now.asset_id,
-        live_fence_now.identity_epoch,
-        live_fence_now.profile_generation.unwrap(),
-        Some(1),
-        r#"{"revision":2,"endpoints":[],"recovery":[]}"#,
-    ).unwrap();
+    let wrote_deleted =
+        save_checks_json_fenced(&db, &live_fence_now, &srv.id, Some(1), r#"{"revision":2,"endpoints":[],"recovery":[]}"#).unwrap();
     assert!(!wrote_deleted, "Deleted checks_config row must not be resurrected when expected_checks_revision > 0");
 }
 
