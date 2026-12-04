@@ -129,6 +129,12 @@ function mockState(options = {}) {
 
   return {
     calls,
+    /** When true, the extension status call fails with a generic internal error. */
+    failStatus: Boolean(options.failStatus),
+    /** Error body for a call the test made fail, or null. */
+    failure(cmd) {
+      return this.failStatus && cmd === "pro_get_status" ? { code: "internal", message: "Status unavailable." } : null;
+    },
     handle(cmd, args) {
       calls.push({ cmd, args });
       if (cmd === "list_fleet") return servers;
@@ -869,17 +875,18 @@ test("Pro view hero sentence follows the catalogue overrides: an Available overr
   await expect(page.locator(".main-inner .pill", { hasText: /available/i })).toHaveCount(1);
 });
 
-test("Settings edition group in the Pro edition, when pro_get_status fails, shows the Commercial pill and the license status row, and passes axe", async ({ page }) => {
+test("Settings edition group in the Pro edition, when the extension status call fails, shows the Commercial pill and the license status row, and passes axe", async ({ page }) => {
   const fs = await import("node:fs");
   const path = await import("node:path");
   const distDir = path.resolve(fileURLToPath(new URL("../../src/ui/dist", import.meta.url)));
-  const mock = mockState({ proExtension: true, edition: "pro" });
+  const mock = mockState({ proExtension: true, edition: "pro", failStatus: true });
 
   await page.route("http://127.0.0.1:47323/**", async (route) => {
     const url = new URL(route.request().url());
     if (url.pathname === "/api/invoke") {
       const body = route.request().postDataJSON();
-      if (body.cmd === "pro_get_status") return route.fulfill({ status: 500, json: { code: "internal", message: "License store unavailable." } });
+      const failure = mock.failure(body.cmd);
+      if (failure) return route.fulfill({ status: 500, json: failure });
       return route.fulfill({ json: mock.handle(body.cmd, body.args ?? {}) });
     }
     const rel = url.pathname === "/" ? "index.html" : url.pathname.slice(1);
@@ -905,18 +912,18 @@ test("Settings edition group in the Pro edition, when pro_get_status fails, show
   expect(axe.violations).toEqual([]);
 });
 
-test("Settings drops the stale Pro license sections and shows the edition group when pro_get_status fails after a successful load", async ({ page }) => {
+test("Settings drops the stale Pro license sections and shows the edition group when the extension status call fails after a successful load", async ({ page }) => {
   const fs = await import("node:fs");
   const path = await import("node:path");
   const distDir = path.resolve(fileURLToPath(new URL("../../src/ui/dist", import.meta.url)));
   const mock = mockState({ proExtension: true, edition: "pro" });
-  let failProStatus = false;
 
   await page.route("http://127.0.0.1:47323/**", async (route) => {
     const url = new URL(route.request().url());
     if (url.pathname === "/api/invoke") {
       const body = route.request().postDataJSON();
-      if (body.cmd === "pro_get_status" && failProStatus) return route.fulfill({ status: 500, json: { code: "internal", message: "License store unavailable." } });
+      const failure = mock.failure(body.cmd);
+      if (failure) return route.fulfill({ status: 500, json: failure });
       return route.fulfill({ json: mock.handle(body.cmd, body.args ?? {}) });
     }
     const rel = url.pathname === "/" ? "index.html" : url.pathname.slice(1);
@@ -934,7 +941,7 @@ test("Settings drops the stale Pro license sections and shows the edition group 
   await expect(editionGroup).toHaveCount(0);
 
   // A later status load fails: Settings must not keep showing the license status loaded before.
-  failProStatus = true;
+  mock.failStatus = true;
   await page.locator("aside").getByRole("button", { name: /SSHBay Pro/ }).click();
   await page.getByRole("button", { name: /^Settings/ }).click();
   await expect(editionGroup).toBeVisible();
