@@ -44,7 +44,7 @@ body:
         - Workloads / Containers / Live logs
         - Updates / Remote action helper
         - Network, tunnels & inspectors
-        - SSHBay Commander (Files / SFTP)
+        - SSHBay Commander (Files)
         - Terminal & snippets
         - Remote Desktop (RDP)
         - Settings, backup & i18n

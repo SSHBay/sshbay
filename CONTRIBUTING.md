@@ -8,7 +8,7 @@ Thanks for helping build **SSHBay**. The Open Source core is licensed under **Ap
 
 | Path | Responsibility |
 | --- | --- |
-| `src/desktop/` | Tauri 2 shell, Rust backend, SQLite store (`user_version = 3`), OpenSSH process runner, `sshbay_lib::extensions::SshbayExtension` seam |
+| `src/desktop/` | Tauri 2 shell, Rust backend, SQLite store (`user_version = 4`), OpenSSH process runner, `sshbay_lib::extensions::SshbayExtension` seam |
 | `src/ui/` | Zero-framework plain TypeScript + Vite + `xterm.js` frontend |
 | `src/remote/` | Allowlisted Ubuntu production action helper (`actions/`) and probe scripts (`checks/`) |
 | `tests/` | Python helper/check `unittest` suites, PowerShell installer tests, Playwright + `axe-core` UI tests |
@@ -32,7 +32,7 @@ Changes violating [SECURITY.md](SECURITY.md) will not be accepted:
 1. Never capture, store, or transmit `sudo` passwords, SSH passphrases, or private keys (strip password/secret fields during imports too).
 2. Never modify `~/.ssh/config` or `~/.ssh/known_hosts` (direct OpenSSH profiles run via `-F none` + explicit flags and still enforce pinned `known_hosts`).
 3. Bind Web Access strictly to `127.0.0.1` with a rotatable 256-bit ephemeral token.
-4. Keep server-side state mutations routed through the root-owned allowlisted remote helper (`/usr/local/libexec/sshbay-action`, protocol v1) after a two-step preview (`dry-run` manifest + explicit user approval).
+4. Keep privileged server changes routed through the helper (`/usr/local/libexec/sshbay-action`, root-owned and allowlisted, protocol v1) after a two-step preview (`dry-run` manifest + explicit user approval). Operator actions (container, Compose, process and remote file changes) run as the SSH login user behind the per-server Interactive shell permission. A new change path of either kind needs an ADR in `docs/ARCHITECTURE_DECISIONS.md`.
 5. Preserve SQLite schema compatibility (`PRAGMA user_version` + idempotent additive migrations in `src/desktop/src/storage_schema.rs`).
 
 ---

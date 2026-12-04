@@ -7,7 +7,7 @@ Briefly describe what changed and why.
 - [ ] No `sudo` passwords, SSH passphrases, RDP passwords, or imported secret fields are requested, logged, or stored.
 - [ ] `~/.ssh/config` and `~/.ssh/known_hosts` are never modified; pinned host-key checks stay enforced.
 - [ ] Loopback Web Access stays strictly bound to `127.0.0.1` with ephemeral token authentication.
-- [ ] Server mutations stay routed through the allowlisted remote helper (`/usr/local/libexec/sshbay-action`) with dry-run preview.
+- [ ] Keep privileged server changes routed through the helper (`/usr/local/libexec/sshbay-action`) with dry-run preview. Operator actions run as the SSH login user behind the per-server Interactive shell permission, and a new change path of either kind comes with an ADR.
 - [ ] No private commercial strategy notes, personal hostnames, or local paths are included in this public Apache-2.0 repository.
 
 ## Verification

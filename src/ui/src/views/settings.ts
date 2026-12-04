@@ -309,6 +309,8 @@ export function renderSettingsView(
     ),
   );
 
+  // A Pro build shows this group only when SSHBay could not load the Pro status (see proOrEditionSections below).
+  const isPro = edition.edition === "pro";
   const editionGroup = el(
     "section",
     { className: "settings-group" },
@@ -320,9 +322,9 @@ export function renderSettingsView(
         "div",
         { className: "settings-meta" },
         el("strong", null, edition.editionName),
-        el("small", null, `Version ${edition.version} · ${edition.license} License · Local-first, zero telemetry`),
+        el("small", null, `Version ${edition.version} · ${edition.license} License · Local-first · no analytics, no crash reports`),
       ),
-      statusPill("ok", `${edition.license} Open Source`),
+      statusPill("ok", isPro ? "Commercial" : `${edition.license} Open Source`),
     ),
     el(
       "div",
@@ -330,8 +332,14 @@ export function renderSettingsView(
       el(
         "div",
         { className: "settings-meta" },
-        el("strong", null, "SSHBay Pro"),
-        el("small", null, "Planned commercial edition for fleet bulk operations, proactive alerts, posture audits, and reporting."),
+        el("strong", null, isPro ? "SSHBay Pro license" : "SSHBay Pro"),
+        el(
+          "small",
+          null,
+          isPro
+            ? "SSHBay could not load the license status. The SSHBay Pro view lists each Pro capability with its status."
+            : "Planned commercial edition for fleet bulk operations, proactive alerts, posture audits, and reporting.",
+        ),
       ),
       el(
         "div",

@@ -22,7 +22,7 @@ Rules that bind both editions:
 1. No existing Open Source capability is removed, throttled or hidden behind Pro to push upgrades.
 2. Public status follows a strict lifecycle (**Planned**, **In Development**, **Preview**, **Available**). A feature is marked **Available** only after it is implemented, tested, security-reviewed, and approved for release. Everything unshipped stays labelled truthfully.
 3. Upgrading Open Source to Pro keeps all settings and data (see ADR-002).
-4. SSHBay is local-first with zero telemetry. Pro must not break the security invariants in [SECURITY.md](../SECURITY.md) (no credential capture, pinned host keys, loopback-only web access, allowlisted root helper).
+4. SSHBay is local-first, with no analytics and no crash reports. Pro must not break the security invariants in [SECURITY.md](../SECURITY.md) (no credential capture, pinned host keys, loopback-only web access, allowlisted root helper for privileged changes).
 
 ## 2. Personas (Approved)
 
@@ -34,7 +34,7 @@ Rules that bind both editions:
 
 ## 3. Positioning (Approved)
 
-SSHBay is a calm, native Windows workspace that manages Linux (Ubuntu) servers over the OpenSSH setup users already have (cloud VPS, bare-metal, or homelab) alongside native Windows RDP access (`OS-13`). Differentiators: no agent or daemon on the server, no credential capture, pinned host keys, and every Ubuntu server change goes through dry-run preview, SHA-256 manifest, approval and verified outcome via a root-owned allowlisted helper (`/usr/local/libexec/sshbay-action`).
+SSHBay is a calm, native Windows workspace that manages Linux (Ubuntu) servers over the OpenSSH setup users already have (cloud VPS, bare-metal, or homelab) alongside native Windows RDP access (`OS-13`). Differentiators: no agent or daemon on the server, no credential capture, pinned host keys, and every privileged Ubuntu server change goes through dry-run preview, SHA-256 manifest, approval and verified outcome via a root-owned allowlisted helper (`/usr/local/libexec/sshbay-action`). Container, Compose, process and file actions run over SSH as the login user, outside the helper, behind the per-server Interactive shell permission.
 
 Planned cross-platform direction (`ADR-008`, scheduled starting with `WP-1b` and gated on truthful `Planned` lifecycle labels until shipped): Open Source adds the Unified Asset Model (`OS-16` / `AR-05`) so each managed Linux, Windows, or macOS system can group multiple SSH and RDP profiles under one stable asset identity while keeping transport and management capabilities distinct. On top of that shared foundation, SSHBay Pro evolves into a local-first, agentless infrastructure management and security platform covering remote access, fleet monitoring, local-first vulnerability and advisory intelligence (`PRO-19`), cross-platform posture audits (`PRO-03`), client reports (`PRO-04`), and a controlled local AI/MCP security boundary (`PRO-17` `sshbay-mcp` and `PRO-12`, `ADR-007`) without handing AI tools credentials or shell execution. Explicit scope boundary: SSHBay must never bloat into an agent-based RMM, MDM, or endpoint-security (EDR) suite; its focus remains remote access, infrastructure visibility, security transparency, and controlled automation. Competitors are mostly SSH clients with cloud vaults (Termius, Royal TS, MobaXterm), Apple-only monitors (ServerCat), or server-side dashboards (Cockpit, Netdata).
 

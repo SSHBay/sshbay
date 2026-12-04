@@ -71,7 +71,11 @@ export async function loadProExtras(ctx: RouterContext, onDone: () => void): Pro
   }
   try {
     ctx.proStatus = await api.proGetStatus();
-    ctx.proWebhooks = ctx.proStatus.licensed ? await api.proListWebhooks() : [];
+  } catch {
+    ctx.proStatus = null;
+  }
+  try {
+    ctx.proWebhooks = ctx.proStatus?.licensed ? await api.proListWebhooks() : [];
   } catch {
     ctx.proWebhooks = [];
   }

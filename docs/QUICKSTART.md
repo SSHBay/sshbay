@@ -83,9 +83,9 @@ Confirm the server's key fingerprint when prompted, then exit and click **Connec
 
 ## 5. Optional: Ubuntu Guided Action Helper
 
-Live monitoring, 1h/24h/7d history charts, systemd/Docker/Podman workloads and Compose stacks, live log streaming (`-f`), package inventory, ports/UFW/timers/cron and local `ssh-agent` inspectors, **SSHBay Commander** (dual-pane SFTP), SSH tunnels (`-L`/`-R`/`-D`), 1-click **RDP-over-SSH** (`OS-13`), detachable multi-window panes (**Pop out**), and the native ConPTY terminal work out of the box with a normal SSH account (`View` and `Interactive shell` permissions).
+Live monitoring, 1h/24h/7d history charts, systemd/Docker/Podman workloads and Compose stacks, live log streaming (`-f`), package inventory, ports/UFW/timers/cron and local `ssh-agent` inspectors, **SSHBay Commander** (dual-pane file manager over SSH), SSH tunnels (`-L`/`-R`/`-D`), 1-click **RDP-over-SSH** (`OS-13`), detachable multi-window panes (**Pop out**), and the native ConPTY terminal work out of the box with a normal SSH account (`View` and `Interactive shell` permissions).
 
-To enable **two-step previewed systemd service restarts** and **version-pinned APT upgrades** (up to 20 packages per operation, no removals or downgrades) on an Ubuntu LTS host:
+To enable **two-step previewed systemd service restarts**, **APT package list refreshes** and **version-pinned APT upgrades** (up to 20 packages per operation, no removals or downgrades) on an Ubuntu LTS host:
 
 1. Connect the server in SSHBay.
 2. Open **Access & checks**, enable **Guided actions**, and click **Save permissions**.
@@ -110,4 +110,4 @@ To enable **two-step previewed systemd service restarts** and **version-pinned A
 - All settings, profiles, operator notes, tags, alert thresholds, tunnel presets, RDP profiles, and metric rollups live locally in `%LOCALAPPDATA%\SSHBay\control.sqlite3`.
 - **Selective Workspace Backup v2 & Zero-Secret Identities (`Settings`):** Create reusable zero-secret SSH/RDP Identity Profiles, and export or import secret-free JSON backups with selectable sections and `Skip existing` / `Update existing` conflict modes (passwords, passphrases, keys, and tokens are stripped automatically).
 - **Signed application updates (`Settings -> Application updates`):** Off by default so SSHBay makes zero background update requests unless you check manually or opt in.
-- **Serve in browser (`Settings -> Web access`):** Binds strictly to `127.0.0.1` with a rotatable 256-bit ephemeral token. Desktop-only operations (local Commander paths, launching `mstsc.exe`, detaching windows, Web Access config changes, and installing app updates) stay blocked in browser sessions.
+- **Serve in browser (`Settings -> Web access`):** Binds strictly to `127.0.0.1` with a rotatable 256-bit ephemeral token. Desktop-only operations (local Commander paths, launching `mstsc.exe`, detaching windows, Web Access config changes, and installing app updates) stay blocked in browser sessions. An authenticated browser session can still run server operator actions (container, Compose, process and remote file actions).

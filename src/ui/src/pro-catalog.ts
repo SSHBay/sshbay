@@ -99,7 +99,7 @@ export const EDITION_COMPARISON: ComparisonRow[] = [
   },
   {
     area: "Guided operations, containers & automation",
-    openSource: "Per-server allowlisted restarts, version-pinned APT upgrades with dry-run previews, single-host Docker/Podman containers & Compose actions (Up/Restart/Down)",
+    openSource: "Per-server guided helper actions (allowlisted restarts, APT package list refresh, version-pinned APT upgrades), each with a dry-run preview; single-host Docker/Podman container and Compose actions (Up/Restart/Down) over SSH as the login user",
     pro: "Fleet bulk operations, canary staged rollouts, multi-host Compose/GitOps & scheduled maintenance windows",
     proStatus: "planned",
   },

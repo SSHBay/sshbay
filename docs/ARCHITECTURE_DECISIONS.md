@@ -42,10 +42,11 @@ Decision: Option B approved.
 Do not implement licensing code in the public Apache-2.0 repo. When implementing Pro in the private Pro repository (`SSHBay/sshbay-pro`, Milestone 4):
 
 - **Pricing & license type:** **Perpetual Fallback License + 1 Year of Pro Updates & Support** (Personal + Business/Agency seats). Buyers keep the last Pro version released before their update window expires forever.
-- **Offline activation & refund model (Option B):** 100% offline **Ed25519 signed license key** (`SBPRO1.<payload>.<signature>`) issued immediately upon purchase (zero mandatory phone-home or telemetry), paired with:
+- **Offline activation & refund model (Option B):** 100% offline **Ed25519 signed license key** (`SBPRO1.<payload>.<signature>`) issued immediately upon purchase (no mandatory phone-home, no analytics), paired with:
   1. A **14/30-day money-back guarantee** handled cleanly by the Merchant of Record, plus
   2. A **compiled SHA-256 `license_id` revocation hash list** inside future Pro updates so refunded/charged-back keys cannot receive future Pro releases while staying 100% offline and privacy-preserving.
 - **Checkout / VAT:** Merchant of Record (**Paddle** or **Lemon Squeezy**); private Ed25519 signing keys live strictly outside all source repositories.
+  - **Note (2026-12-04):** Lemon Squeezy is closing. It stopped accepting new sign-ups on 2026-11-16 and stops processing payments on 2027-03-31. The choice of Merchant of Record is open.
 
 ## ADR-005: Helper naming and protocol versioning (Approved & Implemented)
 
