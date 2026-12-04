@@ -5,7 +5,7 @@ use crate::collector_scripts::wrap_python;
 use crate::commander_types::verified_fresh_binding;
 use crate::error::{AppError, AppResult};
 use crate::observations::ObservationManager;
-use crate::ssh::{acquire_pinned_known_hosts, run_ssh};
+use crate::ssh::{acquire_pinned_known_hosts, run_ssh, SshExecOutput};
 use crate::storage::Store;
 use crate::system_inspect_script::INSPECT_SCHEDULE_FW_PY;
 use base64::Engine;
@@ -185,8 +185,17 @@ pub async fn inspect_schedule_and_firewall(
         256 * 1024,
     )
     .await?;
-    if out.host_key.as_deref() != Some(target.host_key.as_str()) {
+    schedule_firewall_report(&out, &target.host_key)
+}
+
+/// Turns one inspection run into a report, refusing a reply from another host key or a run that
+/// did not finish cleanly.
+fn schedule_firewall_report(out: &SshExecOutput, expected_host_key: &str) -> AppResult<SystemScheduleFirewallReport> {
+    if out.host_key.as_deref() != Some(expected_host_key) {
         return Err(AppError::conflict("remoteIdentityChanged", "SSH host key verification mismatch."));
+    }
+    if out.exit_code != 0 {
+        return Err(AppError::unavailable("inspectFailed", "Timers and firewall inspection did not finish."));
     }
     let root: Value = serde_json::from_str(out.stdout.trim())
         .map_err(|_| AppError::unavailable("inspectFailed", "Invalid timers/firewall inspection payload."))?;
@@ -343,5 +352,19 @@ To                         Action      From
         assert_eq!(keys[0].comment, "ops@workstation");
         let fake_priv = format!("{}{}\n", "-----BEGIN OPENSSH ", "PRIVATE KEY-----");
         assert!(parse_ssh_add_public_keys(&fake_priv).is_empty());
+    }
+
+    #[test]
+    fn a_failed_inspection_run_is_refused_even_when_its_reply_parses() {
+        let failed = SshExecOutput {
+            stdout: r#"{"timers":[],"cronJobs":[],"firewallBackend":"ufw","firewallRaw":"Status: active"}"#.into(),
+            stderr: String::new(),
+            exit_code: 1,
+            host_key: Some("SHA256:k".into()),
+        };
+        let err = schedule_firewall_report(&failed, "SHA256:k").expect_err("a non-zero exit must not produce a report");
+        assert_eq!(err.code, "inspectFailed");
+        let ok = SshExecOutput { exit_code: 0, ..failed };
+        assert_eq!(schedule_firewall_report(&ok, "SHA256:k").unwrap().firewall.status, "active");
     }
 }

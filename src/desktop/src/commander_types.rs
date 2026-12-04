@@ -313,6 +313,9 @@ pub fn validate_local_transfer_path(raw: &str) -> AppResult<PathBuf> {
     validate_local_disk_path(raw)
 }
 
+/// Re-resolves a live session's binding for a Linux-only remote call. The platform is checked
+/// again once the binding has resolved, right before the caller dispatches, so an asset
+/// relabelled while OpenSSH resolved the alias never receives a Linux command.
 pub async fn verified_fresh_binding(
     observations: &ObservationManager,
     server_id: &str,
@@ -325,6 +328,7 @@ pub async fn verified_fresh_binding(
             "OpenSSH alias configuration changed.",
         ));
     }
+    crate::asset_query::require_linux_server(observations.store.db_path(), server_id, "This remote operation")?;
     Ok((fresh, target))
 }
 

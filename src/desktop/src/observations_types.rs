@@ -307,4 +307,36 @@ mod tests {
             "a write under the connect-time fence must be refused after the target changed"
         );
     }
+
+    #[tokio::test]
+    async fn a_linux_only_call_checks_the_platform_after_its_binding_resolves() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, mgr) = manager(dir.path());
+        let srv = store.add_server("Web", "web-1").unwrap();
+        let mut live = session(3);
+        live.binding.direct = Some(crate::ssh_discovery::DirectSshConfig {
+            host: "192.0.2.10".into(),
+            user: "ops".into(),
+            port: 22,
+            identity_file: None,
+            proxy_jump: None,
+        });
+        live.target.endpoint = "192.0.2.10:22".into();
+        install_live_session(&mgr.sessions, &srv.id, live, || None);
+
+        // The asset is relabelled after the caller's own platform check passed.
+        let conn = crate::storage_v4::open_hardened_connection_v4(store.db_path()).unwrap();
+        conn.execute(
+            "UPDATE managed_assets SET os_family = 'windows'
+             WHERE id = (SELECT asset_id FROM asset_transports WHERE ssh_server_id = ?1)",
+            [&srv.id],
+        )
+        .unwrap();
+        drop(conn);
+
+        let err = crate::commander_types::verified_fresh_binding(&mgr, &srv.id)
+            .await
+            .expect_err("a Linux command must not reach a host the asset no longer marks as Linux");
+        assert_eq!(err.code, "unsupportedPlatform");
+    }
 }
