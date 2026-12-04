@@ -22,7 +22,10 @@ use tokio::sync::broadcast;
 
 #[derive(Default)]
 struct InFlight {
-    bastion_server_id: Option<String>,
+    /// `None` until the launch has read its profile, then the profile's bastion, if any.
+    bastion_server_id: Option<Option<String>>,
+    /// Servers stopped before the launch knew its bastion.
+    stopped_servers: Vec<String>,
     cancelled: bool,
 }
 
@@ -54,8 +57,9 @@ impl InFlightLaunches {
 
     pub(crate) fn cancel_server(&self, server_id: &str) {
         for launch in self.0.lock().unwrap().values_mut() {
-            if launch.bastion_server_id.as_deref() == Some(server_id) {
-                launch.cancelled = true;
+            match &launch.bastion_server_id {
+                Some(bastion) => launch.cancelled |= bastion.as_deref() == Some(server_id),
+                None => launch.stopped_servers.push(server_id.to_string()),
             }
         }
     }
@@ -68,9 +72,13 @@ impl InFlightLaunches {
 }
 
 impl LaunchTicket {
+    /// Records the bastion the profile names. A stop for that server that came while the profile
+    /// was being read cancels the launch too.
     pub(crate) fn set_bastion(&self, bastion_server_id: Option<&str>) {
         if let Some(launch) = self.launches.0.lock().unwrap().get_mut(&self.profile_id) {
-            launch.bastion_server_id = bastion_server_id.map(str::to_string);
+            let stopped = std::mem::take(&mut launch.stopped_servers);
+            launch.cancelled |= bastion_server_id.is_some_and(|b| stopped.iter().any(|s| s == b));
+            launch.bastion_server_id = Some(bastion_server_id.map(str::to_string));
         }
     }
 
@@ -182,5 +190,20 @@ mod tests {
         assert!(launches.begin("rdp-a").is_ok(), "a finished launch releases its profile");
         launches.cancel_all();
         assert!(via_b.is_cancelled());
+    }
+
+    #[test]
+    fn a_bastion_stop_before_the_launch_read_its_profile_still_cancels_it() {
+        let launches = InFlightLaunches::default();
+        let via_a = launches.begin("rdp-a").unwrap();
+        let via_b = launches.begin("rdp-b").unwrap();
+        let direct = launches.begin("rdp-c").unwrap();
+        launches.cancel_server("bastion-a");
+        via_a.set_bastion(Some("bastion-a"));
+        via_b.set_bastion(Some("bastion-b"));
+        direct.set_bastion(None);
+        assert!(via_a.is_cancelled());
+        assert!(!via_b.is_cancelled());
+        assert!(!direct.is_cancelled());
     }
 }
