@@ -13,7 +13,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv4Addr};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -115,16 +115,30 @@ pub struct AssetDuplicateSuggestion {
     pub display_names: Vec<String>,
 }
 
+/// Rejects controls, line and paragraph separators, bidi and other format characters, and the
+/// rest of Unicode's default-ignorable set (soft hyphen, fillers, variation selectors, tags),
+/// so a name always renders as the single visible line it claims to be.
 pub fn is_unsafe_display_char(c: char) -> bool {
     c.is_control()
         || matches!(
             c,
-            '\u{061c}'
+            '\u{00ad}'
+                | '\u{034f}'
+                | '\u{061c}'
+                | '\u{115f}'..='\u{1160}'
+                | '\u{17b4}'..='\u{17b5}'
+                | '\u{180b}'..='\u{180f}'
                 | '\u{200b}'..='\u{200f}'
-                | '\u{202a}'..='\u{202e}'
-                | '\u{2060}'
-                | '\u{2066}'..='\u{2069}'
+                | '\u{2028}'..='\u{202e}'
+                | '\u{2060}'..='\u{206f}'
+                | '\u{3164}'
+                | '\u{fe00}'..='\u{fe0f}'
                 | '\u{feff}'
+                | '\u{ffa0}'
+                | '\u{fff0}'..='\u{fffb}'
+                | '\u{1bca0}'..='\u{1bca3}'
+                | '\u{1d173}'..='\u{1d17a}'
+                | '\u{e0000}'..='\u{e0fff}'
         )
 }
 
@@ -256,15 +270,48 @@ pub fn is_loopback_target_host(raw: &str) -> bool {
     {
         return true;
     }
-    match norm.parse::<IpAddr>() {
-        Ok(IpAddr::V4(v4)) => v4.is_loopback(),
-        Ok(IpAddr::V6(v6)) => {
+    let local_v4 = |v4: Ipv4Addr| v4.is_loopback() || v4.is_unspecified();
+    match norm.parse::<IpAddr>().ok().or_else(|| parse_loose_ipv4(&norm).map(IpAddr::V4)) {
+        Some(IpAddr::V4(v4)) => local_v4(v4),
+        Some(IpAddr::V6(v6)) => {
             v6.is_loopback()
-                || v6.to_ipv4_mapped().is_some_and(|v4| v4.is_loopback())
-                || v6.to_ipv4().is_some_and(|v4| v4.is_loopback())
+                || v6.is_unspecified()
+                || v6.to_ipv4_mapped().is_some_and(local_v4)
+                || v6.to_ipv4().is_some_and(local_v4)
         }
-        Err(_) => false,
+        None => false,
     }
+}
+
+/// Parses the loose IPv4 forms WinSock also accepts (`127.1`, `2130706433`, `0x7f000001`,
+/// `0177.0.0.1`): one to four parts, each decimal, octal (leading `0`) or hex (`0x`), where the
+/// last part fills the remaining low-order bytes.
+fn parse_loose_ipv4(host: &str) -> Option<Ipv4Addr> {
+    let parts: Vec<&str> = host.split('.').collect();
+    if parts.len() > 4 {
+        return None;
+    }
+    let mut nums = Vec::with_capacity(parts.len());
+    for part in parts {
+        let (digits, radix) = if let Some(hex) = part.strip_prefix("0x").or_else(|| part.strip_prefix("0X")) {
+            (hex, 16)
+        } else if let Some(oct) = part.strip_prefix('0').filter(|rest| !rest.is_empty()) {
+            (oct, 8)
+        } else {
+            (part, 10)
+        };
+        if digits.is_empty() || !digits.chars().all(|c| c.is_digit(radix)) {
+            return None;
+        }
+        nums.push(u32::from_str_radix(digits, radix).ok()?);
+    }
+    let (last, head) = nums.split_last()?;
+    let last_bits = 32 - 8 * head.len() as u32;
+    if head.iter().any(|n| *n > 0xff) || (last_bits < 32 && *last >= 1 << last_bits) {
+        return None;
+    }
+    let high = head.iter().enumerate().fold(0u32, |acc, (i, n)| acc | n << (24 - 8 * i as u32));
+    Some(Ipv4Addr::from(high | last))
 }
 
 /// Normalizes comma-separated SSH ProxyJump hops (`[user@]host[:port]`) while preserving
@@ -274,7 +321,8 @@ pub fn normalize_proxy_jump(raw: &str) -> String {
         .map(str::trim)
         .filter(|h| !h.is_empty())
         .map(|hop| {
-            let (user_opt, host_port) = match hop.split_once('@') {
+            // OpenSSH splits `[user@]host` at the last '@', so every earlier part is the user.
+            let (user_opt, host_port) = match hop.rsplit_once('@') {
                 Some((u, hp)) => (Some(u), hp),
                 None => (None, hop),
             };
