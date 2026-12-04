@@ -364,9 +364,10 @@ pub fn normalize_proxy_jump(raw: &str) -> String {
         .join(",")
 }
 
-fn sha256_canonical_json(tuple: &Value) -> String {
-    let bytes = serde_json::to_vec(tuple).unwrap_or_default();
-    hex::encode(Sha256::digest(bytes))
+fn sha256_canonical_json(tuple: &Value) -> AppResult<String> {
+    let bytes = serde_json::to_vec(tuple)
+        .map_err(|e| AppError::internal(format!("Could not encode the target binding: {e}")))?;
+    Ok(hex::encode(Sha256::digest(bytes)))
 }
 
 pub fn compute_ssh_target_hash_on(conn: &Connection, profile: &ServerProfile) -> AppResult<String> {
@@ -408,7 +409,7 @@ pub fn compute_ssh_target_hash_on(conn: &Connection, profile: &ServerProfile) ->
             ident_file
         ])
     };
-    Ok(sha256_canonical_json(&tuple))
+    sha256_canonical_json(&tuple)
 }
 
 pub fn compute_rdp_target_hash_on(
@@ -425,7 +426,7 @@ pub fn compute_rdp_target_hash_on(
         None
     };
     let tuple = json!(["rdp", host_norm, target_port, bastion_server_id, bastion_gen]);
-    Ok(sha256_canonical_json(&tuple))
+    sha256_canonical_json(&tuple)
 }
 
 pub fn derive_management_state(

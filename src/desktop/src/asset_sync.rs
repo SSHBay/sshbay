@@ -2,8 +2,8 @@
 //! bastion-safe delete handling, identity invalidation, and fenced target binding (ADR-008).
 
 use crate::asset_model::{
-    compute_rdp_target_hash_on, compute_ssh_target_hash_on, is_loopback_target_host,
-    sanitize_legacy_display_name, DependentRdpStrategy,
+    compute_rdp_target_hash_on, compute_ssh_target_hash_on, sanitize_legacy_display_name,
+    DependentRdpStrategy,
 };
 pub use crate::asset_target_bind::{
     apply_probed_os_to_asset_on, bind_or_check_target_fenced_on,
@@ -176,12 +176,6 @@ pub fn sync_rdp_transport_on(
                 "UPDATE managed_assets SET identity_epoch = identity_epoch + 1, updated_at = ?1 WHERE id = ?2",
                 params![now, &aid],
             )?;
-        } else if !is_loopback_target_host(target_host) || bastion_server_id.is_some() {
-            conn.execute(
-                "UPDATE asset_transports SET capabilities_json = '{}', updated_at = ?1
-                 WHERE id = ?2 AND capabilities_json LIKE '%bastionDetachedLoopbackBlocked%'",
-                params![now, &tid],
-            )?;
         }
         return Ok(changed);
     }
@@ -239,12 +233,8 @@ pub fn handle_dependent_rdp_on_server_delete(
                     "UPDATE rdp_profiles SET bastion_server_id = NULL, local_port = 0, updated_at = ?1 WHERE id = ?2",
                     params![now, &rdp_id],
                 )?;
+                // A loopback target left without its bastion stays blocked by the launch guard.
                 let new_hash = compute_rdp_target_hash_on(conn, &host, u16::try_from(port).unwrap_or(3389), None)?;
-                let caps = if is_loopback_target_host(&host) {
-                    r#"{"bastionDetachedLoopbackBlocked":true}"#
-                } else {
-                    "{}"
-                };
                 if let Some((tid, aid)) = conn
                     .query_row(
                         "SELECT id, asset_id FROM asset_transports WHERE rdp_profile_id = ?1",
@@ -255,9 +245,9 @@ pub fn handle_dependent_rdp_on_server_delete(
                 {
                     conn.execute(
                         "UPDATE asset_transports
-                         SET bound_target_hash = ?1, capabilities_json = ?2, capabilities_checked_at = NULL, updated_at = ?3
-                         WHERE id = ?4",
-                        params![&new_hash, caps, now, &tid],
+                         SET bound_target_hash = ?1, capabilities_json = '{}', capabilities_checked_at = NULL, updated_at = ?2
+                         WHERE id = ?3",
+                        params![&new_hash, now, &tid],
                     )?;
                     conn.execute(
                         "UPDATE managed_assets SET identity_epoch = identity_epoch + 1, updated_at = ?1 WHERE id = ?2",

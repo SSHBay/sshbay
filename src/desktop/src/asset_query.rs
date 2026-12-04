@@ -57,25 +57,17 @@ pub fn require_linux_server(db_path: &Path, server_id: &str, feature: &str) -> A
 /// Blocks launching a direct loopback RDP profile whose SSH bastion was detached until edited.
 pub fn check_rdp_launch_allowed(db_path: &Path, rdp_profile_id: &str) -> AppResult<()> {
     let conn = open_hardened_connection_v4(db_path)?;
-    let row: Option<(Option<String>, String, Option<String>)> = conn
+    let row: Option<(Option<String>, String)> = conn
         .query_row(
-            "SELECT r.bastion_server_id, r.target_host, t.capabilities_json
-             FROM rdp_profiles r
-             LEFT JOIN asset_transports t ON t.rdp_profile_id = r.id
-             WHERE r.id = ?1",
+            "SELECT bastion_server_id, target_host FROM rdp_profiles WHERE id = ?1",
             params![rdp_profile_id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .optional()?;
-    let Some((bastion, host, caps)) = row else {
+    let Some((bastion, host)) = row else {
         return Err(AppError::not_found("rdpProfileNotFound", "RDP profile not found."));
     };
-    let blocked_flag = caps
-        .as_deref()
-        .and_then(|s| serde_json::from_str::<Value>(s).ok())
-        .and_then(|v| v.get("bastionDetachedLoopbackBlocked").and_then(Value::as_bool))
-        .unwrap_or(false);
-    if bastion.is_none() && (blocked_flag || is_loopback_target_host(&host)) {
+    if bastion.is_none() && is_loopback_target_host(&host) {
         return Err(AppError::conflict(
             "loopbackTargetRequiresEdit",
             "This RDP profile targets a loopback address (127.0.0.1 / ::1 / localhost) without an SSH bastion. Edit its target host or attach a bastion before launching.",
@@ -364,10 +356,12 @@ pub(crate) fn delete_asset_on(
                 let label = if let Some(ref sid) = tr.ssh_server_id {
                     torn_ssh.push(sid.clone());
                     tx.query_row("SELECT display_name FROM servers WHERE id = ?1", params![sid], |r| r.get::<_, String>(0))
-                        .unwrap_or_else(|_| asset.display_name.clone())
+                        .optional()?
+                        .unwrap_or_else(|| asset.display_name.clone())
                 } else if let Some(ref rid) = tr.rdp_profile_id {
                     tx.query_row("SELECT name FROM rdp_profiles WHERE id = ?1", params![rid], |r| r.get::<_, String>(0))
-                        .unwrap_or_else(|_| asset.display_name.clone())
+                        .optional()?
+                        .unwrap_or_else(|| asset.display_name.clone())
                 } else {
                     asset.display_name.clone()
                 };
