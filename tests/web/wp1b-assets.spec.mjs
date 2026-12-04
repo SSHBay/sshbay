@@ -139,6 +139,7 @@ function createBackend(options = {}) {
     bastionDeleteOnce: true,
     failBackupDeleteOnce: false,
     failExitOnce: false,
+    staleOnce: new Set(),
     restoreSteps: [],
     releaseRestore: null,
     assets: [
@@ -180,6 +181,12 @@ function createBackend(options = {}) {
   s.handle = async (cmd, args) => {
     s.calls.push({ cmd, args });
     if (guarded.includes(cmd) && epochGuard(cmd, args)) return rpcError(400, "invalidArguments", "Invalid command arguments.");
+    if (s.staleOnce.delete(cmd)) {
+      // Another window changed the asset first: its epoch moves on and this call is refused.
+      const changed = find(args.targetAssetId ?? args.assetId);
+      if (changed) changed.identityEpoch += 1;
+      return rpcError(409, "staleGeneration", "The asset changed since it was loaded. Reload the asset list.");
+    }
     switch (cmd) {
       case "list_fleet": return [fleetSnapshot(s.connection)];
       case "get_server_detail": return { snapshot: fleetSnapshot(s.connection), capabilities: null, operations: [] };
@@ -527,6 +534,59 @@ test("WP-1b assets: merge needs a confirmation that names the survivor, conflict
   await banner.getByRole("button", { name: "Reload" }).click();
   await expect(banner).toHaveCount(0);
   await expect(panel.locator("table.data-table")).toBeVisible();
+});
+
+test("WP-1b assets: a stale identity epoch keeps merge, link and delete dialogs open with reload guidance", async ({ page }) => {
+  test.setTimeout(90_000);
+  const be = createBackend();
+  be.conflictMergeOnce = false;
+  be.conflictLinkOnce = false;
+  be.staleOnce = new Set(["link_asset_transport", "merge_assets", "delete_asset"]);
+  await openWebAccess(page, be);
+  const panel = page.locator('[data-panel="unified-assets"]');
+  const winRow = panel.locator('tr[data-asset-id="asset-ssh-1"]');
+  const rdpRow = panel.locator('tr[data-asset-id="asset-rdp-1"]');
+  const staleLines = [
+    "The asset changed since it was loaded. Reload the asset list.",
+    "Reload All servers, check the profile or asset, and try again.",
+  ];
+
+  // Link: the error and the reload guidance stay inside the open dialog.
+  await winRow.getByRole("button", { name: "Link transport" }).click();
+  await dialog(page).getByLabel("Transport to move").selectOption("tr-rdp-1");
+  await dialog(page).getByRole("button", { name: "Link transport" }).click();
+  await expect(dialog(page).getByRole("alert").locator("div")).toHaveText(staleLines);
+  await expect(dialog(page).getByRole("button", { name: "Link transport" })).toBeEnabled();
+  await expectAccessible(page, "link transport stale");
+  await dialog(page).getByRole("button", { name: "Cancel" }).click();
+
+  // Merge: same inline guidance, nothing merged.
+  await page.getByRole("region", { name: "Possible duplicate host 10.0.10.5" }).getByRole("button", { name: "Merge assets" }).click();
+  await dialog(page).getByRole("button", { name: "Merge into Win Bastion Target" }).click();
+  await expect(dialog(page).getByRole("alert").locator("div")).toHaveText(staleLines);
+  await expect(dialog(page).getByRole("heading", { name: "Merge assets" })).toBeVisible();
+  await expectAccessible(page, "merge stale");
+  await dialog(page).getByRole("button", { name: "Cancel" }).click();
+  await expect(panel.locator("tbody tr")).toHaveCount(2);
+
+  // Delete: same inline guidance, the asset stays.
+  await rdpRow.getByRole("button", { name: "Delete" }).click();
+  await dialog(page).getByRole("button", { name: "Detach profiles" }).click();
+  await expect(dialog(page).getByRole("alert").locator("div")).toHaveText(staleLines);
+  await expectAccessible(page, "delete asset stale");
+  await dialog(page).getByRole("button", { name: "Cancel" }).click();
+  await expect(rdpRow).toHaveCount(1);
+
+  // After a reload the retry carries the current epochs and succeeds.
+  await page.reload({ waitUntil: "networkidle" });
+  await winRow.getByRole("button", { name: "Link transport" }).click();
+  await dialog(page).getByLabel("Transport to move").selectOption("tr-rdp-1");
+  await dialog(page).getByRole("button", { name: "Link transport" }).click();
+  await expect(dialog(page)).toHaveCount(0);
+  await expect(page.getByText("Linked Win RDP to Win Bastion Target.")).toBeVisible();
+  expect(be.sent("link_asset_transport").map((a) => [a.expectedIdentityEpoch, a.expectedSourceIdentityEpoch])).toEqual([[2, 5], [4, 6]]);
+  expect(be.sent("merge_assets").map((a) => [a.targetAssetId, a.expectedIdentityEpoch, a.expectedSourceIdentityEpoch])).toEqual([["asset-ssh-1", 2, 5]]);
+  expect(be.sent("delete_asset")).toEqual([{ assetId: "asset-rdp-1", mode: "detach", expectedIdentityEpoch: 5 }]);
 });
 
 test("WP-1b schema backups in Web Access: desktop-only reasons, list error banner", async ({ page }) => {
