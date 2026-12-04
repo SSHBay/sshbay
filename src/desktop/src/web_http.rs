@@ -144,11 +144,20 @@ pub async fn handle_connection(
             if buf.len() >= MAX_HEAD {
                 return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "header too large"));
             }
-            let n = stream.read(&mut tmp).await?;
-            if n == 0 {
-                return Err(std::io::Error::new(std::io::ErrorKind::UnexpectedEof, "eof"));
+            tokio::select! {
+                _ = stop_rx.changed() => {
+                    if *stop_rx.borrow() {
+                        return Err(std::io::Error::new(std::io::ErrorKind::ConnectionAborted, "shutdown"));
+                    }
+                }
+                res = stream.read(&mut tmp) => {
+                    let n = res?;
+                    if n == 0 {
+                        return Err(std::io::Error::new(std::io::ErrorKind::UnexpectedEof, "eof"));
+                    }
+                    buf.extend_from_slice(&tmp[..n]);
+                }
             }
-            buf.extend_from_slice(&tmp[..n]);
         }
     })
     .await
@@ -346,6 +355,15 @@ pub async fn handle_connection(
                 &mut stream,
                 403,
                 r#"{"code":"desktopOnlyCommand","message":"Desktop-only operation is blocked in browser Web Access."}"#,
+                port,
+            )
+            .await;
+        }
+        if *stop_rx.borrow() {
+            return write_json(
+                &mut stream,
+                503,
+                r#"{"code":"databaseMaintenanceLocked","message":"Web Access is shutting down for database recovery."}"#,
                 port,
             )
             .await;

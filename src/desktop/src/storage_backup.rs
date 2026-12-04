@@ -1,13 +1,18 @@
 //! `VACUUM INTO` verified pre-migration snapshots, backup listing/deletion,
 //! CWD-ACL-safe parent directory checks, and desktop-only staged pre-v4 recovery (ADR-008).
 
+#[cfg(any(test, debug_assertions, feature = "test-hooks"))]
+#[doc(hidden)]
+pub use crate::storage_barrier::clear_downgrade_seal_for_test;
 pub use crate::storage_barrier::{
     acquire_db_read_permit, acquire_exclusive_maintenance, active_reader_count,
-    clear_downgrade_seal_for_test, normalize_db_key, ExclusiveMaintenanceGuard, ManagedConn,
+    clear_downgrade_seal_marker, downgrade_seal_marker_path, has_downgrade_seal_marker,
+    normalize_db_key, write_downgrade_seal_marker, ExclusiveMaintenanceGuard, ManagedConn,
     SqliteReadPermit, TaskTracker,
 };
-pub use crate::storage_restore::{
-    preflight_restore_pre_v4_backup, restore_pre_v4_backup_exclusive, SchemaRestoreResult,
+pub use crate::storage_restore::SchemaRestoreResult;
+pub(crate) use crate::storage_restore::{
+    preflight_restore_pre_v4_backup, restore_pre_v4_backup_exclusive,
 };
 use crate::acl::{check_regular_file, ensure_private_dir, ensure_private_file, is_reparse_point_meta};
 use crate::error::{AppError, AppResult};
@@ -17,7 +22,7 @@ use rusqlite::{params, Connection, OpenFlags};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
+use std::sync::OnceLock;
 use std::time::Duration;
 use uuid::Uuid;
 
@@ -72,46 +77,83 @@ fn is_app_owned_data_dir(dir: &Path) -> bool {
     normalize_db_key(&dir.join("x")) == normalize_db_key(&app_dir.join("x"))
 }
 
+#[cfg(any(test, debug_assertions, feature = "test-hooks"))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[doc(hidden)]
 pub enum BackupFaultMode {
     None,
     FailVacuumWithPartial,
     CorruptAfterVacuum,
     FailAclOnBackup,
     FailMidMigrationStep3,
+    FailPostRestoreVerify,
 }
 
-static FAULT_MODE: OnceLock<Mutex<BackupFaultMode>> = OnceLock::new();
-static FREE_SPACE_OVERRIDE: OnceLock<Mutex<Option<u64>>> = OnceLock::new();
+// Test hooks are thread-local so parallel tests cannot inject faults into each other's migrations.
+#[cfg(any(test, debug_assertions, feature = "test-hooks"))]
+thread_local! {
+    static FAULT_MODE: std::cell::Cell<BackupFaultMode> = const { std::cell::Cell::new(BackupFaultMode::None) };
+    static FREE_SPACE_OVERRIDE: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+}
 
+#[cfg(any(test, debug_assertions, feature = "test-hooks"))]
+#[doc(hidden)]
 pub struct FaultModeGuard;
+#[cfg(any(test, debug_assertions, feature = "test-hooks"))]
 impl Drop for FaultModeGuard {
     fn drop(&mut self) {
-        *FAULT_MODE.get_or_init(|| Mutex::new(BackupFaultMode::None)).lock().unwrap_or_else(|e| e.into_inner()) = BackupFaultMode::None;
+        FAULT_MODE.with(|c| c.set(BackupFaultMode::None));
     }
 }
 
+#[cfg(any(test, debug_assertions, feature = "test-hooks"))]
+#[doc(hidden)]
 pub struct FreeSpaceOverrideGuard;
+#[cfg(any(test, debug_assertions, feature = "test-hooks"))]
 impl Drop for FreeSpaceOverrideGuard {
     fn drop(&mut self) {
-        *FREE_SPACE_OVERRIDE.get_or_init(|| Mutex::new(None)).lock().unwrap_or_else(|e| e.into_inner()) = None;
+        FREE_SPACE_OVERRIDE.with(|c| c.set(None));
     }
 }
 
+#[cfg(any(test, debug_assertions, feature = "test-hooks"))]
 #[doc(hidden)]
 pub fn set_backup_fault_for_test(mode: BackupFaultMode) -> FaultModeGuard {
-    *FAULT_MODE.get_or_init(|| Mutex::new(BackupFaultMode::None)).lock().unwrap_or_else(|e| e.into_inner()) = mode;
+    FAULT_MODE.with(|c| c.set(mode));
     FaultModeGuard
 }
 
+#[cfg(any(test, debug_assertions, feature = "test-hooks"))]
 #[doc(hidden)]
 pub fn set_free_space_override_for_test(bytes: Option<u64>) -> FreeSpaceOverrideGuard {
-    *FREE_SPACE_OVERRIDE.get_or_init(|| Mutex::new(None)).lock().unwrap_or_else(|e| e.into_inner()) = bytes;
+    FREE_SPACE_OVERRIDE.with(|c| c.set(bytes));
     FreeSpaceOverrideGuard
 }
 
+#[cfg(any(test, debug_assertions, feature = "test-hooks"))]
 pub(crate) fn current_fault_mode() -> BackupFaultMode {
-    *FAULT_MODE.get_or_init(|| Mutex::new(BackupFaultMode::None)).lock().unwrap_or_else(|e| e.into_inner())
+    FAULT_MODE.with(|c| c.get())
+}
+
+pub(crate) fn is_fail_mid_migration_step3() -> bool {
+    #[cfg(any(test, debug_assertions, feature = "test-hooks"))]
+    { current_fault_mode() == BackupFaultMode::FailMidMigrationStep3 }
+    #[cfg(not(any(test, debug_assertions, feature = "test-hooks")))]
+    { false }
+}
+
+pub(crate) fn is_fail_post_restore_verify() -> bool {
+    #[cfg(any(test, debug_assertions, feature = "test-hooks"))]
+    { current_fault_mode() == BackupFaultMode::FailPostRestoreVerify }
+    #[cfg(not(any(test, debug_assertions, feature = "test-hooks")))]
+    { false }
+}
+
+fn free_space_override() -> Option<u64> {
+    #[cfg(any(test, debug_assertions, feature = "test-hooks"))]
+    { FREE_SPACE_OVERRIDE.with(|c| c.get()) }
+    #[cfg(not(any(test, debug_assertions, feature = "test-hooks")))]
+    { None }
 }
 
 pub fn verify_backup_free_space(db_path: &Path, parent_dir: &Path) -> AppResult<u64> {
@@ -126,7 +168,7 @@ pub fn verify_backup_free_space_with_extra(db_path: &Path, parent_dir: &Path, ex
         .saturating_mul(2)
         .saturating_add(extra_bytes)
         .saturating_add(BACKUP_SAFETY_HEADROOM_BYTES);
-    let available = if let Some(v) = *FREE_SPACE_OVERRIDE.get_or_init(|| Mutex::new(None)).lock().unwrap_or_else(|e| e.into_inner()) {
+    let available = if let Some(v) = free_space_override() {
         v
     } else {
         query_free_disk_bytes(parent_dir)?
@@ -156,6 +198,7 @@ fn query_free_disk_bytes(dir: &Path) -> AppResult<u64> {
 
 #[cfg(not(windows))]
 fn query_free_disk_bytes(_dir: &Path) -> AppResult<u64> {
+    // Windows-only desktop build for v0.1.x; POSIX statvfs check deferred to Milestone 7 (FUT-02).
     Ok(u64::MAX)
 }
 
@@ -255,7 +298,9 @@ pub fn create_verified_vacuum_backup(
         conn_bak.busy_timeout(Duration::from_secs(5))?;
         let exec_res = (|| -> AppResult<()> {
             conn_bak.execute_batch("PRAGMA trusted_schema = OFF; PRAGMA synchronous = FULL;")?;
+            #[cfg(any(test, debug_assertions, feature = "test-hooks"))]
             if current_fault_mode() == BackupFaultMode::FailVacuumWithPartial {
+                let _: i64 = conn_bak.query_row("SELECT COUNT(*) FROM sqlite_schema", [], |r| r.get(0))?;
                 let _ = fs::write(&bak_path, b"SQLite partial corrupt");
                 let _ = fs::write(sidecar_path(&bak_path, "-journal"), b"partial");
                 return Err(AppError::internal("Simulated VACUUM INTO interruption."));
@@ -266,13 +311,15 @@ pub fn create_verified_vacuum_backup(
         drop(conn_bak);
         exec_res?;
 
+        #[cfg(any(test, debug_assertions, feature = "test-hooks"))]
         if current_fault_mode() == BackupFaultMode::CorruptAfterVacuum {
             fs::write(&bak_path, b"corrupted-snapshot-bytes")?;
         }
+        ensure_private_file(&bak_path)?;
+        #[cfg(any(test, debug_assertions, feature = "test-hooks"))]
         if current_fault_mode() == BackupFaultMode::FailAclOnBackup {
             return Err(AppError::forbidden("aclError", "Simulated private ACL enforcement failure."));
         }
-        ensure_private_file(&bak_path)?;
         verify_snapshot_readonly(&bak_path, expected_version, expected_version)?;
         Ok(())
     })();
@@ -286,16 +333,30 @@ pub fn create_verified_vacuum_backup(
 pub fn validate_desktop_backup_filename(filename: &str, require_pre_v4: bool) -> AppResult<String> {
     static RE: OnceLock<Regex> = OnceLock::new();
     let re = RE.get_or_init(|| {
-        Regex::new(r"^control\.sqlite3\.pre-(?:v4|downgrade-v4)-\d{8}T\d{6}Z(?:-(?:[1-9]\d{0,2}|[0-9a-f]{8}))?\.bak$").unwrap()
+        Regex::new(r"^control\.sqlite3\.pre-(?:v4|downgrade-v4)-[0-9]{8}T[0-9]{6}Z(?:-(?:[1-9][0-9]{0,2}|[0-9a-f]{8}))?\.bak$").unwrap()
     });
-    let trimmed = filename.trim();
-    if !re.is_match(trimmed) {
+    if filename.trim() != filename || !re.is_match(filename) {
         return Err(AppError::bad_request("invalidBackupFilename", "Backup filename is not a valid SSHBay schema snapshot."));
     }
-    if require_pre_v4 && !trimmed.starts_with("control.sqlite3.pre-v4-") {
+    if require_pre_v4 && !filename.starts_with("control.sqlite3.pre-v4-") {
         return Err(AppError::bad_request("invalidBackupFilename", "Only pre-v4 schema snapshots can be restored."));
     }
-    Ok(trimmed.to_string())
+    Ok(filename.to_string())
+}
+
+pub(crate) fn find_exact_filename_in_dir(dir: &Path, exact_name: &str) -> AppResult<Option<PathBuf>> {
+    let entries = match fs::read_dir(dir) {
+        Ok(e) => e,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e.into()),
+    };
+    let target = std::ffi::OsStr::new(exact_name);
+    for entry in entries.flatten() {
+        if entry.file_name().as_os_str() == target {
+            return Ok(Some(entry.path()));
+        }
+    }
+    Ok(None)
 }
 
 pub fn list_schema_backups(data_dir: &Path) -> AppResult<Vec<SchemaBackupInfo>> {
@@ -329,13 +390,37 @@ pub fn list_schema_backups(data_dir: &Path) -> AppResult<Vec<SchemaBackupInfo>> 
     Ok(out)
 }
 
-pub fn delete_schema_backup(data_dir: &Path, filename: &str) -> AppResult<()> {
+pub(crate) fn delete_schema_backup(data_dir: &Path, filename: &str) -> AppResult<()> {
     let clean = validate_desktop_backup_filename(filename, false)?;
-    let path = data_dir.join(&clean);
+    let Some(path) = find_exact_filename_in_dir(data_dir, &clean)? else {
+        return Err(AppError::not_found("backupNotFound", "Schema backup file not found."));
+    };
     check_regular_file(&path)?;
     if !path.is_file() {
         return Err(AppError::not_found("backupNotFound", "Schema backup file not found."));
     }
     fs::remove_file(&path)?;
     Ok(())
+}
+
+#[cfg(any(test, debug_assertions, feature = "test-hooks"))]
+#[doc(hidden)]
+pub fn delete_schema_backup_for_test(data_dir: &Path, filename: &str) -> AppResult<()> {
+    delete_schema_backup(data_dir, filename)
+}
+
+#[cfg(any(test, debug_assertions, feature = "test-hooks"))]
+#[doc(hidden)]
+pub fn preflight_restore_pre_v4_backup_for_test(data_dir: &Path, filename: &str) -> AppResult<String> {
+    preflight_restore_pre_v4_backup(data_dir, filename)
+}
+
+#[cfg(any(test, debug_assertions, feature = "test-hooks"))]
+#[doc(hidden)]
+pub fn restore_pre_v4_backup_exclusive_for_test(
+    data_dir: &Path,
+    filename: &str,
+    seal_after_restore: bool,
+) -> AppResult<SchemaRestoreResult> {
+    restore_pre_v4_backup_exclusive(data_dir, filename, seal_after_restore)
 }

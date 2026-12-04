@@ -95,7 +95,10 @@ fn map_rdp_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<RdpProfile> {
         name: r.get(1)?,
         bastion_server_id: r.get(2)?,
         target_host: r.get(3)?,
-        target_port: u16::try_from(r.get::<_, i64>(4)?).unwrap_or(3389),
+        target_port: {
+            let p = r.get::<_, i64>(4)?;
+            if (1..=65535).contains(&p) { p as u16 } else { 3389 }
+        },
         local_port: u16::try_from(r.get::<_, i64>(5)?).unwrap_or(0),
         username: r.get(6)?,
         domain: r.get(7)?,

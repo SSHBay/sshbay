@@ -43,6 +43,10 @@ impl TaskTracker {
 
     pub fn track_handle(&self, handle: JoinHandle<()>) {
         let mut guard = self.handles.lock().unwrap_or_else(|e| e.into_inner());
+        if *self.cancel_tx.borrow() {
+            handle.abort();
+            return;
+        }
         guard.retain(|h| !h.is_finished());
         guard.push(handle);
     }
@@ -51,20 +55,23 @@ impl TaskTracker {
     where
         F: Future<Output = ()> + Send + 'static,
     {
-        if self.is_cancelled() {
+        let mut guard = self.handles.lock().unwrap_or_else(|e| e.into_inner());
+        if *self.cancel_tx.borrow() {
             return;
         }
-        if let Ok(rt) = tokio::runtime::Handle::try_current() {
-            self.track_handle(rt.spawn(fut));
+        guard.retain(|h| !h.is_finished());
+        let handle = if let Ok(rt) = tokio::runtime::Handle::try_current() {
+            rt.spawn(fut)
         } else {
-            self.track_handle(tauri::async_runtime::handle().inner().spawn(fut));
-        }
+            tauri::async_runtime::handle().inner().spawn(fut)
+        };
+        guard.push(handle);
     }
 
     pub async fn cancel_and_await_all(&self, timeout: Duration) {
-        let _ = self.cancel_tx.send(true);
         let pending = {
             let mut guard = self.handles.lock().unwrap_or_else(|e| e.into_inner());
+            self.cancel_tx.send_replace(true);
             std::mem::take(&mut *guard)
         };
         let deadline = Instant::now() + timeout;
@@ -282,11 +289,61 @@ pub fn acquire_exclusive_maintenance(db_path: &Path, timeout: Duration) -> AppRe
     Ok(ExclusiveMaintenanceGuard { entry: entry.clone(), sealed_on_drop: false })
 }
 
+pub fn downgrade_seal_marker_path(db_path: &Path) -> PathBuf {
+    let mut os = db_path.as_os_str().to_os_string();
+    os.push(".downgrade-sealed");
+    PathBuf::from(os)
+}
+
+pub fn write_downgrade_seal_marker(db_path: &Path) -> AppResult<()> {
+    let marker = downgrade_seal_marker_path(db_path);
+    crate::acl::write_atomic(&marker, b"downgrade-sealed\n")
+}
+
+pub fn clear_downgrade_seal_marker(db_path: &Path) {
+    let _ = fs::remove_file(downgrade_seal_marker_path(db_path));
+}
+
+pub fn has_downgrade_seal_marker(db_path: &Path) -> bool {
+    fs::symlink_metadata(downgrade_seal_marker_path(db_path)).is_ok()
+}
+
+pub fn disable_ckpt_on_close(conn: &Connection) {
+    let _ = conn.set_db_config(rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true);
+}
+
+/// Reads SQLite header `user_version` (bytes 60..64) without opening SQLite or creating WAL/SHM
+/// sidecars when no non-empty `-wal` or `-journal` sidecar is present.
+pub fn peek_sqlite_user_version_non_mutating(db_path: &Path) -> AppResult<Option<i32>> {
+    use std::io::Read;
+    for suffix in ["-wal", "-journal"] {
+        let mut os = db_path.as_os_str().to_os_string();
+        os.push(suffix);
+        if fs::symlink_metadata(PathBuf::from(os)).is_ok_and(|m| m.len() > 0) {
+            return Ok(None);
+        }
+    }
+    let Ok(mut f) = fs::File::open(db_path) else {
+        return Ok(None);
+    };
+    let Ok(meta) = f.metadata() else { return Ok(None) };
+    if meta.len() < 64 {
+        return Ok(None);
+    }
+    let mut hdr = [0u8; 64];
+    if f.read_exact(&mut hdr).is_err() || &hdr[0..16] != b"SQLite format 3\0" {
+        return Ok(None);
+    }
+    Ok(Some(i32::from_be_bytes([hdr[60], hdr[61], hdr[62], hdr[63]])))
+}
+
+#[cfg(any(test, debug_assertions, feature = "test-hooks"))]
+#[doc(hidden)]
 pub fn clear_downgrade_seal_for_test(db_path: &Path) {
+    clear_downgrade_seal_marker(db_path);
     let entry = barrier_for(db_path);
     let mut st = entry.state.lock().unwrap_or_else(|e| e.into_inner());
     st.sealed = false;
-    st.exclusive = false;
     entry.cv.notify_all();
 }
 
@@ -294,4 +351,24 @@ pub fn active_reader_count(db_path: &Path) -> usize {
     let entry = barrier_for(db_path);
     let count = entry.state.lock().unwrap_or_else(|e| e.into_inner()).active_readers;
     count
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn task_tracker_cancel_works_with_zero_receivers_and_aborts_late_tracks() {
+        let tracker = TaskTracker::new();
+        tracker.cancel_and_await_all(Duration::from_secs(1)).await;
+        assert!(tracker.is_cancelled(), "cancel_and_await_all must store true even with zero receivers");
+
+        let late = tokio::spawn(async {
+            tokio::time::sleep(Duration::from_secs(60)).await;
+        });
+        let abort_check = late.abort_handle();
+        tracker.track_handle(late);
+        tokio::task::yield_now().await;
+        assert!(abort_check.is_finished(), "track_handle after cancel must abort immediately");
+    }
 }

@@ -30,6 +30,12 @@ pub async fn dispatch_command_with_origin(
     args: Value,
     origin: crate::extensions::CallerOrigin,
 ) -> AppResult<Value> {
+    if state.recovering.load(std::sync::atomic::Ordering::SeqCst) && cmd != "confirm_recovery_exit" {
+        return Err(AppError::unavailable(
+            "databaseMaintenanceLocked",
+            "SSHBay is in database recovery mode. Exit and restart SSHBay to continue.",
+        ));
+    }
     if origin == crate::extensions::CallerOrigin::WebAccess
         && (crate::commands_assets::is_core_desktop_only_command(cmd)
             || state.extensions.is_desktop_only_command(cmd))

@@ -18,7 +18,7 @@ use crate::web_server::{AssetFn, WebAccessManager};
 use crate::windows::WindowManager;
 use serde_json::Value;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use tokio::sync::broadcast;
 
@@ -43,6 +43,7 @@ pub struct AppState {
     pub app_handle: OnceLock<tauri::AppHandle>,
     pub teardown_epoch: Arc<AtomicU64>,
     pub bg_tasks: Arc<TaskTracker>,
+    pub recovering: AtomicBool,
 }
 
 impl AppState {
@@ -56,7 +57,18 @@ impl AppState {
         ext_list: Vec<Arc<dyn SshbayExtension>>,
     ) -> AppResult<Arc<Self>> {
         let data_dir = prepare_data_dir()?;
+        Self::initialize_in_dir(data_dir, web_root, asset_loader, ext_list)
+    }
+
+    pub fn initialize_in_dir(
+        data_dir: PathBuf,
+        web_root: PathBuf,
+        asset_loader: Option<AssetFn>,
+        ext_list: Vec<Arc<dyn SshbayExtension>>,
+    ) -> AppResult<Arc<Self>> {
         let db_path = data_dir.join("control.sqlite3");
+        // Normal desktop process startup intentionally clears any prior downgrade-exit marker.
+        crate::storage_barrier::clear_downgrade_seal_marker(&db_path);
         let store = Arc::new(Store::open(&db_path)?);
         let prefer_pf = crate::storage_v3::get_meta_string(&db_path, "prefer_program_files_openssh")
             .ok()
@@ -83,6 +95,8 @@ impl AppState {
             observations.clone(),
             events_tx.clone(),
         ));
+        actions.set_teardown_epoch(teardown_epoch.clone());
+        actions.set_tasks(bg_tasks.clone());
         let ext_ctx = ExtensionContext::new(
             data_dir.clone(),
             store.clone(),
@@ -170,6 +184,7 @@ impl AppState {
             app_handle: OnceLock::new(),
             teardown_epoch,
             bg_tasks,
+            recovering: AtomicBool::new(false),
         }))
     }
 
@@ -204,8 +219,11 @@ impl AppState {
         self.log_streams.stop_all();
         let mut handles = self.observations.disconnect_all_handles();
         handles.extend(self.actions.cancel_all_reconcilers_handles());
-        for h in handles {
-            let _ = tokio::time::timeout(std::time::Duration::from_secs(2), h).await;
+        for mut h in handles {
+            if tokio::time::timeout(std::time::Duration::from_secs(2), &mut h).await.is_err() {
+                h.abort();
+                let _ = h.await;
+            }
         }
         self.bg_tasks.cancel_and_await_all(std::time::Duration::from_secs(5)).await;
     }

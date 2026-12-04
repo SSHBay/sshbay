@@ -12,6 +12,7 @@ crate-type = ["rlib"]
 [features]
 default = ["custom-protocol"]
 custom-protocol = ["tauri/custom-protocol"]
+test-hooks = []
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }

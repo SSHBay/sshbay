@@ -19,12 +19,19 @@ impl ActionManager {
         target: VerifiedTarget,
         manifest_hash: String,
     ) {
+        let start_epoch = self.current_teardown_epoch();
         for _ in 0..120 {
-            if crate::asset_query::get_server_os_family(self.store.db_path(), &op.server_id).ok().as_deref() != Some("linux") {
+            if self.current_teardown_epoch() != start_epoch
+                || crate::asset_query::get_server_os_family(self.store.db_path(), &op.server_id).ok().as_deref() != Some("linux")
+            {
                 self.reconcilers.lock().unwrap().remove(&op.id);
                 return;
             }
             tokio::time::sleep(Duration::from_secs(3)).await;
+            if self.current_teardown_epoch() != start_epoch {
+                self.reconcilers.lock().unwrap().remove(&op.id);
+                return;
+            }
             let req = json!({
                 "protocol": 1,
                 "verb": "status",

@@ -12,11 +12,13 @@ use sshbay_lib::rdp_store::{RdpProfileInput, RdpStore};
 use sshbay_lib::snippets::WorkspacePrefs;
 use sshbay_lib::storage::Store;
 use sshbay_lib::storage_backup::{
-    acquire_exclusive_maintenance, clear_downgrade_seal_for_test, delete_schema_backup,
-    list_schema_backups, preflight_restore_pre_v4_backup, prepare_db_parent_dir,
-    restore_pre_v4_backup_exclusive, set_backup_fault_for_test, set_free_space_override_for_test,
-    sidecar_path, validate_desktop_backup_filename, verify_snapshot_readonly, BackupFaultMode,
-    TaskTracker,
+    acquire_exclusive_maintenance, clear_downgrade_seal_for_test,
+    delete_schema_backup_for_test as delete_schema_backup, list_schema_backups,
+    preflight_restore_pre_v4_backup_for_test as preflight_restore_pre_v4_backup,
+    prepare_db_parent_dir,
+    restore_pre_v4_backup_exclusive_for_test as restore_pre_v4_backup_exclusive,
+    set_backup_fault_for_test, set_free_space_override_for_test, sidecar_path,
+    validate_desktop_backup_filename, verify_snapshot_readonly, BackupFaultMode, TaskTracker,
 };
 use sshbay_lib::storage_schema::{schema_version, CURRENT_SCHEMA_VERSION};
 use sshbay_lib::storage_v4::{open_hardened_connection_v4, reconcile_unlinked_profiles_on};

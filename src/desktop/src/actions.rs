@@ -16,6 +16,7 @@ use chrono::{DateTime, Utc};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::broadcast;
@@ -39,6 +40,8 @@ pub struct ActionManager {
     caps_cache: Mutex<HashMap<String, CachedCaps>>,
     plans: Mutex<HashMap<String, ChangePlan>>,
     pub(crate) reconcilers: Mutex<HashMap<String, (String, tokio::task::JoinHandle<()>)>>,
+    teardown_epoch: Mutex<Arc<AtomicU64>>,
+    tasks: Mutex<Option<Arc<crate::storage_backup::TaskTracker>>>,
 }
 
 impl ActionManager {
@@ -56,7 +59,21 @@ impl ActionManager {
             caps_cache: Mutex::new(HashMap::new()),
             plans: Mutex::new(HashMap::new()),
             reconcilers: Mutex::new(HashMap::new()),
+            teardown_epoch: Mutex::new(Arc::new(AtomicU64::new(0))),
+            tasks: Mutex::new(None),
         }
+    }
+
+    pub fn set_teardown_epoch(&self, epoch: Arc<AtomicU64>) {
+        *self.teardown_epoch.lock().unwrap() = epoch;
+    }
+
+    pub fn set_tasks(&self, tasks: Arc<crate::storage_backup::TaskTracker>) {
+        *self.tasks.lock().unwrap() = Some(tasks);
+    }
+
+    pub(crate) fn current_teardown_epoch(&self) -> u64 {
+        self.teardown_epoch.lock().unwrap().load(Ordering::SeqCst)
     }
 
     pub fn invalidate_server(&self, server_id: &str) {
@@ -366,15 +383,18 @@ impl ActionManager {
         }
 
         if !matches!(op.status.as_str(), "succeeded" | "failed") {
-            let mgr = self.clone();
-            let op_id = op.id.clone();
-            let sid = op.server_id.clone();
-            let op_bg = op.clone();
-            let b_bg = binding.clone();
-            let t_bg = target.clone();
-            let mh_bg = plan.manifest_hash.clone();
-            let handle = tokio::spawn(async move { mgr.reconcile_loop(op_bg, b_bg, t_bg, mh_bg).await });
-            self.reconcilers.lock().unwrap().insert(op_id, (sid, handle));
+            let cancelled = self.tasks.lock().unwrap().as_ref().is_some_and(|t| t.is_cancelled());
+            if !cancelled {
+                let mgr = self.clone();
+                let op_id = op.id.clone();
+                let sid = op.server_id.clone();
+                let op_bg = op.clone();
+                let b_bg = binding.clone();
+                let t_bg = target.clone();
+                let mh_bg = plan.manifest_hash.clone();
+                let handle = tokio::spawn(async move { mgr.reconcile_loop(op_bg, b_bg, t_bg, mh_bg).await });
+                self.reconcilers.lock().unwrap().insert(op_id, (sid, handle));
+            }
         } else {
             self.trigger_post_action_refresh(&op);
         }

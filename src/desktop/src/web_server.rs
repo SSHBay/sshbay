@@ -216,14 +216,18 @@ impl WebAccessManager {
     }
 
     pub async fn stop_and_wait(&self, timeout: std::time::Duration) {
-        if let Some(handle) = self.stop_inner() {
-            let _ = tokio::time::timeout(timeout, handle).await;
+        let _apply_guard = self.apply_lock.lock().await;
+        if let Some(mut handle) = self.stop_inner() {
+            if tokio::time::timeout(timeout, &mut handle).await.is_err() {
+                handle.abort();
+                let _ = handle.await;
+            }
         }
     }
 
     fn stop_inner(&self) -> Option<tokio::task::JoinHandle<()>> {
         if let Some(srv) = self.state.lock().unwrap().running.take() {
-            let _ = srv.stop_tx.send(true);
+            srv.stop_tx.send_replace(true);
             return Some(srv.handle);
         }
         None
@@ -245,23 +249,35 @@ async fn serve_loop(
     mut stop_rx: watch::Receiver<bool>,
 ) {
     let sem = Arc::new(Semaphore::new(MAX_CONNECTIONS));
+    let mut active_conns: Vec<tokio::task::JoinHandle<()>> = Vec::new();
     loop {
         tokio::select! {
             _ = stop_rx.changed() => { if *stop_rx.borrow() { break; } }
             accepted = listener.accept() => {
                 let Ok((stream, peer)) = accepted else { continue };
                 let Ok(permit) = sem.clone().try_acquire_owned() else { continue };
+                active_conns.retain(|h| !h.is_finished());
                 let (web_root, asset_loader, token, token_rev_conn, clients, events_tx, dispatch, limiter, stop_conn) = (
                     web_root.clone(), asset_loader.clone(), token.clone(), token_rev_rx.clone(), clients.clone(), events_tx.clone(),
                     dispatch.clone(), limiter.clone(), stop_rx.clone()
                 );
-                tokio::spawn(async move {
+                let h = tokio::spawn(async move {
                     let _permit = permit;
                     let _ = handle_connection(
                         stream, peer.ip(), port, web_root, asset_loader, token, token_rev_conn, clients, events_tx, dispatch, limiter, stop_conn,
                     ).await;
                 });
+                active_conns.push(h);
             }
+        }
+    }
+    drop(listener);
+    let drain_deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
+    for mut h in active_conns {
+        let rem = drain_deadline.saturating_duration_since(tokio::time::Instant::now());
+        if rem.is_zero() || tokio::time::timeout(rem, &mut h).await.is_err() {
+            h.abort();
+            let _ = h.await;
         }
     }
 }
@@ -342,6 +358,9 @@ mod tests {
             "commander_preview_local",
             "launch_rdp_session",
             "set_web_access",
+            "restore_schema_backup",
+            "delete_schema_backup",
+            "confirm_recovery_exit",
         ] {
             let dbody = format!(r#"{{"cmd":"{desktop_cmd}","args":{{}}}}"#);
             let mut s = TcpStream::connect(("127.0.0.1", port)).await.unwrap();

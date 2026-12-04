@@ -44,6 +44,7 @@ pub fn is_core_desktop_only_command(cmd: &str) -> bool {
             | "open_external_link"
             | "restore_schema_backup"
             | "delete_schema_backup"
+            | "confirm_recovery_exit"
     )
 }
 
@@ -278,23 +279,34 @@ pub async fn dispatch_assets(state: Arc<AppState>, cmd: &str, args: Value) -> Op
             });
             Some(res)
         }
-        "list_schema_backups" => Some(
-            list_schema_backups(&state.data_dir)
-                .map(|v| serde_json::to_value(v).unwrap_or(Value::Array(vec![]))),
-        ),
+        "list_schema_backups" => {
+            let dir = state.data_dir.clone();
+            let res = tokio::task::spawn_blocking(move || list_schema_backups(&dir))
+                .await
+                .map_err(|e| AppError::internal(format!("Schema backup listing failed: {e}")))
+                .and_then(|r| r)
+                .map(|v| serde_json::to_value(v).unwrap_or(Value::Array(vec![])));
+            Some(res)
+        }
         "delete_schema_backup" => {
             #[derive(Deserialize)]
             #[serde(rename_all = "camelCase")]
             struct Input { filename: String }
             let input: Input = match parse(args) { Ok(v) => v, Err(e) => return Some(Err(e)) };
-            Some(delete_schema_backup(&state.data_dir, &input.filename).map(|()| json!({ "deleted": true })))
+            let dir = state.data_dir.clone();
+            let res = tokio::task::spawn_blocking(move || delete_schema_backup(&dir, &input.filename))
+                .await
+                .map_err(|e| AppError::internal(format!("Schema backup deletion failed: {e}")))
+                .and_then(|r| r)
+                .map(|()| json!({ "deleted": true }));
+            Some(res)
         }
         "restore_schema_backup" => {
             #[derive(Deserialize)]
             #[serde(rename_all = "camelCase")]
             struct Input { filename: String }
             let input: Input = match parse(args) { Ok(v) => v, Err(e) => return Some(Err(e)) };
-            // Validate filename, file existence, snapshot integrity, and free space BEFORE shutting down runtime.
+            // Validate filename, exact presence, snapshot integrity, disk space, and external lock BEFORE shutdown.
             let preflight_dir = state.data_dir.clone();
             let preflight_name = input.filename.clone();
             let preflight = tokio::task::spawn_blocking(move || {
@@ -307,21 +319,49 @@ pub async fn dispatch_assets(state: Arc<AppState>, cmd: &str, args: Value) -> Op
                 Ok(n) => n,
                 Err(e) => return Some(Err(e)),
             };
+            if state
+                .recovering
+                .compare_exchange(
+                    false,
+                    true,
+                    std::sync::atomic::Ordering::SeqCst,
+                    std::sync::atomic::Ordering::SeqCst,
+                )
+                .is_err()
+            {
+                return Some(Err(AppError::unavailable(
+                    "databaseMaintenanceLocked",
+                    "A database recovery operation is already in progress.",
+                )));
+            }
             state.shutdown_for_recovery().await;
             let data_dir = state.data_dir.clone();
             let res = tokio::task::spawn_blocking(move || restore_pre_v4_backup_exclusive(&data_dir, &clean_name, true))
                 .await
                 .map_err(|e| AppError::internal(format!("Schema recovery task failed: {e}")))
                 .and_then(|r| r);
-            if res.is_ok() {
-                if let Some(app) = state.app_handle.get().cloned() {
-                    tokio::spawn(async move {
-                        tokio::time::sleep(std::time::Duration::from_millis(450)).await;
-                        app.exit(0);
-                    });
-                }
+            match res {
+                Ok(v) => Some(Ok(serde_json::to_value(v).unwrap_or(Value::Null))),
+                Err(err) => Some(Err(AppError::unavailable(
+                    "restoreAbortedRestartRequired",
+                    format!(
+                        "Database restore stopped after runtime shutdown ({}): {}. Restart SSHBay before continuing.",
+                        err.code, err.message
+                    ),
+                ))),
             }
-            Some(res.map(|v| serde_json::to_value(v).unwrap_or(Value::Null)))
+        }
+        "confirm_recovery_exit" => {
+            if !state.recovering.load(std::sync::atomic::Ordering::SeqCst) {
+                return Some(Err(AppError::conflict(
+                    "recoveryNotActive",
+                    "No completed database recovery requires an application exit.",
+                )));
+            }
+            if let Some(app) = state.app_handle.get().cloned() {
+                app.exit(0);
+            }
+            Some(Ok(json!({ "exiting": true })))
         }
         _ => None,
     }
