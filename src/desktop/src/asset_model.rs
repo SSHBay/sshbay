@@ -273,8 +273,11 @@ pub fn is_loopback_target_host(raw: &str) -> bool {
     {
         return true;
     }
+    // Windows also connects an address with one trailing dot, or with an IPv6 zone id (`::1%1`).
+    let bare = norm.strip_suffix('.').unwrap_or(&norm);
+    let addr = normalize_target_host(bare.split_once('%').map_or(bare, |(addr, _)| addr));
     let local_v4 = |v4: Ipv4Addr| v4.is_loopback() || v4.is_unspecified();
-    match norm.parse::<IpAddr>() {
+    match addr.parse::<IpAddr>() {
         Ok(IpAddr::V4(v4)) => local_v4(v4),
         Ok(IpAddr::V6(v6)) => v6.is_loopback() || v6.is_unspecified() || v6.to_ipv4().is_some_and(local_v4),
         Err(_) => false,

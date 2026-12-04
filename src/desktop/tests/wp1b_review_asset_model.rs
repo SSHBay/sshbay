@@ -20,6 +20,16 @@ fn loose_ipv4_and_unspecified_hosts_count_as_loopback() {
 }
 
 #[test]
+fn loopback_hosts_with_a_trailing_dot_or_a_zone_id_count_as_loopback() {
+    for host in ["127.0.0.1.", "127.1.", "0x7f000001.", "0.0.0.0.", "::1%1", "[::1%1]", "::%eth0", "::ffff:127.0.0.1%3"] {
+        assert!(is_loopback_target_host(host), "Windows connects {host} to this machine");
+    }
+    for host in ["10.0.0.1.", "fe80::1%1", "[fe80::1%eth0]", "rdp.example.com.", "127.0.0.1..", "%1"] {
+        assert!(!is_loopback_target_host(host), "{host} is not a loopback target");
+    }
+}
+
+#[test]
 fn direct_rdp_launch_to_a_loose_loopback_form_is_blocked() {
     let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join("control.sqlite3");
