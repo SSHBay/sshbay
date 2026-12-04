@@ -87,6 +87,53 @@ pub fn verify_collector_fence(db_path: &Path, fence: &CollectorFence) -> AppResu
     verify_collector_fence_on(&conn, fence)
 }
 
+/// The fence still holds and its SSH transport is still bound to `server_id`.
+fn fence_holds_for_server_on(conn: &Connection, fence: &CollectorFence, server_id: &str) -> AppResult<bool> {
+    let bound_sid: Option<String> = conn
+        .query_row(
+            "SELECT ssh_server_id FROM asset_transports WHERE id = ?1 AND transport_kind = 'ssh'",
+            params![&fence.transport_id],
+            |r| r.get(0),
+        )
+        .optional()?
+        .flatten();
+    Ok(bound_sid.as_deref() == Some(server_id) && verify_collector_fence_on(conn, fence)?)
+}
+
+/// Records a guided-change operation in one write transaction. With a fence the record needs the
+/// asset, transport and generation the change ran against, so a helper result is never stored for a
+/// changed target. Without one it only needs the server row, so a stop reason can still be written
+/// but a record removed with its server is never recreated.
+#[allow(clippy::too_many_arguments)]
+pub fn save_operation_fenced(
+    db_path: &Path,
+    fence: Option<&CollectorFence>,
+    server_id: &str,
+    operation_id: &str,
+    plan_id: &str,
+    status: &str,
+    payload: &str,
+) -> AppResult<bool> {
+    let mut conn = open_hardened_connection_v4(db_path)?;
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let current = match fence {
+        Some(f) => fence_holds_for_server_on(&tx, f, server_id)?,
+        None => tx
+            .query_row("SELECT 1 FROM servers WHERE id = ?1", params![server_id], |r| r.get::<_, i64>(0))
+            .optional()?
+            .is_some(),
+    };
+    if !current {
+        if let Some(f) = fence {
+            log_fence_discard("operation", server_id, &f.asset_id, f.identity_epoch, f.profile_generation, f.session_revision);
+        }
+        return Ok(false);
+    }
+    crate::storage::save_operation_on(&tx, operation_id, plan_id, server_id, status, payload)?;
+    tx.commit()?;
+    Ok(true)
+}
+
 pub fn log_fence_discard(
     site: &str,
     server_id: &str,
@@ -114,15 +161,7 @@ pub fn record_metric_minute_fenced(
 ) -> AppResult<bool> {
     let mut conn = open_hardened_connection_v4(db_path)?;
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let bound_sid: Option<String> = tx
-        .query_row(
-            "SELECT ssh_server_id FROM asset_transports WHERE id = ?1 AND transport_kind = 'ssh'",
-            params![&fence.transport_id],
-            |r| r.get(0),
-        )
-        .optional()?
-        .flatten();
-    if bound_sid.as_deref() != Some(server_id) || !verify_collector_fence_on(&tx, fence)? {
+    if !fence_holds_for_server_on(&tx, fence, server_id)? {
         log_fence_discard(
             "metrics_rollup",
             server_id,

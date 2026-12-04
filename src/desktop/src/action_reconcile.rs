@@ -2,6 +2,7 @@
 
 use crate::action_types::{map_remote_status, push_op_event, ChangeOperation};
 use crate::actions::ActionManager;
+use crate::collector_fence::{save_operation_fenced, verify_collector_fence, CollectorFence};
 use crate::collectors::probe_host;
 use crate::error::{AppError, AppResult};
 use crate::ssh::{acquire_pinned_known_hosts, resolve_binding, run_ssh, SshAliasBinding};
@@ -11,26 +12,46 @@ use serde_json::{json, Value};
 use std::sync::Arc;
 use std::time::Duration;
 
+const CHANGED_DURING_RECONCILE: &str =
+    "The server profile changed while this change was being confirmed. Check the server before you retry.";
+
 impl ActionManager {
+    /// Polls the helper journal until the change settles. Every guard runs after the wait, right before
+    /// the helper call it protects, and helper results are stored only while `fence` (the session fence
+    /// the change was approved under) still holds. A database error retries the round instead of
+    /// leaving the operation in a running state; a lost guard records why polling stopped.
     pub(crate) async fn reconcile_loop(
         self: Arc<Self>,
         mut op: ChangeOperation,
         binding: SshAliasBinding,
         target: VerifiedTarget,
+        fence: CollectorFence,
         manifest_hash: String,
     ) {
         let start_epoch = self.current_teardown_epoch();
+        let db_path = self.store.db_path().to_path_buf();
+        let mut unsaved = false;
+        let mut noted_unknown = false;
         for _ in 0..120 {
-            if self.current_teardown_epoch() != start_epoch
-                || crate::asset_query::get_server_os_family(self.store.db_path(), &op.server_id).ok().as_deref() != Some("linux")
-            {
-                self.reconcilers.lock().unwrap().remove(&op.id);
-                return;
-            }
             tokio::time::sleep(Duration::from_secs(3)).await;
             if self.current_teardown_epoch() != start_epoch {
-                self.reconcilers.lock().unwrap().remove(&op.id);
-                return;
+                return self.stop_reconcile(op, "SSHBay closed its sessions before this change was confirmed. Check the server before you retry.");
+            }
+            match crate::asset_query::get_server_os_family(&db_path, &op.server_id) {
+                Ok(family) if family == "linux" => {}
+                Ok(_) => return self.stop_reconcile(op, "The server is no longer marked as Linux, so SSHBay stopped checking this change."),
+                Err(e) => {
+                    eprintln!("[reconcile] operation {} could not read the server platform: {}", op.id, e.code);
+                    continue;
+                }
+            }
+            match verify_collector_fence(&db_path, &fence) {
+                Ok(true) => {}
+                Ok(false) => return self.stop_reconcile(op, CHANGED_DURING_RECONCILE),
+                Err(e) => {
+                    eprintln!("[reconcile] operation {} could not check its server fence: {}", op.id, e.code);
+                    continue;
+                }
             }
             let req = json!({
                 "protocol": 1,
@@ -48,39 +69,70 @@ impl ActionManager {
             let remote = reply.get("status").and_then(Value::as_str).unwrap_or("unknown");
             let verified = reply.get("verified").and_then(Value::as_bool).unwrap_or(false);
             let mapped = map_remote_status(remote, verified);
-            if mapped != op.status {
+            if remote == "unknown" && !noted_unknown {
+                push_op_event(
+                    &mut op,
+                    "outcomeUnknown",
+                    "Remote helper reported an uncertain outcome after worker exit. Inspect service or dpkg state before retrying.".into(),
+                );
+                noted_unknown = true;
+                unsaved = true;
+            } else if mapped != op.status {
                 let detail = if mapped == "succeeded" {
                     "Verification passed.".into()
                 } else {
                     format!("Remote journal reports status: {remote}.")
                 };
                 push_op_event(&mut op, mapped, detail);
-                let _ = self.persist_operation(&op);
+                unsaved = true;
+            }
+            if unsaved {
+                match self.persist_operation_fenced(&op, Some(&fence)) {
+                    Ok(true) => unsaved = false,
+                    Ok(false) => return self.stop_reconcile(op, CHANGED_DURING_RECONCILE),
+                    Err(e) => {
+                        eprintln!("[reconcile] operation {} status not saved yet: {}", op.id, e.code);
+                        continue;
+                    }
+                }
             }
             if matches!(op.status.as_str(), "succeeded" | "failed") {
-                let _ = self.store.retire_change(&op.plan_id, &op.id, &manifest_hash, &target.host_key);
+                // Retiring the plan only blocks a replay of this change, so it does not depend on the fence.
+                if let Err(e) = self.store.retire_change(&op.plan_id, &op.id, &manifest_hash, &target.host_key) {
+                    eprintln!("[reconcile] operation {} plan not retired: {}", op.id, e.code);
+                }
                 self.trigger_post_action_refresh(&op);
                 self.reconcilers.lock().unwrap().remove(&op.id);
                 return;
             }
             if remote == "unknown" {
-                push_op_event(
-                    &mut op,
-                    "outcomeUnknown",
-                    "Remote helper reported an uncertain outcome after worker exit. Inspect service or dpkg state before retrying.".into(),
-                );
-                let _ = self.persist_operation(&op);
                 self.reconcilers.lock().unwrap().remove(&op.id);
                 return;
             }
         }
-        push_op_event(
-            &mut op,
-            "outcomeUnknown",
-            "Reconciliation poll budget expired; verify status directly on host.".into(),
-        );
-        let _ = self.persist_operation(&op);
+        self.stop_reconcile(op, "Reconciliation poll budget expired; verify status directly on host.");
+    }
+
+    /// Records why polling stopped (only while the server still exists) and drops the reconciler.
+    /// During recovery shutdown nothing is written: the database is being replaced.
+    fn stop_reconcile(&self, mut op: ChangeOperation, reason: &str) {
+        if !self.recovery_started() {
+            push_op_event(&mut op, "outcomeUnknown", reason.into());
+            if let Err(e) = self.persist_operation_fenced(&op, None) {
+                eprintln!("[reconcile] operation {} stop reason not saved: {}", op.id, e.code);
+            }
+        }
         self.reconcilers.lock().unwrap().remove(&op.id);
+    }
+
+    fn persist_operation_fenced(&self, op: &ChangeOperation, fence: Option<&CollectorFence>) -> AppResult<bool> {
+        let payload = serde_json::to_string(op)
+            .map_err(|e| AppError::internal(format!("Operation serialization failed: {e}")))?;
+        let saved = save_operation_fenced(self.store.db_path(), fence, &op.server_id, &op.id, &op.plan_id, &op.status, &payload)?;
+        if saved {
+            let _ = self.events_tx.send(("operation-changed".into(), json!({ "serverId": op.server_id, "operation": op })));
+        }
+        Ok(saved)
     }
 
     pub(crate) fn trigger_post_action_refresh(&self, op: &ChangeOperation) {

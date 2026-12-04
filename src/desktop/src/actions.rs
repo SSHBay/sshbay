@@ -76,14 +76,16 @@ impl ActionManager {
         self.teardown_epoch.lock().unwrap().load(Ordering::SeqCst)
     }
 
+    /// Drops cached capabilities and unapproved plans. Running reconcilers are left to notice the
+    /// change at their next fence check, so they record why they stopped instead of vanishing.
     pub fn invalidate_server(&self, server_id: &str) {
         self.caps_cache.lock().unwrap().remove(server_id);
         self.plans.lock().unwrap().retain(|_, p| p.server_id != server_id);
-        let mut rec = self.reconcilers.lock().unwrap();
-        let ids: Vec<String> = rec.iter().filter(|(_, (sid, _))| sid == server_id).map(|(k, _)| k.clone()).collect();
-        for k in ids {
-            if let Some((_, h)) = rec.remove(&k) { h.abort(); }
-        }
+    }
+
+    /// Recovery shutdown has started; background work must not start or write any more.
+    pub(crate) fn recovery_started(&self) -> bool {
+        self.tasks.lock().unwrap().as_ref().is_some_and(|t| t.is_cancelled())
     }
 
     pub fn cancel_all_reconcilers(&self) {
@@ -339,7 +341,7 @@ impl ActionManager {
         {
             return Err(AppError::conflict("stalePolicy", "Server identity or permissions changed since preview."));
         }
-        let (binding, target, _) = self.observations.verified_binding(server_id)?;
+        let (binding, target, fence) = self.observations.verified_session(server_id)?;
         if target.machine_id != plan.machine_id || target.host_key != plan.host_key {
             return Err(AppError::conflict("remoteIdentityMismatch", "Verified host identity changed since preview."));
         }
@@ -383,8 +385,7 @@ impl ActionManager {
         }
 
         if !matches!(op.status.as_str(), "succeeded" | "failed") {
-            let cancelled = self.tasks.lock().unwrap().as_ref().is_some_and(|t| t.is_cancelled());
-            if !cancelled {
+            if !self.recovery_started() {
                 let mgr = self.clone();
                 let op_id = op.id.clone();
                 let sid = op.server_id.clone();
@@ -392,7 +393,7 @@ impl ActionManager {
                 let b_bg = binding.clone();
                 let t_bg = target.clone();
                 let mh_bg = plan.manifest_hash.clone();
-                let handle = tokio::spawn(async move { mgr.reconcile_loop(op_bg, b_bg, t_bg, mh_bg).await });
+                let handle = tokio::spawn(async move { mgr.reconcile_loop(op_bg, b_bg, t_bg, fence, mh_bg).await });
                 self.reconcilers.lock().unwrap().insert(op_id, (sid, handle));
             }
         } else {

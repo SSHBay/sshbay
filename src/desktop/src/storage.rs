@@ -278,20 +278,7 @@ impl Store {
 
     pub fn save_operation(&self, id: &str, plan_id: &str, server_id: &str, status: &str, payload: &str) -> AppResult<()> {
         let conn = self.conn()?;
-        let retired: Option<i32> = conn
-            .query_row("SELECT 1 FROM retired_changes WHERE plan_id = ?1", params![plan_id], |r| r.get(0))
-            .optional()?;
-        if retired.is_some() {
-            return Err(AppError::conflict("retiredChange", "Retired change identity cannot be reused."));
-        }
-        let now = Utc::now().to_rfc3339();
-        conn.execute(
-            "INSERT INTO operations (id, plan_id, server_id, payload, status, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
-             ON CONFLICT(id) DO UPDATE SET payload=excluded.payload, status=excluded.status, updated_at=excluded.updated_at",
-            params![id, plan_id, server_id, payload, status, now],
-        )?;
-        Ok(())
+        save_operation_on(&conn, id, plan_id, server_id, status, payload)
     }
 
     pub fn list_operations(&self, server_id: &str) -> AppResult<Vec<String>> {
@@ -397,6 +384,24 @@ impl Store {
         let conn = self.conn()?;
         crate::storage_schema::schema_version(&conn)
     }
+}
+
+/// Writes a guided-change operation record unless its plan was retired.
+pub(crate) fn save_operation_on(conn: &Connection, id: &str, plan_id: &str, server_id: &str, status: &str, payload: &str) -> AppResult<()> {
+    let retired: Option<i32> = conn
+        .query_row("SELECT 1 FROM retired_changes WHERE plan_id = ?1", params![plan_id], |r| r.get(0))
+        .optional()?;
+    if retired.is_some() {
+        return Err(AppError::conflict("retiredChange", "Retired change identity cannot be reused."));
+    }
+    let now = Utc::now().to_rfc3339();
+    conn.execute(
+        "INSERT INTO operations (id, plan_id, server_id, payload, status, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+         ON CONFLICT(id) DO UPDATE SET payload=excluded.payload, status=excluded.status, updated_at=excluded.updated_at",
+        params![id, plan_id, server_id, payload, status, now],
+    )?;
+    Ok(())
 }
 
 #[cfg(test)]
