@@ -139,6 +139,7 @@ function createBackend(options = {}) {
     bastionDeleteOnce: true,
     failBackupDeleteOnce: false,
     failExitOnce: false,
+    exitNotActiveOnce: false,
     staleOnce: new Set(),
     restoreSteps: [],
     releaseRestore: null,
@@ -303,6 +304,10 @@ function createBackend(options = {}) {
         };
       }
       case "confirm_recovery_exit":
+        if (s.exitNotActiveOnce) {
+          s.exitNotActiveOnce = false;
+          return rpcError(409, "recoveryNotActive", "No completed database recovery requires an application exit.");
+        }
         if (s.failExitOnce) {
           s.failExitOnce = false;
           return rpcError(503, "databaseBusy", "Shutdown is still draining connections (mock).");
@@ -730,6 +735,25 @@ test("WP-1b restore aborted after shutdown still requires Exit SSHBay", async ({
   await expect(dialog(page)).toHaveCount(1);
   await dialog(page).getByRole("button", { name: "Exit SSHBay" }).click();
   await expect.poll(() => be.sent("confirm_recovery_exit").length).toBe(1);
+});
+
+test("WP-1b exit dialog: recoveryNotActive gives exit guidance instead of closing the dialog", async ({ page }) => {
+  const be = createBackend();
+  be.restoreSteps = ["aborted"];
+  be.exitNotActiveOnce = true;
+  await openDesktop(page, be);
+  await page.getByRole("button", { name: "Settings" }).click();
+  await page.locator('[data-panel="schema-backups"]').getByRole("button", { name: `Restore pre-v4 ${preV4}` }).click();
+  await dialog(page).getByRole("button", { name: "Restore snapshot" }).click();
+  const exitBtn = dialog(page).getByRole("button", { name: "Exit SSHBay" });
+  await exitBtn.click();
+  await expect(dialog(page).getByRole("alert").locator("div")).toHaveText([
+    "No completed database recovery requires an application exit.",
+    "SSHBay could not exit on its own. Close the SSHBay window, then start SSHBay again.",
+  ]);
+  await expect(dialog(page)).not.toContainText("Close this dialog");
+  await expect(exitBtn).toBeEnabled();
+  await expectAccessible(page, "exit dialog recoveryNotActive");
 });
 
 test("WP-1b overview explains missing metrics for a connected non-Linux asset", async ({ page }) => {

@@ -43,6 +43,7 @@ export const DE_WP1B_STRINGS: Record<string, string> = {
   "schemaBackups.restoreAbortedTitle": "Wiederherstellung abgebrochen",
   "schemaBackups.restoreAbortedBody": "Die Datenbankdatei wurde nicht ersetzt. SSHBay hat seine Hintergrundarbeit bereits beendet, also beende SSHBay jetzt und starte es neu.",
   "schemaBackups.exitBtn": "SSHBay beenden",
+  "schemaBackups.exitNotConfirmed": "SSHBay konnte sich nicht selbst beenden. Schließe das SSHBay-Fenster und starte SSHBay dann neu.",
   "fleet.serverRemovedOk": "{name} entfernt.",
   "backup.exportedOk": "Geheimnisfreies Workspace-Backup exportiert (v2-JSON).",
   "backup.importedOk": "Backup importiert ({summary}).",

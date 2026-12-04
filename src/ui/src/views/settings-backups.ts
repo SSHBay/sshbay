@@ -115,6 +115,12 @@ function showExitRequired(d: BackupDialog, title: string, lines: string[], warni
       await assetApi.confirmRecoveryExit();
     } catch (err) {
       exitBtn.disabled = false;
+      if (extractErrorCode(err) === "recoveryNotActive") {
+        // This dialog cannot be closed, so the general "close this dialog" advice does not apply here.
+        exitErr.replaceChildren(el("div", null, errMsg(err)), el("div", null, t("schemaBackups.exitNotConfirmed")));
+        exitErr.hidden = false;
+        return;
+      }
       showInlineError(exitErr, err);
     }
   });
