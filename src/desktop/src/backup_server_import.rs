@@ -38,12 +38,16 @@ pub(crate) fn import_servers_block(
         };
         let target_id = if let Some(existing_id) = alias_to_id.get(&key).cloned() {
             if sections.servers && update_existing {
-                if let Ok(cur) = store.get_server(&existing_id) {
-                    if let Ok((updated, _)) = store.edit_server_with_direct(&cur.id, cur.generation, display_name, alias, direct) {
+                let edited = store
+                    .get_server(&existing_id)
+                    .and_then(|cur| store.edit_server_with_direct(&cur.id, cur.generation, display_name, alias, direct));
+                match edited {
+                    Ok((updated, _)) => {
                         // Counted first: the edit is committed even if a detail below fails.
                         res.servers_updated += 1;
                         apply_server_meta(store, prefs, db_path, &updated, eobj, ident_map)?;
                     }
+                    Err(_) => res.servers_skipped += 1,
                 }
             } else if sections.servers {
                 res.servers_skipped += 1;

@@ -82,6 +82,20 @@ fn backup_import_fails_instead_of_dropping_server_details_it_could_not_store() {
 }
 
 #[test]
+fn backup_import_counts_an_update_it_could_not_apply_as_skipped() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("control.sqlite3");
+    let store = Store::open(&db).unwrap();
+    store.add_server_with_direct("Web", "web-1", None).unwrap();
+
+    let raw = backup(json!([{ "displayName": "x".repeat(500), "alias": "web-1" }]));
+    let res = try_import(&store, &db, raw, "update").unwrap();
+    assert_eq!(res.servers_updated, 0, "the rejected edit did not update the server");
+    assert_eq!(res.servers_skipped, 1, "a server the import could not update is reported as skipped");
+    assert_eq!(by_alias(&store, "web-1").display_name, "Web");
+}
+
+#[test]
 fn backup_import_never_takes_guided_or_shell_grants_from_the_file_in_update_mode() {
     let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join("control.sqlite3");
