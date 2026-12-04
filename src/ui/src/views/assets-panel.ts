@@ -71,6 +71,9 @@ async function runRowAction(
     cb.onFlash("ok", okText);
   } catch (err) {
     cb.onFlash("warn", t("assets.savedReloadFailed", { message: errMsg(err) }), err);
+  } finally {
+    // A refresh that did not re-render the panel leaves this button in place, so make it usable again.
+    if (btn.isConnected) btn.disabled = false;
   }
   if (!btn.isConnected) {
     for (const selector of assetFocusTargets(asset.id, "edit")) {
