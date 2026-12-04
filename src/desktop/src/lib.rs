@@ -3,6 +3,7 @@ pub mod action_reconcile;
 pub mod action_types;
 pub mod actions;
 pub mod asset_backup;
+mod asset_backup_rebind;
 pub mod asset_model;
 pub mod asset_mutations;
 pub mod asset_query;
