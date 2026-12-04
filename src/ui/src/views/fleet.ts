@@ -45,7 +45,7 @@ export function renderFleetView(
     kpiCard("Registered servers", String(entries.length), "Native OpenSSH profiles"),
     kpiCard("Connected", String(connectedCount), connectedCount === entries.length && entries.length > 0 ? "All active" : "Ready to connect"),
     kpiCard("Pending updates", String(updatesTotal), "Unheld across connected hosts"),
-    kpiCard("Architecture", "Local only", "No cloud relay · zero telemetry"),
+    kpiCard("Architecture", "Stored locally", "No cloud relay · no analytics, no crash reports"),
   );
 
   const tableHost = el("div", null);

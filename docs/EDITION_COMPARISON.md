@@ -52,7 +52,7 @@ Status values: `Implemented (OS)`, `Planned (OS)`, `Planned (Pro)`, `Planned (OS
 | Interactive process management (inspect sockets/cmdline/cgroup, guarded signals protecting system daemons) | Yes | Same (plus fleet bulk signals) | Implemented (OS) |
 | Single-host Docker & Podman management (lifecycle, tail logs, exec shell, inspect, images, volumes, networks, Compose) | Yes | Same (plus multi-host Compose/GitOps rollouts & drift) | Implemented (OS) / Planned (PRO-10) |
 | APT update view (security / Ubuntu / third-party / held) | Yes | Same | Implemented (OS) |
-| Guided allowlisted restarts, version-pinned package updates (up to 20 packages), and opt-in `sshd` Post-Quantum KEX drop-in (`05-sshbay-pq-kex.conf`) with dry-run, SHA-256 manifest, approval and verification via the root-owned helper | Yes | Same | Implemented (OS) |
+| Guided allowlisted restarts, APT package list refresh, version-pinned package updates (up to 20 packages), and opt-in `sshd` Post-Quantum KEX drop-in (`05-sshbay-pq-kex.conf`) with dry-run, SHA-256 manifest, approval and verification via the root-owned helper | Yes | Same | Implemented (OS) |
 | Scheduled maintenance windows and unattended allowlisted automation | No | Yes | Planned (Pro) |
 
 ### Security and compliance
@@ -71,7 +71,7 @@ Status values: `Implemented (OS)`, `Planned (OS)`, `Planned (Pro)`, `Planned (OS
 | Native ConPTY + OpenSSH terminal (per-server Close-on-Exit, Keepalive, default directory), saved command snippets (up to 200 custom, JSON export/import) | Yes | Same | Implemented (OS) |
 | Terminal Split-Broadcast Mode & Drag-and-Drop File Upload (`OS-11`) | Yes | Same | Implemented (OS) |
 | SSH tunnel manager (`-N -L`, `-R`, `-D` SOCKS5, up to 32 presets per server) | Yes | Same | Implemented (OS) |
-| Dual-Pane SFTP Commander ("SSHBay Commander", `OS-08`: Local <-> Remote & Remote <-> Remote, keyboard-first, F3 Text/Hex viewer, SHA-256 transfers, chmod) | Yes | Same (plus Pro Commander Power-Tools) | Implemented (OS) / Planned (PRO-15) |
+| Dual-pane file manager over SSH ("SSHBay Commander", `OS-08`: Local <-> Remote & Remote <-> Remote, keyboard-first, F3 Text/Hex viewer, SHA-256 transfers, chmod) | Yes | Same (plus Pro Commander Power-Tools) | Implemented (OS) / Planned (PRO-15) |
 | Detachable & Re-dockable Multi-Window Tool Panes (`OS-12`) | Yes | Same | Implemented (OS) |
 | Pro Commander Power-Tools (`PRO-15`: Directory Sync, Multi-Rename, Server-to-Server, `F4` Diff Edit, Transfer Queue, Archives, FTP/FTPS) | No | Yes | Planned (Pro) |
 | Validated remote config editing with diff, syntax check and auto-backup | No | Yes | Planned (Pro) |
@@ -109,7 +109,7 @@ Status values: `Implemented (OS)`, `Planned (OS)`, `Planned (Pro)`, `Planned (OS
 | Capability | Open Source (Apache-2.0) | SSHBay Pro | Status |
 | --- | --- | --- | --- |
 | Controlled local MCP gateway for external AI agents (`PRO-17`, `sshbay-mcp`, `ADR-007` & `ADR-008`): opt-in `stdio`-only server over User-SID + session-authenticated local IPC with architecturally enforced read-only Unified Asset telemetry/log/posture/advisory tools (explicit `os_family`, `identity_epoch`, and `management_state`), dry-run-only `propose_change_plan` for eligible Linux helper targets (re-validated and manually approved solely in SSHBay UI), default cross-platform pseudonymization with consistent aliases, and zero secret or shell exposure | No | Yes | Planned (Pro) |
-| Phased opt-in in-app AI operations assistant (`PRO-12`, `ADR-007` & `ADR-008`): BYOK API keys (with desktop-only static `https://` key-page links) & local models, central cross-platform pseudonymization and explicit pre-send redaction preview, Phase 1 read-only log/error/advisory/posture diagnostic cards + safe in-app view jumps, and Phase 2 update/advisory/report summaries + separately opt-in Copy-only command drafts (`bash`/`sh`/`zsh`/`pwsh`/`powershell`/`cmd`) in additive `pro_ai_command_drafts` (zero shell execution, zero PTY write, zero telemetry) | No | Yes | Planned (Pro) |
+| Phased opt-in in-app AI operations assistant (`PRO-12`, `ADR-007` & `ADR-008`): BYOK API keys (with desktop-only static `https://` key-page links) & local models, central cross-platform pseudonymization and explicit pre-send redaction preview, Phase 1 read-only log/error/advisory/posture diagnostic cards + safe in-app view jumps, and Phase 2 update/advisory/report summaries + separately opt-in Copy-only command drafts (`bash`/`sh`/`zsh`/`pwsh`/`powershell`/`cmd`) in additive `pro_ai_command_drafts` (zero shell execution, zero PTY write, no analytics) | No | Yes | Planned (Pro) |
 
 ### Licensing and support
 

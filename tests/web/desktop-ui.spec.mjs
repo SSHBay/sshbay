@@ -10,6 +10,7 @@ const serverId = "10000000-0000-4000-8000-000000000001";
 
 function mockState(options = {}) {
   const proExtension = Boolean(options.proExtension);
+  const proEdition = options.edition === "pro";
   const helperInstalled = options.helperInstalled !== false;
   const agentAvailable = options.agentAvailable !== false;
   const now = new Date().toISOString();
@@ -452,9 +453,9 @@ function mockState(options = {}) {
       }
       if (cmd === "get_edition_info") {
         return {
-          edition: "open-source",
-          editionName: "SSHBay Open Source",
-          license: "Apache-2.0",
+          edition: proEdition ? "pro" : "open-source",
+          editionName: proEdition ? "SSHBay Pro" : "SSHBay Open Source",
+          license: proEdition ? "Commercial" : "Apache-2.0",
           version: "0.1.0",
           proUrl: "https://sshbay.com/pro",
           isPlaceholderUrl: false,
@@ -493,6 +494,7 @@ test("plain TypeScript desktop UI covers fleet, Wave 1 features (tunnels, files,
   await expect(page.getByRole("heading", { name: "Server overview" })).toBeVisible();
   expect(page.url()).not.toContain("#token=");
   await expect(page.locator("tbody").getByText("Production", { exact: true })).toBeVisible();
+  await expect(page.locator(".kpi-card", { hasText: "Architecture" })).toContainText("Stored locally");
 
   // Primary server is auto-selected in sidebar with collapsible sub-menu + quick switcher.
   await expect(page.getByLabel("Quick switch server")).toHaveValue(serverId);
@@ -536,7 +538,7 @@ test("plain TypeScript desktop UI covers fleet, Wave 1 features (tunnels, files,
   const axeSettings = await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa"]).analyze();
   expect(axeSettings.violations).toEqual([]);
 
-  // SSHBay Pro showcase view: comparison table, strict Planned status pills, central URL trigger, and axe check.
+  // SSHBay Pro view: comparison table, strict Planned status pills, central URL trigger, and axe check.
   await page.getByRole("button", { name: "Explore SSHBay Pro" }).click();
   await expect(page.getByRole("heading", { name: "SSHBay Pro", level: 1 })).toBeVisible();
   await expect(page.locator("aside").getByRole("button", { name: /SSHBay Pro/ })).toHaveAttribute("aria-current", "page");
@@ -737,7 +739,7 @@ test("empty fleet shows clean onboarding without seeded server and passes axe", 
   await expect(page.getByRole("dialog", { name: "Add server" })).toBeVisible();
 });
 
-test("SSHBay Pro extension unlocks license activation, webhooks, audit export, 90d charts, and passes axe", async ({ page }) => {
+test("SSHBay Pro extension adds license activation, webhooks, audit export, 90d charts, and passes axe", async ({ page }) => {
   const fs = await import("node:fs");
   const path = await import("node:path");
   const distDir = path.resolve(fileURLToPath(new URL("../../src/ui/dist", import.meta.url)));
@@ -791,6 +793,155 @@ test("SSHBay Pro extension unlocks license activation, webhooks, audit export, 9
   await page.getByRole("button", { name: "90d", exact: true }).click();
   await expect(page.getByRole("img", { name: /^90d history\./ })).toBeVisible();
   await expect(page.getByText(/90-day local retention/)).toBeVisible();
+});
+
+for (const edition of ["open-source", "pro"]) {
+  test(`Pro view hero follows the ${edition} edition from get_edition_info, keeps every catalogue entry Planned, and passes axe`, async ({ page }) => {
+    const fs = await import("node:fs");
+    const path = await import("node:path");
+    const distDir = path.resolve(fileURLToPath(new URL("../../src/ui/dist", import.meta.url)));
+    const isPro = edition === "pro";
+    const mock = mockState({ proExtension: isPro, edition });
+
+    await page.route("http://127.0.0.1:47323/**", async (route) => {
+      const url = new URL(route.request().url());
+      if (url.pathname === "/api/invoke") {
+        const body = route.request().postDataJSON();
+        return route.fulfill({ json: mock.handle(body.cmd, body.args ?? {}) });
+      }
+      const rel = url.pathname === "/" ? "index.html" : url.pathname.slice(1);
+      const file = path.join(distDir, rel);
+      if (!fs.existsSync(file)) return route.fulfill({ status: 404, body: "not found" });
+      const ct = rel.endsWith(".html") ? "text/html" : rel.endsWith(".js") ? "application/javascript" : rel.endsWith(".svg") ? "image/svg+xml" : "text/css";
+      return route.fulfill({ contentType: ct, body: fs.readFileSync(file) });
+    });
+
+    await page.goto(`http://127.0.0.1:47323/#token=${token}`);
+    await page.locator("aside").getByRole("button", { name: /SSHBay Pro/ }).click();
+    const hero = page.locator("section.card").filter({ has: page.getByRole("heading", { name: "SSHBay Pro", exact: true, level: 2 }) });
+    await expect(hero).toContainText(isPro ? "Commercial edition built on top of SSHBay Open Source" : "Planned commercial edition built on top of SSHBay Open Source");
+    await expect(hero.locator(".pill")).toHaveText(isPro ? "Active Edition" : "Planned");
+    await expect(hero).toContainText(isPro ? "This is the SSHBay Pro build. Capabilities not yet built stay marked Planned below." : "No Pro-exclusive feature is shipped yet; every Pro capability listed below is clearly marked Planned until built and verified.");
+    await expect(hero).not.toContainText(isPro ? "No Pro-exclusive feature is shipped yet" : "This is the SSHBay Pro build");
+    await expect(hero).not.toContainText(/available/i);
+    await expect(page.getByRole("heading", { name: isPro ? "SSHBay Pro capabilities" : "Planned Pro capabilities", level: 2 })).toBeVisible();
+
+    // Highlight cards and comparison rows keep their own catalogue label: all Planned, none Available.
+    const statusPills = page.locator(".main-inner article .pill, .main-inner table .pill");
+    await expect(statusPills.first()).toBeVisible();
+    expect([...new Set(await statusPills.allTextContents())]).toEqual(["Planned"]);
+    await expect(page.locator(".main-inner .pill", { hasText: /available/i })).toHaveCount(0);
+
+    const axe = await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa"]).analyze();
+    expect(axe.violations).toEqual([]);
+  });
+}
+
+test("Pro view hero sentence follows the catalogue overrides: an Available override in the Pro edition switches to the implemented-modules sentence", async ({ page }) => {
+  const fs = await import("node:fs");
+  const path = await import("node:path");
+  const distDir = path.resolve(fileURLToPath(new URL("../../src/ui/dist", import.meta.url)));
+  const mock = mockState({ proExtension: true, edition: "pro" });
+
+  await page.addInitScript(() => {
+    window.__SSHBAY_UI_EXTENSIONS__ = [{ id: "pro-catalog-test", name: "Pro catalogue test", proCatalogOverrides: { "bulk-rollouts": "available" } }];
+  });
+  await page.route("http://127.0.0.1:47323/**", async (route) => {
+    const url = new URL(route.request().url());
+    if (url.pathname === "/api/invoke") {
+      const body = route.request().postDataJSON();
+      return route.fulfill({ json: mock.handle(body.cmd, body.args ?? {}) });
+    }
+    const rel = url.pathname === "/" ? "index.html" : url.pathname.slice(1);
+    const file = path.join(distDir, rel);
+    if (!fs.existsSync(file)) return route.fulfill({ status: 404, body: "not found" });
+    const ct = rel.endsWith(".html") ? "text/html" : rel.endsWith(".js") ? "application/javascript" : rel.endsWith(".svg") ? "image/svg+xml" : "text/css";
+    return route.fulfill({ contentType: ct, body: fs.readFileSync(file) });
+  });
+
+  await page.goto(`http://127.0.0.1:47323/#token=${token}`);
+  await page.locator("aside").getByRole("button", { name: /SSHBay Pro/ }).click();
+  const hero = page.locator("section.card").filter({ has: page.getByRole("heading", { name: "SSHBay Pro", exact: true, level: 2 }) });
+  await expect(hero.locator(".pill")).toHaveText("Active Edition");
+  await expect(hero).toContainText("Implemented Pro modules are marked Available below; upcoming roadmap capabilities remain marked Planned.");
+  const overridden = page.locator(".main-inner article").filter({ has: page.getByRole("heading", { name: "Fleet bulk operations & staged rollouts", level: 3 }) });
+  await expect(overridden.locator(".pill")).toHaveText("Available");
+  await expect(page.locator(".main-inner .pill", { hasText: /available/i })).toHaveCount(1);
+});
+
+test("Settings edition group in the Pro edition, when pro_get_status fails, shows the Commercial pill and the license status row, and passes axe", async ({ page }) => {
+  const fs = await import("node:fs");
+  const path = await import("node:path");
+  const distDir = path.resolve(fileURLToPath(new URL("../../src/ui/dist", import.meta.url)));
+  const mock = mockState({ proExtension: true, edition: "pro" });
+
+  await page.route("http://127.0.0.1:47323/**", async (route) => {
+    const url = new URL(route.request().url());
+    if (url.pathname === "/api/invoke") {
+      const body = route.request().postDataJSON();
+      if (body.cmd === "pro_get_status") return route.fulfill({ status: 500, json: { code: "internal", message: "License store unavailable." } });
+      return route.fulfill({ json: mock.handle(body.cmd, body.args ?? {}) });
+    }
+    const rel = url.pathname === "/" ? "index.html" : url.pathname.slice(1);
+    const file = path.join(distDir, rel);
+    if (!fs.existsSync(file)) return route.fulfill({ status: 404, body: "not found" });
+    const ct = rel.endsWith(".html") ? "text/html" : rel.endsWith(".js") ? "application/javascript" : rel.endsWith(".svg") ? "image/svg+xml" : "text/css";
+    return route.fulfill({ contentType: ct, body: fs.readFileSync(file) });
+  });
+
+  await page.goto(`http://127.0.0.1:47323/#token=${token}`);
+  await page.getByRole("button", { name: /^Settings/ }).click();
+  const group = page.locator("section.settings-group").filter({ hasText: "Edition & licensing" });
+  await expect(group).toBeVisible();
+  await expect(page.getByText("External alert webhooks", { exact: true })).toHaveCount(0);
+  await expect(group.locator(".pill")).toHaveText("Commercial");
+  await expect(group).toContainText("SSHBay Pro license");
+  await expect(group).toContainText("SSHBay could not load the license status. The SSHBay Pro view lists each Pro capability with its status.");
+  await expect(group).not.toContainText("Open Source");
+  await expect(group).not.toContainText("Planned commercial edition");
+  await expect(group.getByRole("button", { name: "Explore SSHBay Pro" })).toBeVisible();
+
+  const axe = await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa"]).analyze();
+  expect(axe.violations).toEqual([]);
+});
+
+test("Settings drops the stale Pro license sections and shows the edition group when pro_get_status fails after a successful load", async ({ page }) => {
+  const fs = await import("node:fs");
+  const path = await import("node:path");
+  const distDir = path.resolve(fileURLToPath(new URL("../../src/ui/dist", import.meta.url)));
+  const mock = mockState({ proExtension: true, edition: "pro" });
+  let failProStatus = false;
+
+  await page.route("http://127.0.0.1:47323/**", async (route) => {
+    const url = new URL(route.request().url());
+    if (url.pathname === "/api/invoke") {
+      const body = route.request().postDataJSON();
+      if (body.cmd === "pro_get_status" && failProStatus) return route.fulfill({ status: 500, json: { code: "internal", message: "License store unavailable." } });
+      return route.fulfill({ json: mock.handle(body.cmd, body.args ?? {}) });
+    }
+    const rel = url.pathname === "/" ? "index.html" : url.pathname.slice(1);
+    const file = path.join(distDir, rel);
+    if (!fs.existsSync(file)) return route.fulfill({ status: 404, body: "not found" });
+    const ct = rel.endsWith(".html") ? "text/html" : rel.endsWith(".js") ? "application/javascript" : rel.endsWith(".svg") ? "image/svg+xml" : "text/css";
+    return route.fulfill({ contentType: ct, body: fs.readFileSync(file) });
+  });
+
+  await page.goto(`http://127.0.0.1:47323/#token=${token}`);
+  await page.getByRole("button", { name: /^Settings/ }).click();
+  const licenseTitle = page.getByText("SSHBay Pro License", { exact: true });
+  const editionGroup = page.locator("section.settings-group").filter({ hasText: "Edition & licensing" });
+  await expect(licenseTitle).toBeVisible();
+  await expect(editionGroup).toHaveCount(0);
+
+  // A later status load fails: Settings must not keep showing the license status loaded before.
+  failProStatus = true;
+  await page.locator("aside").getByRole("button", { name: /SSHBay Pro/ }).click();
+  await page.getByRole("button", { name: /^Settings/ }).click();
+  await expect(editionGroup).toBeVisible();
+  await expect(editionGroup.locator(".pill")).toHaveText("Commercial");
+  await expect(editionGroup).toContainText("SSHBay could not load the license status.");
+  await expect(licenseTitle).toHaveCount(0);
+  await expect(page.getByText("External alert webhooks", { exact: true })).toHaveCount(0);
 });
 
 test("interactive shell onboarding supports Add Server opt-in checkbox and one-click enable in Terminal", async ({ page }) => {

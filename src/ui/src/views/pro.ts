@@ -20,7 +20,7 @@ export function renderProView(
   overrides?: Record<string, FeatureAvailability>,
 ): HTMLElement {
   const hasAvailable = Boolean(overrides && Object.values(overrides).some((v) => v === "available"));
-  const isProBuild = edition.edition === "pro" && hasAvailable;
+  const isProBuild = edition.edition === "pro";
   const heroCard = el(
     "section",
     { className: "card" },
@@ -49,9 +49,11 @@ export function renderProView(
     el(
       "p",
       { className: "muted" },
-      isProBuild
+      hasAvailable
         ? "Implemented Pro modules are marked Available below; upcoming roadmap capabilities remain marked Planned."
-        : "No Pro-exclusive feature is shipped yet; every Pro capability listed below is clearly marked Planned until built and verified.",
+        : isProBuild
+          ? "This is the SSHBay Pro build. Capabilities not yet built stay marked Planned below."
+          : "No Pro-exclusive feature is shipped yet; every Pro capability listed below is clearly marked Planned until built and verified.",
     ),
     el(
       "div",
@@ -168,7 +170,7 @@ export function renderProView(
       { style: "margin:0 0 0 18px;padding:0;display:flex;flex-direction:column;gap:6px;color:var(--ink-secondary);" },
       el("li", null, "Existing Open Source capabilities remain free and unrestricted under the Apache-2.0 license."),
       el("li", null, "Essential security fixes always ship to both Open Source and Pro editions."),
-      el("li", null, "Upgrading to Pro in the future preserves all existing servers, tags, snippets, presets, and SQLite history."),
+      el("li", null, "Moving between Open Source and Pro preserves all existing servers, tags, snippets, presets, and SQLite history."),
     ),
   );
 

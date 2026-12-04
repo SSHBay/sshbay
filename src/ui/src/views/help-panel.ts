@@ -122,7 +122,7 @@ const HELP_DOCS: HelpTopicDoc[] = [
     recipes: [
       {
         heading: "What the root action helper does (and does not need)",
-        summary: "Metrics, processes, files, tunnels, and the ConPTY terminal need no helper. Installing the root-owned /usr/local/libexec/sshbay-action wrapper + /usr/local/lib/sshbay-actions/ modules + /etc/sshbay-actions/policy.json + /etc/sudoers.d/sshbay-actions enables two-step SHA-256 previewed restarts only for allowlisted units and version-pinned APT updates (up to 20 packages, no removals or downgrades) - without SSHBay ever capturing or storing your sudo password.",
+        summary: "Metrics, processes, files, tunnels, and the ConPTY terminal need no helper. Installing the root-owned /usr/local/libexec/sshbay-action wrapper + /usr/local/lib/sshbay-actions/ modules + /etc/sshbay-actions/policy.json + /etc/sudoers.d/sshbay-actions enables two-step SHA-256 previewed restarts of allowlisted units only, APT package list refreshes, version-pinned APT updates (up to 20 packages, no removals or downgrades), and the opt-in sshd PQ-KEX drop-in - without SSHBay ever capturing or storing your sudo password.",
       },
       {
         heading: "What the PowerShell setup command does",
@@ -141,7 +141,7 @@ const HELP_DOCS: HelpTopicDoc[] = [
   {
     id: "files",
     tab: "Files (Commander)",
-    title: "SSHBay Commander (Dual-Pane SFTP File Manager)",
+    title: "SSHBay Commander (dual-pane file manager over SSH)",
     intro: "Manage Local <-> Remote and Remote <-> Remote directories over pinned native OpenSSH with SHA-256 verification, multi-tabs, breadcrumbs, quick filters, and drag-and-drop.",
     recipes: [
       {
@@ -178,7 +178,7 @@ const HELP_DOCS: HelpTopicDoc[] = [
       },
       {
         heading: "Loopback Web access (127.0.0.1) & desktop-only boundaries",
-        summary: "Browser Web access binds strictly to 127.0.0.1 and requires a rotatable 256-bit ephemeral token. Desktop-only operations (local Commander paths, launching mstsc.exe RDP, detaching windows, schema backup recovery, and installing app updates) are blocked in browser sessions.",
+        summary: "Browser Web access binds strictly to 127.0.0.1 and requires a rotatable 256-bit ephemeral token. Desktop-only operations (local Commander paths, launching mstsc.exe RDP, detaching windows, schema backup recovery, and installing app updates) are blocked in browser sessions. An authenticated browser session can still run server operator actions (container, Compose, process and remote file actions).",
       },
     ],
   },
