@@ -12,16 +12,16 @@ use crate::asset_backup_rebind::{
 };
 use crate::asset_query::{fetch_asset_on, has_internal_ssh_identity_conflict};
 use crate::asset_store::AssetStore;
-use crate::error::AppResult;
+use crate::error::{AppError, AppResult};
 use crate::storage_v4::open_hardened_connection_v4;
 use chrono::Utc;
-use rusqlite::{params, OptionalExtension, TransactionBehavior};
-use serde_json::{json, Value};
+use rusqlite::{params, Connection, TransactionBehavior};
+use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use uuid::Uuid;
 
-pub const MAX_BACKUP_ASSETS: usize = 1024;
+pub const MAX_BACKUP_ASSETS: usize = 4096;
 
 pub fn export_assets_section(
     db_path: &Path,
@@ -29,8 +29,14 @@ pub fn export_assets_section(
     rdp_id_to_name: &HashMap<&str, &str>,
 ) -> AppResult<Vec<Value>> {
     let assets = AssetStore::open(db_path)?.list_assets()?;
+    if assets.len() > MAX_BACKUP_ASSETS {
+        return Err(AppError::conflict(
+            "backupAssetLimitExceeded",
+            format!("This workspace has more than {MAX_BACKUP_ASSETS} assets, more than one backup can hold. Leave the assets section out of this backup."),
+        ));
+    }
     let mut out = Vec::new();
-    for asset in assets.into_iter().take(MAX_BACKUP_ASSETS) {
+    for asset in assets {
         let mut ssh_aliases = Vec::new();
         let mut rdp_names = Vec::new();
         for tr in &asset.transports {
@@ -61,6 +67,87 @@ pub fn export_assets_section(
     Ok(out)
 }
 
+/// Maps each case-folded name from `sql` (`SELECT id, name`) to its id. A name shared by several
+/// rows maps to nothing, so an ambiguous backup name binds no profile.
+fn unique_name_map(conn: &Connection, sql: &str) -> AppResult<HashMap<String, String>> {
+    let mut stmt = conn.prepare(sql)?;
+    let mut map: HashMap<String, Option<String>> = HashMap::new();
+    for row in stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))? {
+        let (id, name) = row?;
+        map.entry(name.trim().to_ascii_lowercase()).and_modify(|slot| *slot = None).or_insert(Some(id));
+    }
+    Ok(map.into_iter().filter_map(|(name, id)| id.map(|id| (name, id))).collect())
+}
+
+#[derive(PartialEq)]
+struct AssetMeta {
+    display_name: String,
+    os_family: String,
+    os_distro: Option<String>,
+    os_version: Option<String>,
+    os_build: Option<String>,
+    arch: Option<String>,
+    os_source: String,
+    notes: Option<String>,
+}
+
+/// The metadata fields of one untrusted entry. `None` keeps the current value (field absent or
+/// invalid); `Some(None)` clears it (explicit null or empty).
+struct EntryMeta {
+    os_family: Option<String>,
+    os_distro: Option<Option<String>>,
+    os_version: Option<Option<String>>,
+    os_build: Option<Option<String>>,
+    arch: Option<Option<String>>,
+    notes: Option<Option<String>>,
+    raw_source: String,
+}
+
+fn entry_field(obj: &Map<String, Value>, key: &str, validate: impl Fn(&str) -> AppResult<Option<String>>) -> Option<Option<String>> {
+    match obj.get(key)? {
+        Value::Null => Some(None),
+        Value::String(s) => validate(s).ok(),
+        _ => None,
+    }
+}
+
+impl EntryMeta {
+    fn parse(obj: &Map<String, Value>) -> Self {
+        Self {
+            os_family: obj.get("osFamily").and_then(Value::as_str).and_then(|s| validate_os_family(s).ok()),
+            os_distro: entry_field(obj, "osDistro", |s| validate_optional_os_text(Some(s), 80)),
+            os_version: entry_field(obj, "osVersion", |s| validate_optional_os_text(Some(s), 64)),
+            os_build: entry_field(obj, "osBuild", |s| validate_optional_os_text(Some(s), 64)),
+            arch: entry_field(obj, "arch", |s| validate_arch(Some(s))),
+            notes: entry_field(obj, "notes", |s| validate_asset_notes_opt(Some(s))),
+            raw_source: obj.get("osSource").and_then(Value::as_str).unwrap_or("unverified").to_string(),
+        }
+    }
+
+    /// The metadata this entry gives an asset whose current metadata is `cur` (`None` for a new one).
+    fn apply(&self, display_name: &str, cur: Option<&AssetMeta>) -> AssetMeta {
+        let pick = |new: &Option<Option<String>>, old: Option<&Option<String>>| new.clone().unwrap_or_else(|| old.cloned().flatten());
+        let os_family = self.os_family.clone().or_else(|| cur.map(|c| c.os_family.clone())).unwrap_or_else(|| "unknown".into());
+        // Untrusted JSON imports must NEVER create `probe_verified` rows or non-unverified unknown OS.
+        let os_source = match (os_family.as_str(), self.raw_source.as_str()) {
+            ("unknown", _) => "unverified",
+            (_, "manual_import") => "manual_import",
+            (_, "conflicting") => "conflicting",
+            _ => "user_declared",
+        };
+        AssetMeta {
+            display_name: display_name.to_string(),
+            os_source: os_source.to_string(),
+            os_family,
+            os_distro: pick(&self.os_distro, cur.map(|c| &c.os_distro)),
+            os_version: pick(&self.os_version, cur.map(|c| &c.os_version)),
+            os_build: pick(&self.os_build, cur.map(|c| &c.os_build)),
+            arch: pick(&self.arch, cur.map(|c| &c.arch)),
+            notes: pick(&self.notes, cur.map(|c| &c.notes)),
+        }
+    }
+}
+
 /// Imports and transactionally re-binds `assets` from Backup v2 JSON.
 /// Handles `e2ee_sync` (`servers: false, assets: true, "skip"`): re-binds transports currently on
 /// 1:1 placeholder assets into the imported grouped asset, prunes empty 1:1 placeholders, stays
@@ -74,24 +161,8 @@ pub fn import_assets_section(
     let mut conn = open_hardened_connection_v4(db_path)?;
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
 
-    let alias_to_srv: HashMap<String, String> = {
-        let mut stmt = tx.prepare("SELECT id, alias FROM servers")?;
-        let mut map = HashMap::new();
-        for row in stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))? {
-            let (id, al) = row?;
-            map.insert(al.trim().to_ascii_lowercase(), id);
-        }
-        map
-    };
-    let name_to_rdp: HashMap<String, String> = {
-        let mut stmt = tx.prepare("SELECT id, name FROM rdp_profiles")?;
-        let mut map = HashMap::new();
-        for row in stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))? {
-            let (id, nm) = row?;
-            map.insert(nm.trim().to_ascii_lowercase(), id);
-        }
-        map
-    };
+    let alias_to_srv = unique_name_map(&tx, "SELECT id, alias FROM servers")?;
+    let name_to_rdp = unique_name_map(&tx, "SELECT id, name FROM rdp_profiles")?;
 
     let now = Utc::now().to_rfc3339();
     let (mut imported, mut updated, mut moved) = (0usize, 0usize, 0usize);
@@ -103,28 +174,7 @@ pub fn import_assets_section(
         ) else {
             continue;
         };
-        let fam = obj
-            .get("osFamily")
-            .and_then(Value::as_str)
-            .and_then(|s| validate_os_family(s).ok())
-            .unwrap_or_else(|| "unknown".into());
-        let raw_source = obj.get("osSource").and_then(Value::as_str).unwrap_or("unverified");
-        // Untrusted JSON imports must NEVER create `probe_verified` rows or non-unverified unknown OS.
-        let os_source = if fam == "unknown" {
-            "unverified"
-        } else {
-            match raw_source {
-                "probe_verified" | "user_declared" => "user_declared",
-                "manual_import" => "manual_import",
-                "conflicting" => "conflicting",
-                _ => "user_declared",
-            }
-        };
-        let distro = validate_optional_os_text(obj.get("osDistro").and_then(Value::as_str), 80).ok().flatten();
-        let ver = validate_optional_os_text(obj.get("osVersion").and_then(Value::as_str), 64).ok().flatten();
-        let build = validate_optional_os_text(obj.get("osBuild").and_then(Value::as_str), 64).ok().flatten();
-        let arch = validate_arch(obj.get("arch").and_then(Value::as_str)).ok().flatten();
-        let notes = validate_asset_notes_opt(obj.get("notes").and_then(Value::as_str)).ok().flatten();
+        let entry_meta = EntryMeta::parse(obj);
 
         let raw_ssh_empty = obj.get("sshTransports").and_then(Value::as_array).is_none_or(Vec::is_empty);
         let raw_rdp_empty = obj.get("rdpTransports").and_then(Value::as_array).is_none_or(Vec::is_empty);
@@ -146,30 +196,34 @@ pub fn import_assets_section(
         let (asset_id, created_new) = match target_asset_id {
             TargetAssetResolution::SkipExisting => continue,
             TargetAssetResolution::ReuseExisting(aid) => {
-                type CurAssetMeta = (String, String, Option<String>, Option<String>, Option<String>, Option<String>, String, Option<String>);
-                let cur: Option<CurAssetMeta> = tx
-                    .query_row(
-                        "SELECT display_name, os_family, os_distro, os_version, os_build, arch, os_source, notes
-                         FROM managed_assets WHERE id = ?1",
-                        params![&aid],
-                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?)),
-                    )
-                    .optional()?;
+                let cur = tx.query_row(
+                    "SELECT display_name, os_family, os_distro, os_version, os_build, arch, os_source, notes
+                     FROM managed_assets WHERE id = ?1",
+                    params![&aid],
+                    |r| {
+                        Ok(AssetMeta {
+                            display_name: r.get(0)?,
+                            os_family: r.get(1)?,
+                            os_distro: r.get(2)?,
+                            os_version: r.get(3)?,
+                            os_build: r.get(4)?,
+                            arch: r.get(5)?,
+                            os_source: r.get(6)?,
+                            notes: r.get(7)?,
+                        })
+                    },
+                )?;
+                let m = entry_meta.apply(&name, Some(&cur));
                 let is_fresh_placeholder = is_fresh_single_placeholder_on(&tx, &aid)?;
-                let meta_differs = cur.as_ref().is_some_and(|c| {
-                    c.0 != name || c.1 != fam || c.2 != distro || c.3 != ver || c.4 != build
-                        || c.5 != arch || c.6 != os_source || c.7 != notes
-                });
-                let os_changed = cur.as_ref().is_some_and(|c| c.1 != fam);
-                if (update_existing && meta_differs) || (is_fresh_placeholder && meta_differs) {
-                    let epoch_inc = i64::from(os_changed || update_existing);
+                if m != cur && (update_existing || is_fresh_placeholder) {
+                    let epoch_inc = i64::from(m.os_family != cur.os_family || update_existing);
                     tx.execute(
                         "UPDATE managed_assets
                          SET display_name=?1, os_family=?2, os_distro=?3, os_version=?4, os_build=?5,
                              arch=?6, os_source=?7, os_verified_at=NULL,
                              identity_epoch=identity_epoch+?8, notes=?9, updated_at=?10
                          WHERE id=?11",
-                        params![&name, &fam, &distro, &ver, &build, &arch, os_source, epoch_inc, &notes, &now, &aid],
+                        params![&m.display_name, &m.os_family, &m.os_distro, &m.os_version, &m.os_build, &m.arch, &m.os_source, epoch_inc, &m.notes, &now, &aid],
                     )?;
                     tx.execute(
                         "UPDATE asset_transports SET capabilities_json = '{}', capabilities_checked_at = NULL, updated_at = ?1 WHERE asset_id = ?2",
@@ -181,12 +235,13 @@ pub fn import_assets_section(
             }
             TargetAssetResolution::CreateNew => {
                 let new_id = Uuid::new_v4().to_string();
+                let m = entry_meta.apply(&name, None);
                 tx.execute(
                     "INSERT INTO managed_assets
                      (id, display_name, os_family, os_distro, os_version, os_build, arch,
                       os_source, os_verified_at, identity_epoch, notes, created_at, updated_at)
                      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, NULL, 1, ?9, ?10, ?10)",
-                    params![&new_id, &name, &fam, &distro, &ver, &build, &arch, os_source, &notes, &now],
+                    params![&new_id, &m.display_name, &m.os_family, &m.os_distro, &m.os_version, &m.os_build, &m.arch, &m.os_source, &m.notes, &now],
                 )?;
                 imported += 1;
                 (new_id, true)
@@ -224,7 +279,8 @@ pub fn import_assets_section(
         ensure_primary_transport_on(&tx, &asset_id, "ssh", &now)?;
         ensure_primary_transport_on(&tx, &asset_id, "rdp", &now)?;
 
-        // Prune emptied 1:1 placeholder assets (never deleting the target asset).
+        // Prune emptied fresh 1:1 placeholders (never the target asset, never an asset with
+        // curated metadata or notes).
         for old_aid in placeholder_candidates {
             if old_aid == asset_id {
                 continue;
@@ -234,7 +290,7 @@ pub fn import_assets_section(
                 params![&old_aid],
                 |r| r.get(0),
             )?;
-            if remaining == 0 {
+            if remaining == 0 && is_fresh_single_placeholder_on(&tx, &old_aid)? {
                 tx.execute("DELETE FROM managed_assets WHERE id = ?1", params![&old_aid])?;
             }
         }

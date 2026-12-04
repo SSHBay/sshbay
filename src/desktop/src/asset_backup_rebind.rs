@@ -137,48 +137,41 @@ pub(crate) fn resolve_target_asset(
 
     let total_matched = matched_ssh.len() + matched_rdp.len();
     if total_matched == 0 {
-        let by_name: Option<String> = conn
-            .query_row(
-                "SELECT id FROM managed_assets WHERE lower(display_name) = lower(?1) LIMIT 1",
-                params![display_name],
-                |r| r.get(0),
-            )
-            .optional()?;
-        return match by_name {
-            Some(aid) if update_existing => Ok(TargetAssetResolution::ReuseExisting(aid)),
-            Some(_) => Ok(TargetAssetResolution::SkipExisting),
-            None => Ok(TargetAssetResolution::CreateNew),
+        // A standalone entry matches only a standalone asset, and only when the name is unambiguous.
+        let by_name = conn
+            .prepare(
+                "SELECT id FROM managed_assets m WHERE lower(display_name) = lower(?1)
+                   AND NOT EXISTS (SELECT 1 FROM asset_transports t WHERE t.asset_id = m.id) LIMIT 2",
+            )?
+            .query_map(params![display_name], |r| r.get::<_, String>(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        return match by_name.as_slice() {
+            [] => Ok(TargetAssetResolution::CreateNew),
+            [aid] if update_existing => Ok(TargetAssetResolution::ReuseExisting(aid.clone())),
+            _ => Ok(TargetAssetResolution::SkipExisting),
         };
     }
 
-    // Single matched transport on a 1:1 asset: populate unverified/empty placeholder metadata once,
-    // and stay idempotent on repeated "skip" imports.
-    if total_matched == 1 {
-        if let Some(aid) = existing_single.first() {
-            if update_existing {
-                return Ok(TargetAssetResolution::ReuseExisting(aid.clone()));
-            }
-            if !is_fresh_single_placeholder_on(conn, aid)? {
-                return Ok(TargetAssetResolution::SkipExisting);
-            }
-            return Ok(TargetAssetResolution::ReuseExisting(aid.clone()));
+    if update_existing {
+        // A single matched transport on a 1:1 asset updates that asset in place.
+        return Ok(match (total_matched, existing_single.first()) {
+            (1, Some(aid)) => TargetAssetResolution::ReuseExisting(aid.clone()),
+            _ => TargetAssetResolution::CreateNew,
+        });
+    }
+    // "skip" mode only takes transports from fresh 1:1 placeholders. A lone eligible placeholder
+    // is reused in place, so repeated imports keep its id; with none there is nothing to group.
+    let mut eligible = Vec::new();
+    for aid in &existing_single {
+        if is_fresh_single_placeholder_on(conn, aid)? {
+            eligible.push(aid.clone());
         }
     }
-
-    if !update_existing && existing_single.len() == total_matched {
-        let mut any_placeholder = false;
-        for aid in &existing_single {
-            if is_fresh_single_placeholder_on(conn, aid)? {
-                any_placeholder = true;
-                break;
-            }
-        }
-        if !any_placeholder {
-            return Ok(TargetAssetResolution::SkipExisting);
-        }
-    }
-
-    Ok(TargetAssetResolution::CreateNew)
+    Ok(match eligible.as_slice() {
+        [] => TargetAssetResolution::SkipExisting,
+        [aid] => TargetAssetResolution::ReuseExisting(aid.clone()),
+        _ => TargetAssetResolution::CreateNew,
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
