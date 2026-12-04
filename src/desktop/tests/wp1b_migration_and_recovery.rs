@@ -12,7 +12,7 @@ use sshbay_lib::rdp_store::{RdpProfileInput, RdpStore};
 use sshbay_lib::snippets::WorkspacePrefs;
 use sshbay_lib::storage::Store;
 use sshbay_lib::storage_backup::{
-    acquire_exclusive_maintenance, clear_downgrade_seal_for_test,
+    acquire_exclusive_maintenance, active_reader_count, clear_downgrade_seal_for_test,
     delete_schema_backup_for_test as delete_schema_backup, list_schema_backups,
     preflight_restore_pre_v4_backup_for_test as preflight_restore_pre_v4_backup,
     prepare_db_parent_dir,
@@ -25,6 +25,8 @@ use sshbay_lib::storage_v4::{open_hardened_connection_v4, reconcile_unlinked_pro
 use sshbay_lib::web_server::WebAccessManager;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::RecvTimeoutError;
 use std::sync::{Arc, Barrier, Mutex, OnceLock};
 use std::time::Duration;
 use tokio::sync::broadcast;
@@ -184,8 +186,14 @@ fn scenario_02_migrates_v0_v1_v2_v3_wal_and_rollback_with_over_128_profiles() {
     }
     let store_v0 = Store::open(&db_v0).unwrap();
     assert_eq!(store_v0.schema_version().unwrap(), 4);
-    assert_eq!(store_v0.list_servers().unwrap().len(), 1);
-    assert_eq!(AssetStore::open(&db_v0).unwrap().list_assets().unwrap().len(), 1);
+    let v0_servers = store_v0.list_servers().unwrap();
+    assert_eq!(v0_servers.len(), 1);
+    // A whitespace-only legacy DisplayName falls back to the Alias on both the server and its asset.
+    assert_eq!(v0_servers[0].id, "srv-legacy-1");
+    assert_eq!(v0_servers[0].display_name, "legacy-node-1");
+    let v0_assets = AssetStore::open(&db_v0).unwrap().list_assets().unwrap();
+    assert_eq!(v0_assets.len(), 1);
+    assert_eq!(v0_assets[0].display_name, "legacy-node-1");
     assert_eq!(list_schema_backups(dir_v0.path()).unwrap().len(), 1);
 
     // 2b: Legacy v1/v2 database missing rdp_profiles, identity_profiles, and snippets tables before Step 3.
@@ -264,6 +272,11 @@ fn scenario_02_migrates_v0_v1_v2_v3_wal_and_rollback_with_over_128_profiles() {
         let conn = open_hardened_connection_v4(&db_v3).unwrap();
         let op_cnt: i64 = conn.query_row("SELECT COUNT(*) FROM operations WHERE id = 'op-v3-1'", [], |r| r.get(0)).unwrap();
         assert_eq!(op_cnt, 1);
+        // The server's identity profile reference survives the migration unchanged.
+        let ident_ref: Option<String> = conn
+            .query_row("SELECT identity_profile_id FROM servers WHERE id = 'srv-v3-1'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(ident_ref.as_deref(), Some("id-v3-1"));
     }
 
     // 2d: v2 database migration (missing v3 columns + rdp/identity tables).
@@ -292,94 +305,368 @@ fn scenario_02_migrates_v0_v1_v2_v3_wal_and_rollback_with_over_128_profiles() {
     assert_eq!(AssetStore::open(&db_v2).unwrap().list_assets().unwrap().len(), 1);
 }
 
+/// Sorted file names in `dir`, used to prove that no sidecar or backup file was created or left behind.
+fn dir_entry_names(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = fs::read_dir(dir)
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+/// `PRAGMA user_version` straight from the SQLite file header (big-endian bytes 60..64).
+fn header_user_version(bytes: &[u8]) -> u32 {
+    u32::from_be_bytes([bytes[60], bytes[61], bytes[62], bytes[63]])
+}
+
 #[test]
-fn scenario_03_04_05_06_09_backup_and_step3_failures_leave_live_db_untouched() {
+fn scenario_02_uncheckpointed_wal_frames_are_migrated_and_captured_in_backup() {
     let _g = lock_global();
-
-    // Scenario 3: Interrupted VACUUM INTO cleans partial .bak + -journal and leaves live DB AND any pre-existing backup intact.
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("control.sqlite3");
+    seed_v3_database(&db, true);
     {
-        let dir = tempfile::tempdir().unwrap();
-        let db = dir.path().join("control.sqlite3");
-        seed_v3_database(&db, false);
-        let pre_existing_bak = dir.path().join("control.sqlite3.pre-v4-20250101T000000Z.bak");
-        fs::write(&pre_existing_bak, b"keep-existing-backup").unwrap();
-        let before = fs::read(&db).unwrap();
-        let _fault = set_backup_fault_for_test(BackupFaultMode::FailVacuumWithPartial);
-        assert!(Store::open(&db).is_err());
-        drop(_fault);
-        assert_eq!(fs::read(&db).unwrap(), before);
-        assert_eq!(fs::read(&pre_existing_bak).unwrap(), b"keep-existing-backup");
-        let baks: Vec<_> = fs::read_dir(dir.path()).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().contains(".bak")).collect();
-        assert_eq!(baks.len(), 1, "Only pre-existing backup should remain after failed VACUUM INTO");
+        // Commit one more server into the WAL only: no checkpoint on close keeps the frames out of the main file.
+        let c = Connection::open(&db).unwrap();
+        c.set_db_config(rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true).unwrap();
+        c.execute(
+            "INSERT INTO servers (id, display_name, alias, created_at, updated_at)
+             VALUES ('srv-wal-only', 'WAL Only', 'wal-only', '2026-02-01T00:00:00Z', '2026-02-01T00:00:00Z')",
+            [],
+        )
+        .unwrap();
     }
-
-    // Scenario 4: Corrupted backup file, WAL-mode backup, and version-mismatched backup rejected by verify_snapshot_readonly.
+    let wal = sidecar_path(&db, "-wal");
+    assert!(fs::metadata(&wal).map(|m| m.len()).unwrap_or(0) > 0, "precondition: committed frames must still sit in -wal");
     {
-        let dir = tempfile::tempdir().unwrap();
-        let db = dir.path().join("control.sqlite3");
-        seed_v3_database(&db, false);
-        let before = fs::read(&db).unwrap();
-        let _fault = set_backup_fault_for_test(BackupFaultMode::CorruptAfterVacuum);
-        assert!(Store::open(&db).is_err());
-        drop(_fault);
-        assert_eq!(fs::read(&db).unwrap(), before);
-        assert!(list_schema_backups(dir.path()).unwrap().is_empty());
-
-        let wal_bak = dir.path().join("wal-invalid.bak");
-        seed_v3_database(&wal_bak, true);
-        assert!(verify_snapshot_readonly(&wal_bak, 0, 3).is_err(), "WAL-mode snapshot must be rejected");
-        let ver_bak = dir.path().join("v4-mismatch.bak");
-        {
-            let c = Connection::open(&ver_bak).unwrap();
-            let _: String = c.query_row("PRAGMA journal_mode = DELETE;", [], |r| r.get(0)).unwrap();
-            c.execute_batch("CREATE TABLE t (x INTEGER); PRAGMA user_version = 4;").unwrap();
+        // Precondition: the main file alone does not contain the WAL-only row yet.
+        let main_only = dir.path().join("main-only-copy.sqlite3");
+        fs::write(&main_only, fs::read(&db).unwrap()).unwrap();
+        let c = Connection::open(&main_only).unwrap();
+        let n: i64 = c.query_row("SELECT COUNT(*) FROM servers WHERE id = 'srv-wal-only'", [], |r| r.get(0)).unwrap();
+        assert_eq!(n, 0);
+        drop(c);
+        fs::remove_file(&main_only).unwrap();
+        for s in ["-wal", "-shm"] {
+            let _ = fs::remove_file(sidecar_path(&main_only, s));
         }
-        assert!(verify_snapshot_readonly(&ver_bak, 0, 3).is_err(), "Version-mismatched snapshot must be rejected");
     }
 
-    // Scenario 5: Insufficient disk space pre-check fails before VACUUM INTO with zero page-1 WAL mutation.
+    let store = Store::open(&db).unwrap();
+    assert_eq!(store.schema_version().unwrap(), 4);
+    assert!(store.list_servers().unwrap().iter().any(|s| s.id == "srv-wal-only"));
+    let assets = AssetStore::open(&db).unwrap().list_assets().unwrap();
+    assert!(
+        assets.iter().any(|a| a.transports.iter().any(|t| t.ssh_server_id.as_deref() == Some("srv-wal-only"))),
+        "the WAL-only server must get its own 1:1 asset"
+    );
+
+    let backups = list_schema_backups(dir.path()).unwrap();
+    assert_eq!(backups.len(), 1);
+    let bak = dir.path().join(&backups[0].filename);
+    assert_eq!(verify_snapshot_readonly(&bak, 3, 3).unwrap(), 3);
+    let bc = Connection::open_with_flags(&bak, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+    let n: i64 = bc.query_row("SELECT COUNT(*) FROM servers WHERE id = 'srv-wal-only'", [], |r| r.get(0)).unwrap();
+    assert_eq!(n, 1, "the pre-v4 snapshot must include committed WAL frames");
+}
+
+#[test]
+fn scenario_02_standalone_user_version_0_database_with_tables_is_backed_up_and_migrated() {
+    let _g = lock_global();
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("standalone.sqlite3");
     {
-        let dir = tempfile::tempdir().unwrap();
-        let db = dir.path().join("control.sqlite3");
-        seed_v3_database(&db, false);
-        let before = fs::read(&db).unwrap();
-        assert_eq!(before[18], 1, "rollback-journal header read version must start at 1");
-        let _space = set_free_space_override_for_test(Some(1024));
-        let err = Store::open(&db).err().unwrap();
-        drop(_space);
-        assert_eq!(err.code, "insufficientDiskSpace");
-        let after = fs::read(&db).unwrap();
-        assert_eq!(after, before, "page-1 WAL header must not be mutated when disk preflight fails");
-        assert!(!sidecar_path(&db, "-wal").exists());
+        let c = Connection::open(&db).unwrap();
+        let _: String = c.query_row("PRAGMA journal_mode = DELETE;", [], |r| r.get(0)).unwrap();
+        c.execute_batch(
+            "CREATE TABLE extension_state (k TEXT PRIMARY KEY, v TEXT NOT NULL);
+             INSERT INTO extension_state (k, v) VALUES ('last-run', '2026-03-01T00:00:00Z');",
+        )
+        .unwrap();
+        assert_eq!(schema_version(&c).unwrap(), 0);
     }
 
-    // Scenario 6: ACL enforcement failure on backup cleans up .bak and leaves live DB untouched.
+    let store = Store::open(&db).unwrap();
+    assert_eq!(store.schema_version().unwrap(), 4);
+    let names = dir_entry_names(dir.path());
+    let baks: Vec<&String> = names.iter().filter(|n| n.starts_with("standalone.sqlite3.pre-v4-")).collect();
+    assert_eq!(baks.len(), 1, "a non-empty user_version 0 database needs a pre-v4 backup: {names:?}");
+    let bak = dir.path().join(baks[0]);
+    assert_eq!(verify_snapshot_readonly(&bak, 0, 0).unwrap(), 0);
+    let bc = Connection::open_with_flags(&bak, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+    let v: String = bc.query_row("SELECT v FROM extension_state WHERE k = 'last-run'", [], |r| r.get(0)).unwrap();
+    assert_eq!(v, "2026-03-01T00:00:00Z");
+
+    let conn = open_hardened_connection_v4(&db).unwrap();
+    let v: String = conn.query_row("SELECT v FROM extension_state WHERE k = 'last-run'", [], |r| r.get(0)).unwrap();
+    assert_eq!(v, "2026-03-01T00:00:00Z", "a non-core table must survive the migration untouched");
+}
+
+#[test]
+fn scenario_03_interrupted_vacuum_into_cleans_partial_backup_and_releases_handles() {
+    let _g = lock_global();
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("control.sqlite3");
+    seed_v3_database(&db, false);
+    let pre_existing_bak = dir.path().join("control.sqlite3.pre-v4-20250101T000000Z.bak");
+    fs::write(&pre_existing_bak, b"keep-existing-backup").unwrap();
+    let before = fs::read(&db).unwrap();
+
+    let err = {
+        let _fault = set_backup_fault_for_test(BackupFaultMode::FailVacuumWithPartial);
+        Store::open(&db).err().expect("an interrupted VACUUM INTO must abort the migration")
+    };
+    assert_eq!(err.code, "internalError");
+    assert_eq!(err.status, 500);
+    assert!(err.message.contains("Simulated VACUUM INTO interruption"), "{}", err.message);
+
+    assert_eq!(fs::read(&db).unwrap(), before, "the live database must stay byte-for-byte untouched");
+    assert_eq!(fs::read(&pre_existing_bak).unwrap(), b"keep-existing-backup");
+    assert_eq!(
+        dir_entry_names(dir.path()),
+        vec!["control.sqlite3".to_string(), "control.sqlite3.pre-v4-20250101T000000Z.bak".to_string()],
+        "no partial .bak, -journal, -wal or -shm may remain"
+    );
+
+    // Every SQLite handle is closed: an exclusive lock with zero busy timeout succeeds and Windows
+    // allows the rename (it refuses while a SQLite handle without FILE_SHARE_DELETE is open).
     {
-        let dir = tempfile::tempdir().unwrap();
-        let db = dir.path().join("control.sqlite3");
-        seed_v3_database(&db, false);
-        let before = fs::read(&db).unwrap();
+        let probe = Connection::open_with_flags(&db, OpenFlags::SQLITE_OPEN_READ_WRITE).unwrap();
+        probe.busy_timeout(Duration::ZERO).unwrap();
+        probe.execute_batch("BEGIN EXCLUSIVE; COMMIT;").unwrap();
+    }
+    let moved = dir.path().join("moved-away.sqlite3");
+    fs::rename(&db, &moved).expect("the backup connection must not keep the database open");
+    fs::rename(&moved, &db).unwrap();
+    assert_eq!(header_user_version(&fs::read(&db).unwrap()), 3);
+}
+
+#[test]
+fn scenario_04_corrupt_truncated_and_fk_violating_backups_are_rejected() {
+    let _g = lock_global();
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("control.sqlite3");
+    seed_v3_database(&db, false);
+    let before = fs::read(&db).unwrap();
+    let err = {
+        let _fault = set_backup_fault_for_test(BackupFaultMode::CorruptAfterVacuum);
+        Store::open(&db).err().expect("a corrupt snapshot must abort the migration")
+    };
+    assert_eq!(err.code, "internalError");
+    assert_eq!(fs::read(&db).unwrap(), before);
+    assert!(list_schema_backups(dir.path()).unwrap().is_empty());
+    assert_eq!(dir_entry_names(dir.path()), vec!["control.sqlite3".to_string()]);
+
+    // A WAL-mode file is not a valid standalone snapshot.
+    let wal_bak = dir.path().join("wal-invalid.bak");
+    seed_v3_database(&wal_bak, true);
+    let e = verify_snapshot_readonly(&wal_bak, 0, 3).unwrap_err();
+    assert_eq!(e.code, "internalError");
+    assert!(e.message.contains("journal_mode must be delete"), "{}", e.message);
+
+    // A snapshot outside the expected version range is rejected.
+    let ver_bak = dir.path().join("v4-mismatch.bak");
+    {
+        let c = Connection::open(&ver_bak).unwrap();
+        let _: String = c.query_row("PRAGMA journal_mode = DELETE;", [], |r| r.get(0)).unwrap();
+        c.execute_batch("CREATE TABLE t (x INTEGER); PRAGMA user_version = 4;").unwrap();
+    }
+    let e = verify_snapshot_readonly(&ver_bak, 0, 3).unwrap_err();
+    assert_eq!(e.code, "internalError");
+    assert!(e.message.contains("schema version 4 is outside [0, 3]"), "{}", e.message);
+
+    // A truncated copy of a valid multi-page snapshot is rejected.
+    let good_bak = dir.path().join("good.bak");
+    seed_v3_database(&good_bak, false);
+    {
+        let c = Connection::open(&good_bak).unwrap();
+        c.execute_batch(
+            "CREATE TABLE filler (id INTEGER PRIMARY KEY, payload BLOB NOT NULL);
+             WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 200)
+             INSERT INTO filler (id, payload) SELECT i, randomblob(1000) FROM n;",
+        )
+        .unwrap();
+    }
+    assert_eq!(verify_snapshot_readonly(&good_bak, 3, 3).unwrap(), 3, "control: the intact snapshot verifies");
+    let full = fs::read(&good_bak).unwrap();
+    assert!(full.len() >= 16 * 4096, "precondition: snapshot must span many pages");
+    let truncated_bak = dir.path().join("truncated.bak");
+    fs::write(&truncated_bak, &full[..full.len() / 2]).unwrap();
+    assert_eq!(verify_snapshot_readonly(&truncated_bak, 3, 3).unwrap_err().code, "internalError");
+
+    // A snapshot with a dangling foreign key is rejected by foreign_key_check.
+    let fk_bak = dir.path().join("fk-violation.bak");
+    {
+        let c = Connection::open(&fk_bak).unwrap();
+        let _: String = c.query_row("PRAGMA journal_mode = DELETE;", [], |r| r.get(0)).unwrap();
+        c.execute_batch(
+            "PRAGMA foreign_keys = OFF;
+             CREATE TABLE parent (id TEXT PRIMARY KEY);
+             CREATE TABLE child (id TEXT PRIMARY KEY, parent_id TEXT NOT NULL REFERENCES parent(id));
+             INSERT INTO child (id, parent_id) VALUES ('c1', 'missing-parent');
+             PRAGMA user_version = 3;",
+        )
+        .unwrap();
+    }
+    let e = verify_snapshot_readonly(&fk_bak, 3, 3).unwrap_err();
+    assert_eq!(e.code, "internalError");
+    assert!(e.message.contains("foreign_key_check"), "{}", e.message);
+
+    // The desktop restore preflight refuses validly named but truncated or FK-violating snapshots.
+    for (name, bytes) in [
+        ("control.sqlite3.pre-v4-20260101T000001Z.bak", full[..full.len() / 2].to_vec()),
+        ("control.sqlite3.pre-v4-20260101T000002Z.bak", fs::read(&fk_bak).unwrap()),
+    ] {
+        fs::write(dir.path().join(name), bytes).unwrap();
+        assert_eq!(preflight_restore_pre_v4_backup(dir.path(), name).unwrap_err().code, "internalError", "{name}");
+    }
+}
+
+#[test]
+fn scenario_05_disk_space_preflight_boundary_is_exact_and_leaves_page_1_untouched() {
+    let _g = lock_global();
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("control.sqlite3");
+    seed_v3_database(&db, false);
+    let before = fs::read(&db).unwrap();
+    assert_eq!(before[18], 1, "precondition: rollback-journal file format (header byte 18 == 1)");
+    assert!(!sidecar_path(&db, "-wal").exists());
+    // ADR-008: 2x (database + WAL) plus 32 MiB headroom.
+    let required = (before.len() as u64) * 2 + 32 * 1024 * 1024;
+
+    let err = {
+        let _space = set_free_space_override_for_test(Some(required - 1));
+        Store::open(&db).err().expect("one byte short of the requirement must fail")
+    };
+    assert_eq!(err.code, "insufficientDiskSpace");
+    assert_eq!(err.status, 503);
+    let after = fs::read(&db).unwrap();
+    assert_eq!(after, before, "page 1 must not be mutated when the disk preflight fails");
+    assert_eq!(after[18], 1, "the file must not have been switched to WAL");
+    assert_eq!(dir_entry_names(dir.path()), vec!["control.sqlite3".to_string()], "no backup or sidecar may be created");
+
+    let store = {
+        let _space = set_free_space_override_for_test(Some(required));
+        Store::open(&db).expect("exactly the required free space must be enough")
+    };
+    assert_eq!(store.schema_version().unwrap(), 4);
+    assert_eq!(list_schema_backups(dir.path()).unwrap().len(), 1);
+}
+
+#[test]
+fn scenario_06_acl_failure_on_backup_returns_acl_error_and_cleans_up() {
+    let _g = lock_global();
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("control.sqlite3");
+    seed_v3_database(&db, false);
+    let before = fs::read(&db).unwrap();
+    let err = {
+        // The fault fires after the real ensure_private_file call on the new backup.
         let _fault = set_backup_fault_for_test(BackupFaultMode::FailAclOnBackup);
-        assert!(Store::open(&db).is_err());
-        drop(_fault);
-        assert_eq!(fs::read(&db).unwrap(), before);
-        assert!(list_schema_backups(dir.path()).unwrap().is_empty());
+        Store::open(&db).err().expect("an ACL failure must abort the migration")
+    };
+    assert_eq!(err.code, "aclError");
+    assert_eq!(err.status, 403);
+    assert_eq!(fs::read(&db).unwrap(), before);
+    assert!(list_schema_backups(dir.path()).unwrap().is_empty());
+    assert_eq!(dir_entry_names(dir.path()), vec!["control.sqlite3".to_string()]);
+}
+
+#[test]
+fn scenario_09_mid_step_3_failure_rolls_back_to_untouched_v3() {
+    let _g = lock_global();
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("control.sqlite3");
+    seed_v3_database(&db, false);
+    let before = fs::read(&db).unwrap();
+    let err = {
+        let _fault = set_backup_fault_for_test(BackupFaultMode::FailMidMigrationStep3);
+        Store::open(&db).err().expect("a Step 3 failure must abort the migration")
+    };
+    assert_eq!(err.code, "internalError");
+    assert!(err.message.contains("Simulated mid-migration Step 3"), "{}", err.message);
+    assert_eq!(fs::read(&db).unwrap(), before);
+    assert_eq!(dir_entry_names(dir.path()), vec!["control.sqlite3".to_string()], "the new backup must be removed");
+    let conn = Connection::open_with_flags(&db, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+    assert_eq!(schema_version(&conn).unwrap(), 3);
+    let assets_table: i64 = conn
+        .query_row("SELECT COUNT(*) FROM sqlite_schema WHERE name = 'managed_assets'", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(assets_table, 0);
+}
+
+#[test]
+fn scenario_09_hot_journal_from_a_crash_is_rolled_back_before_migration() {
+    let _g = lock_global();
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("control.sqlite3");
+    seed_v3_database(&db, false);
+    {
+        let c = Connection::open(&db).unwrap();
+        c.execute_batch(
+            "CREATE TABLE filler (id INTEGER PRIMARY KEY, payload BLOB NOT NULL);
+             WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 400)
+             INSERT INTO filler (id, payload) SELECT i, randomblob(1000) FROM n;",
+        )
+        .unwrap();
+    }
+    fn fingerprint(c: &Connection) -> String {
+        c.query_row("SELECT group_concat(hex(substr(payload, 1, 8)), '') FROM filler", [], |r| r.get(0)).unwrap()
+    }
+    let (committed_name, committed_fp) = {
+        let c = Connection::open_with_flags(&db, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+        let name: String = c.query_row("SELECT display_name FROM servers WHERE id = 'srv-v3-1'", [], |r| r.get(0)).unwrap();
+        (name, fingerprint(&c))
+    };
+    let committed_bytes = fs::read(&db).unwrap();
+
+    // A writer spills uncommitted pages into the main file; copy the file pair as a crash would leave it.
+    let crash_dir = dir.path().join("crash");
+    fs::create_dir(&crash_dir).unwrap();
+    let crash_db = crash_dir.join("control.sqlite3");
+    {
+        let w = Connection::open(&db).unwrap();
+        w.execute_batch(
+            "PRAGMA synchronous = FULL;
+             PRAGMA cache_size = 10;
+             BEGIN;
+             UPDATE servers SET display_name = 'Torn Write' WHERE id = 'srv-v3-1';
+             UPDATE filler SET payload = randomblob(1000);",
+        )
+        .unwrap();
+        let journal = fs::read(sidecar_path(&db, "-journal")).unwrap();
+        assert_eq!(
+            &journal[..8],
+            &[0xd9, 0xd5, 0x05, 0xf9, 0x20, 0xa1, 0x63, 0xd7],
+            "precondition: the journal header must be synced before the cache spill"
+        );
+        let torn = fs::read(&db).unwrap();
+        assert_ne!(torn, committed_bytes, "precondition: uncommitted pages must have reached the main file");
+        fs::write(&crash_db, &torn).unwrap();
+        fs::write(sidecar_path(&crash_db, "-journal"), &journal).unwrap();
+        w.execute_batch("ROLLBACK;").unwrap();
     }
 
-    // Scenario 9: Mid-Step-3 failure rolls back atomically leaving DB byte-for-byte untouched at v3.
-    {
-        let dir = tempfile::tempdir().unwrap();
-        let db = dir.path().join("control.sqlite3");
-        seed_v3_database(&db, false);
-        let before = fs::read(&db).unwrap();
-        let _fault = set_backup_fault_for_test(BackupFaultMode::FailMidMigrationStep3);
-        assert!(Store::open(&db).is_err());
-        drop(_fault);
-        let after = fs::read(&db).unwrap();
-        assert_eq!(after, before);
-        let conn = Connection::open_with_flags(&db, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
-        assert_eq!(schema_version(&conn).unwrap(), 3);
-    }
+    let store = Store::open(&crash_db).unwrap();
+    assert_eq!(store.schema_version().unwrap(), 4);
+    assert!(!sidecar_path(&crash_db, "-journal").exists(), "the hot journal must be rolled back and removed");
+    let conn = open_hardened_connection_v4(&crash_db).unwrap();
+    let name: String = conn.query_row("SELECT display_name FROM servers WHERE id = 'srv-v3-1'", [], |r| r.get(0)).unwrap();
+    assert_eq!(name, committed_name);
+    assert_eq!(fingerprint(&conn), committed_fp);
+    let integrity: String = conn.query_row("PRAGMA integrity_check;", [], |r| r.get(0)).unwrap();
+    assert_eq!(integrity, "ok");
+
+    let backups = list_schema_backups(&crash_dir).unwrap();
+    assert_eq!(backups.len(), 1);
+    let bak = crash_dir.join(&backups[0].filename);
+    assert_eq!(verify_snapshot_readonly(&bak, 3, 3).unwrap(), 3);
+    let bc = Connection::open_with_flags(&bak, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+    let bak_name: String = bc.query_row("SELECT display_name FROM servers WHERE id = 'srv-v3-1'", [], |r| r.get(0)).unwrap();
+    assert_eq!(bak_name, committed_name, "the pre-v4 snapshot must hold the rolled-back state");
+    assert_eq!(fingerprint(&bc), committed_fp);
 }
 
 #[test]
@@ -404,6 +691,28 @@ fn scenario_07_concurrent_migration_serializes_cleanly_via_begin_immediate() {
         h.join().unwrap();
     }
     assert_eq!(AssetStore::open(&db).unwrap().list_assets().unwrap().len(), 2);
+    let baks: Vec<String> = dir_entry_names(dir.path()).into_iter().filter(|n| n.contains(".pre-v4-")).collect();
+    assert_eq!(baks.len(), 1, "exactly one migration may create a backup: {baks:?}");
+    assert_eq!(list_schema_backups(dir.path()).unwrap().len(), 1);
+}
+
+/// WAL-mode v5 database whose last commit (the `user_version = 5` bump and a row) still sits in `-wal`.
+fn seed_wal_v5_uncheckpointed(db: &Path) {
+    let c = Connection::open(db).unwrap();
+    let _: String = c.query_row("PRAGMA journal_mode = WAL;", [], |r| r.get(0)).unwrap();
+    c.execute_batch("PRAGMA user_version = 4; CREATE TABLE t (x INTEGER);").unwrap();
+    let _: (i64, i64, i64) = c
+        .query_row("PRAGMA wal_checkpoint(TRUNCATE);", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        .unwrap();
+    c.set_db_config(rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true).unwrap();
+    c.execute_batch("PRAGMA user_version = 5; INSERT INTO t (x) VALUES (1);").unwrap();
+}
+
+/// WAL-mode v5 database that was checkpointed and closed cleanly (no sidecars left).
+fn seed_wal_v5_checkpointed(db: &Path) {
+    let c = Connection::open(db).unwrap();
+    let _: String = c.query_row("PRAGMA journal_mode = WAL;", [], |r| r.get(0)).unwrap();
+    c.execute_batch("CREATE TABLE t (x INTEGER); INSERT INTO t (x) VALUES (1); PRAGMA user_version = 5;").unwrap();
 }
 
 #[test]
@@ -413,7 +722,7 @@ fn scenario_08_writer_blocked_and_every_open_version_gate_plus_reconcile() {
 
     // Missing path must NEVER create a 0-byte file in open_hardened_connection_v4.
     let missing = dir.path().join("does-not-exist.sqlite3");
-    assert!(open_hardened_connection_v4(&missing).is_err());
+    assert_eq!(open_hardened_connection_v4(&missing).err().unwrap().code, "internalError");
     assert!(!missing.exists(), "open_hardened_connection_v4 must omit SQLITE_OPEN_CREATE");
 
     // Pre-v4 DB rejected by non-Store::open open_hardened_connection_v4, but delegated by RdpStore/WorkspacePrefs/IdentityStore.
@@ -423,28 +732,55 @@ fn scenario_08_writer_blocked_and_every_open_version_gate_plus_reconcile() {
     assert_eq!(err_unmig.code, "unmigratedSchemaVersion");
     assert!(!sidecar_path(&db_v3, "-wal").exists(), "Rejected pre-v4 open must not enable WAL");
 
-    for (idx, sub_name) in ["del_rdp.sqlite3", "del_prefs.sqlite3", "del_ident.sqlite3"].iter().enumerate() {
+    for (idx, sub_name) in ["del_rdp.sqlite3", "del_prefs.sqlite3", "del_ident.sqlite3", "del_asset.sqlite3"].iter().enumerate() {
         let sub_db = dir.path().join(sub_name);
         seed_v3_database(&sub_db, false);
         match idx {
             0 => { let _ = RdpStore::open(&sub_db).unwrap(); }
             1 => { let _ = WorkspacePrefs::open(&sub_db).unwrap(); }
-            _ => { let _ = IdentityStore::open(&sub_db).unwrap(); }
+            2 => { let _ = IdentityStore::open(&sub_db).unwrap(); }
+            _ => { let _ = AssetStore::open(&sub_db).unwrap(); }
         }
         let c = open_hardened_connection_v4(&sub_db).unwrap();
-        assert_eq!(schema_version(&c).unwrap(), 4);
+        assert_eq!(schema_version(&c).unwrap(), 4, "{sub_name}");
     }
 
-    // Pre-migration writer holding BEGIN IMMEDIATE blocks Store::open migration until released; once released, migration finishes cleanly.
+    // A pre-migration writer holding BEGIN IMMEDIATE blocks the Store::open migration until it commits.
     let pre_writer = Connection::open(&db_v3).unwrap();
     pre_writer.execute_batch("BEGIN IMMEDIATE;").unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let done = Arc::new(AtomicBool::new(false));
     let db_clone = db_v3.clone();
-    let mig_thread = std::thread::spawn(move || Store::open(&db_clone));
-    std::thread::sleep(Duration::from_millis(120));
+    let done_clone = done.clone();
+    let mig_thread = std::thread::spawn(move || {
+        let res = Store::open(&db_clone).map(|s| s.schema_version().unwrap());
+        done_clone.store(true, Ordering::SeqCst);
+        tx.send(res.map_err(|e| e.code)).unwrap();
+    });
+    // Wait (bounded) until the migration thread has taken its maintenance-barrier read permit.
+    let mut started = false;
+    for _ in 0..5000 {
+        if active_reader_count(&db_v3) >= 1 || done.load(Ordering::SeqCst) {
+            started = true;
+            break;
+        }
+        std::thread::yield_now();
+    }
+    assert!(started, "the migration thread never reached Store::open");
+    assert!(
+        matches!(rx.recv_timeout(Duration::from_millis(750)), Err(RecvTimeoutError::Timeout)),
+        "Store::open must not finish while another connection holds BEGIN IMMEDIATE"
+    );
+    assert!(!done.load(Ordering::SeqCst));
+    assert_eq!(header_user_version(&fs::read(&db_v3).unwrap()), 3, "no migration write may land while blocked");
+    let v3_baks = || dir_entry_names(dir.path()).into_iter().filter(|n| n.starts_with("v3.sqlite3.pre-v4-")).count();
+    assert_eq!(v3_baks(), 0, "the backup is taken only after the write lock is won");
     pre_writer.execute_batch("COMMIT;").unwrap();
     drop(pre_writer);
-    let store = mig_thread.join().unwrap().unwrap();
-    assert_eq!(store.schema_version().unwrap(), 4);
+    assert_eq!(rx.recv_timeout(Duration::from_secs(10)).expect("migration must finish after COMMIT"), Ok(4));
+    mig_thread.join().unwrap();
+    assert!(done.load(Ordering::SeqCst));
+    assert_eq!(v3_baks(), 1);
 
     // Future schema version (> 4) fails closed across ALL entry points without mutating page 1 or creating -wal.
     let db_v5 = dir.path().join("future_v5.sqlite3");
@@ -459,6 +795,7 @@ fn scenario_08_writer_blocked_and_every_open_version_gate_plus_reconcile() {
     assert_eq!(RdpStore::open(&db_v5).err().unwrap().code, "unsupportedSchemaVersion");
     assert_eq!(WorkspacePrefs::open(&db_v5).err().unwrap().code, "unsupportedSchemaVersion");
     assert_eq!(IdentityStore::open(&db_v5).err().unwrap().code, "unsupportedSchemaVersion");
+    assert_eq!(AssetStore::open(&db_v5).err().unwrap().code, "unsupportedSchemaVersion");
     assert_eq!(fs::read(&db_v5).unwrap(), v5_before);
     assert!(!sidecar_path(&db_v5, "-wal").exists());
 
@@ -473,11 +810,50 @@ fn scenario_08_writer_blocked_and_every_open_version_gate_plus_reconcile() {
         .unwrap();
         conn.execute("UPDATE asset_transports SET is_primary = 0 WHERE ssh_server_id = 'srv-v3-1'", []).unwrap();
         let fixed = reconcile_unlinked_profiles_on(&conn).unwrap();
-        assert!(fixed >= 2);
+        assert_eq!(fixed, 2, "one unlinked server linked plus one primary promoted");
         let is_prim: i32 = conn
             .query_row("SELECT is_primary FROM asset_transports WHERE ssh_server_id = 'srv-v3-1'", [], |r| r.get(0))
             .unwrap();
         assert_eq!(is_prim, 1);
+        let linked: i64 = conn
+            .query_row("SELECT COUNT(*) FROM asset_transports WHERE ssh_server_id = 'unlinked-s' AND is_primary = 1", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(linked, 1);
+        assert_eq!(reconcile_unlinked_profiles_on(&conn).unwrap(), 0, "a second pass is a no-op");
+    }
+}
+
+#[test]
+fn scenario_08_wal_mode_v5_is_refused_by_every_entry_point_without_touching_sidecars() {
+    let _g = lock_global();
+    for (label, seed, expect_wal) in [
+        ("uncheckpointed", seed_wal_v5_uncheckpointed as fn(&Path), true),
+        ("checkpointed", seed_wal_v5_checkpointed as fn(&Path), false),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("control.sqlite3");
+        seed(&db);
+        let wal = sidecar_path(&db, "-wal");
+        assert_eq!(wal.exists() && fs::metadata(&wal).unwrap().len() > 0, expect_wal, "{label}: precondition");
+        assert_eq!(fs::read(&db).unwrap()[18], 2, "{label}: precondition: WAL file format");
+        let names_before = dir_entry_names(dir.path());
+        let db_before = fs::read(&db).unwrap();
+        let wal_before = fs::read(&wal).ok();
+
+        let codes = [
+            ("Store::open", Store::open(&db).err().map(|e| e.code)),
+            ("open_hardened_connection_v4", open_hardened_connection_v4(&db).err().map(|e| e.code)),
+            ("RdpStore::open", RdpStore::open(&db).err().map(|e| e.code)),
+            ("WorkspacePrefs::open", WorkspacePrefs::open(&db).err().map(|e| e.code)),
+            ("IdentityStore::open", IdentityStore::open(&db).err().map(|e| e.code)),
+            ("AssetStore::open", AssetStore::open(&db).err().map(|e| e.code)),
+        ];
+        for (entry, code) in codes {
+            assert_eq!(code.as_deref(), Some("unsupportedSchemaVersion"), "{label}: {entry}");
+        }
+        assert_eq!(dir_entry_names(dir.path()), names_before, "{label}: no sidecar may be created or removed");
+        assert_eq!(fs::read(&db).unwrap(), db_before, "{label}: page 1 must stay untouched");
+        assert_eq!(fs::read(&wal).ok(), wal_before, "{label}: -wal frames must stay untouched");
     }
 }
 
