@@ -9,6 +9,7 @@ use crate::ssh::{acquire_pinned_known_hosts, resolve_binding, run_ssh, SshAliasB
 use crate::storage::VerifiedTarget;
 use base64::Engine;
 use serde_json::{json, Value};
+use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -16,6 +17,24 @@ const CHANGED_DURING_RECONCILE: &str =
     "The server profile changed while this change was being confirmed. Check the server before you retry.";
 
 impl ActionManager {
+    /// Starts the reconcile loop for `op_id` unless recovery shutdown has begun. The background task
+    /// tracker owns the loop, so a loop started after shutdown drained the reconcilers is still awaited
+    /// or aborted when the tracker is cancelled.
+    pub(crate) fn start_reconciler<F>(&self, op_id: String, server_id: String, fut: F)
+    where
+        F: Future<Output = ()> + Send + 'static,
+    {
+        if self.recovery_started() {
+            return;
+        }
+        let handle = tokio::spawn(fut);
+        self.reconcilers.lock().unwrap().insert(op_id, (server_id, handle.abort_handle()));
+        let tasks = self.tasks.lock().unwrap().clone();
+        if let Some(tasks) = tasks {
+            tasks.track_handle(handle);
+        }
+    }
+
     /// Polls the helper journal until the change settles. Every guard runs after the wait, right before
     /// the helper call it protects, and helper results are stored only while `fence` (the session fence
     /// the change was approved under) still holds. A database error retries the round instead of
@@ -199,5 +218,43 @@ impl ActionManager {
             return Err(AppError::conflict("actionRejected", msg));
         }
         Ok(reply)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::storage_backup::TaskTracker;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    struct DropFlag(Arc<AtomicBool>);
+
+    impl Drop for DropFlag {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::SeqCst);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_reconciler_started_while_recovery_shuts_down_is_still_stopped() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(crate::storage::Store::open(dir.path().join("control.sqlite3")).unwrap());
+        let (events, _) = tokio::sync::broadcast::channel(4);
+        let observations = Arc::new(crate::observations::ObservationManager::new(dir.path().to_path_buf(), store.clone(), events.clone()));
+        let mgr = ActionManager::new(dir.path().to_path_buf(), store, observations, events);
+        let tracker = Arc::new(TaskTracker::new());
+        mgr.set_tasks(tracker.clone());
+
+        // Recovery drains the running reconcilers first and cancels the tracker afterwards.
+        mgr.cancel_all_reconcilers();
+        let stopped = Arc::new(AtomicBool::new(false));
+        let flag = DropFlag(stopped.clone());
+        mgr.start_reconciler("op-1".into(), "srv".into(), async move {
+            let _flag = flag;
+            std::future::pending::<()>().await;
+        });
+        tracker.cancel_and_await_all(Duration::from_millis(200)).await;
+
+        assert!(stopped.load(Ordering::SeqCst), "a reconciler started between the drain and the cancel must not outlive recovery");
     }
 }

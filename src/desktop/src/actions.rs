@@ -39,9 +39,11 @@ pub struct ActionManager {
     pub(crate) events_tx: broadcast::Sender<(String, Value)>,
     caps_cache: Mutex<HashMap<String, CachedCaps>>,
     plans: Mutex<HashMap<String, ChangePlan>>,
-    pub(crate) reconcilers: Mutex<HashMap<String, (String, tokio::task::JoinHandle<()>)>>,
+    /// Running reconcile loops by operation id. The background task tracker owns their join handles,
+    /// so recovery shutdown awaits every loop, including one started while shutdown was draining.
+    pub(crate) reconcilers: Mutex<HashMap<String, (String, tokio::task::AbortHandle)>>,
     teardown_epoch: Mutex<Arc<AtomicU64>>,
-    tasks: Mutex<Option<Arc<crate::storage_backup::TaskTracker>>>,
+    pub(crate) tasks: Mutex<Option<Arc<crate::storage_backup::TaskTracker>>>,
 }
 
 impl ActionManager {
@@ -89,17 +91,9 @@ impl ActionManager {
     }
 
     pub fn cancel_all_reconcilers(&self) {
-        let _ = self.cancel_all_reconcilers_handles();
-    }
-
-    pub fn cancel_all_reconcilers_handles(&self) -> Vec<tokio::task::JoinHandle<()>> {
-        let mut rec = self.reconcilers.lock().unwrap();
-        rec.drain()
-            .map(|(_, (_, h))| {
-                h.abort();
-                h
-            })
-            .collect()
+        for (_, (_, handle)) in self.reconcilers.lock().unwrap().drain() {
+            handle.abort();
+        }
     }
 
     pub fn invalidate_plans_for(&self, server_id: &str) {
@@ -385,17 +379,16 @@ impl ActionManager {
         }
 
         if !matches!(op.status.as_str(), "succeeded" | "failed") {
-            if !self.recovery_started() {
-                let mgr = self.clone();
-                let op_id = op.id.clone();
-                let sid = op.server_id.clone();
-                let op_bg = op.clone();
-                let b_bg = binding.clone();
-                let t_bg = target.clone();
-                let mh_bg = plan.manifest_hash.clone();
-                let handle = tokio::spawn(async move { mgr.reconcile_loop(op_bg, b_bg, t_bg, fence, mh_bg).await });
-                self.reconcilers.lock().unwrap().insert(op_id, (sid, handle));
-            }
+            let mgr = self.clone();
+            let op_bg = op.clone();
+            let b_bg = binding.clone();
+            let t_bg = target.clone();
+            let mh_bg = plan.manifest_hash.clone();
+            self.start_reconciler(
+                op.id.clone(),
+                op.server_id.clone(),
+                async move { mgr.reconcile_loop(op_bg, b_bg, t_bg, fence, mh_bg).await },
+            );
         } else {
             self.trigger_post_action_refresh(&op);
         }

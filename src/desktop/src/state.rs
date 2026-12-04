@@ -217,9 +217,9 @@ impl AppState {
         self.tunnels.stop_all();
         self.transfers.cancel_all();
         self.log_streams.stop_all();
-        let mut handles = self.observations.disconnect_all_handles();
-        handles.extend(self.actions.cancel_all_reconcilers_handles());
-        for mut h in handles {
+        // Reconcile loops belong to the background task tracker, which awaits them below.
+        self.actions.cancel_all_reconcilers();
+        for mut h in self.observations.disconnect_all_handles() {
             if tokio::time::timeout(std::time::Duration::from_secs(2), &mut h).await.is_err() {
                 h.abort();
                 let _ = h.await;
