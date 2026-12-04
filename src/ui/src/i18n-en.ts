@@ -1,5 +1,6 @@
 import { EN_WAVE2_STRINGS } from "./i18n-en-wave2";
 import { EN_WAVE3_STRINGS } from "./i18n-en-wave3";
+import { EN_WP1B_STRINGS } from "./i18n-en-wp1b";
 
 export interface LocalePack {
   code: string;
@@ -153,4 +154,5 @@ export const EN_STRINGS: Record<string, string> = {
   "pane.dockBack": "Dock back",
   ...EN_WAVE2_STRINGS,
   ...EN_WAVE3_STRINGS,
+  ...EN_WP1B_STRINGS,
 };

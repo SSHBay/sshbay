@@ -252,27 +252,62 @@ export function statusPill(tone: "ok" | "warn" | "err" | "muted" | "accent", lab
   return el("span", { className: `pill pill-${tone}` }, el("span", { className: "dot", "aria-hidden": "true" }), label);
 }
 
-/** Opens a native `<dialog>` modal and restores focus to the triggering element on close or Escape. */
-export function showManagedModal(dialog: HTMLDialogElement): () => void {
+/** Visually hidden row context appended to a repeated button label, so its accessible name names the row. */
+export function srContext(context: string): HTMLElement {
+  return el("span", { className: "sr-only" }, ` ${context}`);
+}
+
+export interface ManagedModalOptions {
+  /** Id of the element that describes the dialog, set as `aria-describedby`. */
+  describedBy?: string;
+  /** Selectors tried in order when the opener left the DOM; `#main` is the last fallback. */
+  fallbackFocus?: string[];
+  /** Returns false while the dialog must stay open, for example during a running recovery. */
+  canDismiss?: () => boolean;
+}
+
+function restoreModalFocus(opener: HTMLElement | null, fallbacks: string[]): void {
+  if (opener && opener.isConnected) {
+    opener.focus();
+    return;
+  }
+  for (const selector of [...fallbacks, "#main"]) {
+    const target = document.querySelector<HTMLElement>(selector);
+    if (target) {
+      target.focus();
+      return;
+    }
+  }
+}
+
+/** Opens a native `<dialog>` modal and restores focus to the triggering element (or a fallback) on close or Escape. */
+export function showManagedModal(dialog: HTMLDialogElement, opts: ManagedModalOptions = {}): () => void {
   const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  const fallbacks = opts.fallbackFocus ?? [];
+  const dismissible = () => !opts.canDismiss || opts.canDismiss();
+  if (opts.describedBy) dialog.setAttribute("aria-describedby", opts.describedBy);
   let closed = false;
   const close = () => {
     if (closed) return;
     closed = true;
     if (dialog.open) dialog.close();
     dialog.remove();
-    if (opener && opener.isConnected) opener.focus();
+    restoreModalFocus(opener, fallbacks);
   };
   dialog.addEventListener("cancel", (ev) => {
     ev.preventDefault();
-    close();
+    if (dismissible()) close();
   });
   dialog.addEventListener("close", () => {
-    if (!closed) {
-      closed = true;
-      dialog.remove();
-      if (opener && opener.isConnected) opener.focus();
+    if (closed) return;
+    // A browser close request that bypassed `cancel` must not end a locked dialog.
+    if (!dismissible()) {
+      dialog.showModal();
+      return;
     }
+    closed = true;
+    dialog.remove();
+    restoreModalFocus(opener, fallbacks);
   });
   document.body.appendChild(dialog);
   dialog.showModal();

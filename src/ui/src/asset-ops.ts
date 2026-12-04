@@ -16,14 +16,11 @@ let assetsLoadSeq = 0;
 let schemaBackupsLoadSeq = 0;
 
 export const assetApi = {
+  // List calls reject on failure so the panels can show an error state instead of an empty list.
   listAssets: (): Promise<ManagedAsset[]> =>
-    call<ManagedAsset[]>("list_assets")
-      .then((res) => (Array.isArray(res) ? res : []))
-      .catch(() => []),
+    call<ManagedAsset[]>("list_assets").then((res) => (Array.isArray(res) ? res : [])),
   listSuggestions: (): Promise<AssetDuplicateSuggestion[]> =>
-    call<AssetDuplicateSuggestion[]>("list_asset_suggestions")
-      .then((res) => (Array.isArray(res) ? res : []))
-      .catch(() => []),
+    call<AssetDuplicateSuggestion[]>("list_asset_suggestions").then((res) => (Array.isArray(res) ? res : [])),
   createAsset: (input: {
     displayName: string;
     osFamily?: string | null;
@@ -33,29 +30,42 @@ export const assetApi = {
     arch?: string | null;
     notes?: string | null;
   }): Promise<ManagedAsset> => call<ManagedAsset>("create_asset", input),
-  updateAssetMetadata: (input: {
-    assetId: string;
-    displayName?: string | null;
-    osFamily?: string | null;
-    osDistro?: string | null;
-    osVersion?: string | null;
-    osBuild?: string | null;
-    arch?: string | null;
-    notes?: string | null;
-  }): Promise<ManagedAsset> => call<ManagedAsset>("update_asset_metadata", input),
   // Each mutation sends the identity epoch of the asset as loaded; the backend refuses a stale one.
+  updateAssetMetadata: (
+    asset: ManagedAsset,
+    changes: {
+      displayName?: string | null;
+      osFamily?: string | null;
+      osDistro?: string | null;
+      osVersion?: string | null;
+      osBuild?: string | null;
+      arch?: string | null;
+      notes?: string | null;
+    },
+  ): Promise<ManagedAsset> =>
+    call<ManagedAsset>("update_asset_metadata", {
+      ...changes,
+      assetId: asset.id,
+      expectedIdentityEpoch: asset.identityEpoch,
+    }),
   setPrimaryTransport: (asset: ManagedAsset, transportId: string): Promise<ManagedAsset> =>
     call<ManagedAsset>("set_primary_asset_transport", {
       assetId: asset.id,
       transportId,
       expectedIdentityEpoch: asset.identityEpoch,
     }),
-  linkTransport: (asset: ManagedAsset, transportId: string, forceOnConflict = false): Promise<ManagedAsset> =>
+  linkTransport: (
+    target: ManagedAsset,
+    transportId: string,
+    source: ManagedAsset,
+    forceOnConflict = false,
+  ): Promise<ManagedAsset> =>
     call<ManagedAsset>("link_asset_transport", {
-      assetId: asset.id,
+      assetId: target.id,
       transportId,
       forceOnConflict,
-      expectedIdentityEpoch: asset.identityEpoch,
+      expectedIdentityEpoch: target.identityEpoch,
+      expectedSourceIdentityEpoch: source.identityEpoch,
     }),
   mergeAssets: (target: ManagedAsset, source: ManagedAsset, forceOnConflict = false): Promise<ManagedAsset> =>
     call<ManagedAsset>("merge_assets", {
@@ -92,31 +102,43 @@ export const assetApi = {
   ): Promise<unknown> =>
     call("delete_server", { serverId: p.id, generation: p.generation, dependentRdpAction }),
   listSchemaBackups: (): Promise<SchemaBackupInfo[]> =>
-    call<SchemaBackupInfo[]>("list_schema_backups")
-      .then((res) => (Array.isArray(res) ? res : []))
-      .catch(() => []),
+    call<SchemaBackupInfo[]>("list_schema_backups").then((res) => (Array.isArray(res) ? res : [])),
   deleteSchemaBackup: (filename: string): Promise<{ deleted: boolean }> =>
     call("delete_schema_backup", { filename }),
   restoreSchemaBackup: (filename: string): Promise<SchemaRestoreResult> =>
     call<SchemaRestoreResult>("restore_schema_backup", { filename }),
+  confirmRecoveryExit: (): Promise<{ exiting: boolean }> => call("confirm_recovery_exit", {}),
 };
+
+function reasonText(reason: unknown): string {
+  return reason instanceof Error ? reason.message : String(reason);
+}
 
 export async function loadAssetsStateOp(ctx: RouterContext): Promise<void> {
   const seq = ++assetsLoadSeq;
-  const [assets, suggestions] = await Promise.all([
+  const [assets, suggestions] = await Promise.allSettled([
     assetApi.listAssets(),
     assetApi.listSuggestions(),
   ]);
   if (seq !== assetsLoadSeq) return;
-  ctx.assets = assets;
-  ctx.assetSuggestions = suggestions;
+  // A failed call keeps the last loaded data and records the error for the panel to show.
+  if (assets.status === "fulfilled") ctx.assets = assets.value;
+  if (suggestions.status === "fulfilled") ctx.assetSuggestions = suggestions.value;
+  const failure = assets.status === "rejected" ? assets : suggestions.status === "rejected" ? suggestions : null;
+  ctx.assetsLoadError = failure ? reasonText(failure.reason) : null;
 }
 
 export async function loadSchemaBackupsOp(ctx: RouterContext): Promise<void> {
   const seq = ++schemaBackupsLoadSeq;
-  const backups = await assetApi.listSchemaBackups();
-  if (seq !== schemaBackupsLoadSeq) return;
-  ctx.schemaBackups = backups;
+  try {
+    const backups = await assetApi.listSchemaBackups();
+    if (seq !== schemaBackupsLoadSeq) return;
+    ctx.schemaBackups = backups;
+    ctx.schemaBackupsLoadError = null;
+  } catch (err) {
+    if (seq !== schemaBackupsLoadSeq) return;
+    ctx.schemaBackupsLoadError = reasonText(err);
+  }
 }
 
 export function promptBastionDependentRdpStrategy(

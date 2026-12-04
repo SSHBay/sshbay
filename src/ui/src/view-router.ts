@@ -9,6 +9,7 @@ import type { DiagnosticJumpTarget } from "./diagnostic-cards";
 import { executeDiagnosticJump } from "./diagnostic-nav";
 import { el, isProductionTag } from "./dom";
 import { extractErrorCode } from "./error-rules";
+import { t } from "./i18n";
 import { buildRdpPanelCallbacks, loadRdpStateOp } from "./rdp-ops";
 import type { MetricHistoryResponse, MetricRange } from "./types";
 import { bindContextualSlot, makeExtensionHost } from "./ui-extensions";
@@ -131,7 +132,7 @@ export function renderActiveView(ctx: RouterContext, act: RouterActions): HTMLEl
         "div",
         { style: "display:flex;flex-direction:column;gap:16px;" },
         buildRdpCard(null),
-        renderAssetsWorkspaceCard(ctx.assets, ctx.assetSuggestions, {
+        renderAssetsWorkspaceCard(ctx.assets, ctx.assetSuggestions, ctx.assetsLoadError, {
           onRefresh: async () => {
             await Promise.all([act.loadFleet(), loadRdpStateOp(ctx), loadAssetsStateOp(ctx)]);
             act.renderBody();
@@ -179,7 +180,7 @@ export function renderActiveView(ctx: RouterContext, act: RouterActions): HTMLEl
       buildSettingsRouteCallbacks(ctx, act, () => loadProExtras(ctx, () => {})),
       [
         ...ctx.uiExtensions.settingsSections(extHost),
-        renderSchemaBackupsSection(ctx.schemaBackups, {
+        renderSchemaBackupsSection(ctx.schemaBackups, ctx.schemaBackupsLoadError, {
           onRefresh: async () => {
             await loadSchemaBackupsOp(ctx);
             act.renderBody();
@@ -398,7 +399,7 @@ export function renderActiveView(ctx: RouterContext, act: RouterActions): HTMLEl
       onDeleteServer: async (prof) => {
         try {
           await api.deleteServer(prof);
-          act.flash("ok", `Removed ${prof.displayName}.`);
+          act.flash("ok", t("fleet.serverRemovedOk", { name: prof.displayName }));
           act.onServerDeleted();
           await Promise.all([act.loadFleet(), loadAssetsStateOp(ctx)]);
         } catch (err) {
@@ -407,7 +408,7 @@ export function renderActiveView(ctx: RouterContext, act: RouterActions): HTMLEl
             if (!choice) return;
             try {
               await assetApi.deleteServerWithStrategy(prof, choice);
-              act.flash("ok", `Removed ${prof.displayName}.`);
+              act.flash("ok", t("fleet.serverRemovedOk", { name: prof.displayName }));
               act.onServerDeleted();
               await Promise.all([act.loadFleet(), loadRdpStateOp(ctx), loadAssetsStateOp(ctx)]);
             } catch (err2) {

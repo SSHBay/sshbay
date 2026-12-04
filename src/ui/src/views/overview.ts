@@ -32,20 +32,34 @@ export function renderOverviewView(
   const m = snapshot.metrics;
   const chart = renderHistoryChartCard(hv.history, hv.range, hv.loading, thresholds, hv.onSelectRange, hv.retentionDays ?? 7);
   if (!m) {
+    const conn = snapshot.connection;
+    const connected = conn.state === "connected";
+    // Connected non-Linux or conflicting assets skip Linux collectors, so no metrics will ever arrive.
+    const noCollectors = connected && Boolean(conn.diagnosticDetail)
+      && (conn.diagnostic === "unsupportedPlatform" || conn.diagnostic === "assetIdentityConflict");
+    let title: string;
+    let detailText: string;
+    if (noCollectors) {
+      title = t("overview.noMetricsTitle");
+      detailText = conn.diagnosticDetail ?? "";
+    } else if (connected) {
+      title = t("overview.collectingTitle");
+      detailText = t("overview.collectingDesc");
+    } else {
+      title = t("overview.disconnectedTitle");
+      detailText = conn.diagnosticDetail ?? t("overview.disconnectedDesc");
+    }
     const empty = el(
       "div",
       { className: "card" },
       el(
         "div",
-        { className: "empty-state" },
-        el("strong", null, snapshot.connection.state === "connected" ? "Collecting first metrics..." : "Server disconnected"),
-        el(
-          "p",
-          null,
-          snapshot.connection.state === "connected"
-            ? "First CPU interval sample takes ~2 seconds."
-            : snapshot.connection.diagnosticDetail ?? "Click Connect in the top bar to begin live monitoring.",
-        ),
+        { className: "empty-state", "data-overview-state": noCollectors ? "no-collectors" : connected ? "collecting" : "disconnected" },
+        el("strong", null, title),
+        el("p", null, detailText),
+        noCollectors
+          ? el("button", { type: "button", className: "btn sm", onClick: () => onNavigate("fleet") }, t("err.act.openAssets"))
+          : null,
       ),
     );
     return el(

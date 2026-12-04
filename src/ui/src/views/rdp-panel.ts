@@ -205,10 +205,10 @@ export function renderRdpWorkspaceCard(props: RdpPanelProps): HTMLElement {
         { className: "row-actions" },
         statusPill("ok", t("rdp.securityPill")),
         props.cb.onExportCatalog
-          ? el("button", { type: "button", className: "btn sm", "aria-label": "Export RDP profiles JSON", onClick: () => { void props.cb.onExportCatalog?.(); } }, t("rdp.exportJson"))
+          ? el("button", { type: "button", className: "btn sm", onClick: () => { void props.cb.onExportCatalog?.(); } }, t("rdp.exportJson"))
           : null,
         props.cb.onImportCatalog
-          ? el("button", { type: "button", className: "btn sm", "aria-label": "Import RDP profiles JSON", onClick: () => importFileIn.click() }, t("rdp.importJson"))
+          ? el("button", { type: "button", className: "btn sm", onClick: () => importFileIn.click() }, t("rdp.importJson"))
           : null,
         el("button", { type: "button", className: "btn primary sm", onClick: () => openModal(null) }, icon("plus", 14), t("rdp.newProfile")),
       ),

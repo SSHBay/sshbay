@@ -32,6 +32,8 @@ export function errorActionToJumpTarget(kind: ErrorActionKind, serverId?: string
   if (kind === "open-helper") return { kind: "helper-setup", serverId };
   if (kind === "guide-helper") return { kind: "help", topic: "access" };
   if (kind === "open-access") return { kind: "view", view: "access", serverId };
+  if (kind === "open-fleet") return { kind: "view", view: "fleet" };
+  if (kind === "open-settings") return { kind: "view", view: "settings" };
   if (kind === "guide-ssh") return { kind: "help", topic: "fleet" };
   if (kind === "guide-tunnel") return { kind: "help", topic: "network" };
   if (kind === "open-workloads") return { kind: "workloads", serverId };

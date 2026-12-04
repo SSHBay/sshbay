@@ -81,6 +81,12 @@ export interface ChromeCallbacks {
   onDisconnect: (profile: ServerProfile) => void;
 }
 
+/** The help button name must contain its visible text (WCAG 2.5.3); locales without the long label use the short one. */
+function helpButtonLabel(): string {
+  const long = t("topbar.helpLabel");
+  return long.toLowerCase().includes(t("topbar.help").toLowerCase()) ? long : t("topbar.help");
+}
+
 export function renderSidebar(target: HTMLElement, s: ChromeState, cb: ChromeCallbacks): void {
   const serverSwitcher =
     s.fleet.length > 0
@@ -294,7 +300,7 @@ export function renderTopbar(target: HTMLElement, s: ChromeState, cb: ChromeCall
       { className: "topbar-actions" },
       el(
         "button",
-        { type: "button", className: "btn ghost sm", title: t("help.title"), "aria-label": "Help & SSH guides", onClick: cb.onOpenHelp },
+        { type: "button", className: "btn ghost sm", title: t("help.title"), "aria-label": helpButtonLabel(), onClick: cb.onOpenHelp },
         icon("help", 14),
         t("topbar.help"),
       ),

@@ -1,7 +1,7 @@
 import { api, errMsg } from "./app-actions";
 import { loadAssetsStateOp } from "./asset-ops";
 import { setTimezonePref } from "./dom";
-import { exportCustomLocalesMap, importCustomLocaleJson, setLocale } from "./i18n";
+import { exportCustomLocalesMap, importCustomLocaleJson, setLocale, t } from "./i18n";
 import type { BackupSections, IdentityProfileInput, TimezonePref } from "./types";
 import type { RouterActions, RouterContext } from "./view-context";
 import type { SettingsCallbacks } from "./views/settings";
@@ -90,7 +90,7 @@ export async function exportWorkspaceBackupOp(host: ToolsHost, sections?: Backup
     const doc = await api.exportWorkspaceBackup(sections);
     const date = new Date().toISOString().slice(0, 10);
     triggerTextDownload(`sshbay-workspace-backup-${date}.json`, JSON.stringify(doc, null, 2), "application/json");
-    host.flash("ok", "Exported secret-free workspace backup v2 JSON.");
+    host.flash("ok", t("backup.exportedOk"));
   } catch (err) {
     host.flash("err", errMsg(err), err);
   } finally {
@@ -117,10 +117,14 @@ export async function importWorkspaceBackupOp(
       host.loadSettings(),
       host.loadWorkspacePrefs ? host.loadWorkspacePrefs() : Promise.resolve(),
     ]);
-    const rdpPart = typeof res.rdpProfilesImported === "number" ? `, ${res.rdpProfilesImported} RDP profile(s)` : "";
+    const parts = [
+      t("backup.importServers", { count: res.serversImported }),
+      t("backup.importPresets", { count: res.presetsImported }),
+    ];
+    if (typeof res.rdpProfilesImported === "number") parts.push(t("backup.importRdp", { count: res.rdpProfilesImported }));
     const assetCount = (res.assetsImported ?? 0) + (res.assetsUpdated ?? 0);
-    const assetPart = assetCount > 0 ? `, ${assetCount} asset(s)` : "";
-    host.flash("ok", `Backup imported (${res.serversImported} server(s), ${res.presetsImported} preset(s)${rdpPart}${assetPart}).`);
+    if (assetCount > 0) parts.push(t("backup.importAssets", { count: assetCount }));
+    host.flash("ok", t("backup.importedOk", { summary: parts.join(", ") }));
   } catch (err) {
     host.flash("err", errMsg(err), err);
   } finally {

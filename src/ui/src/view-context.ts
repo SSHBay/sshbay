@@ -78,7 +78,9 @@ export interface RouterContext {
   rdpSessions: RdpSessionInfo[];
   assets: ManagedAsset[];
   assetSuggestions: AssetDuplicateSuggestion[];
+  assetsLoadError: string | null;
   schemaBackups: SchemaBackupInfo[];
+  schemaBackupsLoadError: string | null;
   rdpFormOpen: boolean;
   rdpEditingId: string | null;
   identities: IdentityProfile[];
@@ -201,7 +203,9 @@ export function createInitialContext(theme: ThemePref, timezone: TimezonePref = 
     rdpSessions: [],
     assets: [],
     assetSuggestions: [],
+    assetsLoadError: null,
     schemaBackups: [],
+    schemaBackupsLoadError: null,
     rdpFormOpen: false,
     rdpEditingId: null,
     identities: [],

@@ -67,4 +67,5 @@ export interface SchemaRestoreResult {
   restoredSchemaVersion: number;
   warning: string;
   exitRequired: boolean;
+  postRestoreWarnings?: string[];
 }

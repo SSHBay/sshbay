@@ -1,5 +1,6 @@
 /** Pure RPC error-code -> actionable "Why?" / "What to do" rule catalog (`UX-08` / `UX-09`). */
 
+import { type GuidanceRule, WP1B_RULES } from "./error-rules-wp1b";
 import { t } from "./i18n";
 import { RpcError } from "./ipc";
 
@@ -12,7 +13,9 @@ export type ErrorActionKind =
   | "guide-tunnel"
   | "open-workloads"
   | "open-network"
-  | "open-updates";
+  | "open-updates"
+  | "open-fleet"
+  | "open-settings";
 
 export interface ErrorGuidanceAction {
   kind: ErrorActionKind;
@@ -24,13 +27,6 @@ export interface ErrorGuidance {
   why: string;
   whatToDo: string;
   actions: ErrorGuidanceAction[];
-}
-
-interface GuidanceRule {
-  codes: readonly string[];
-  whyKey: string;
-  whatKey: string;
-  actions: readonly { kind: ErrorActionKind; labelKey: string }[];
 }
 
 const RULES: readonly GuidanceRule[] = [
@@ -147,47 +143,12 @@ const RULES: readonly GuidanceRule[] = [
     actions: [{ kind: "open-updates", labelKey: "err.act.openUpdates" }],
   },
   {
-    codes: ["unsupportedPlatform"],
-    whyKey: "err.platform.why",
-    whatKey: "err.platform.what",
-    actions: [{ kind: "open-access", labelKey: "err.act.openAccess" }],
-  },
-  {
     codes: ["desktopOnlyCommand"],
     whyKey: "err.desktopOnly.why",
     whatKey: "err.desktopOnly.what",
     actions: [],
   },
-  {
-    codes: ["loopbackTargetRequiresEdit"],
-    whyKey: "err.loopbackRdp.why",
-    whatKey: "err.loopbackRdp.what",
-    actions: [{ kind: "guide-tunnel", labelKey: "err.act.tunnelGuide" }],
-  },
-  {
-    codes: [
-      "unsupportedSchemaVersion",
-      "unmigratedSchemaVersion",
-      "databaseMaintenanceLocked",
-      "databaseExternallyLocked",
-      "insufficientDiskSpace",
-    ],
-    whyKey: "err.schemaVer.why",
-    whatKey: "err.schemaVer.what",
-    actions: [],
-  },
-  {
-    codes: ["bastionHasDependentRdp", "assetIdentityConflict"],
-    whyKey: "err.assetConflict.why",
-    whatKey: "err.assetConflict.what",
-    actions: [],
-  },
-  {
-    codes: ["staleCollectorFence"],
-    whyKey: "err.assetConflict.why",
-    whatKey: "err.assetConflict.what",
-    actions: [{ kind: "test-ssh", labelKey: "err.act.testSsh" }],
-  },
+  ...WP1B_RULES,
 ];
 
 export function extractErrorCode(err: unknown): string | undefined {

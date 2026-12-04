@@ -38,6 +38,15 @@ export function createNotice(tone: "ok" | "err" | "warn", text: string, err?: un
   return { tone, text, errorCode, guidance };
 }
 
+/** Shows an error inside an open dialog: the message, plus the "What to do" line when a rule matches its code. */
+export function showInlineError(box: HTMLElement, err: unknown): void {
+  const guidance = resolveGuidanceByCode(extractErrorCode(err));
+  const lines = [el("div", null, errMsg(err))];
+  if (guidance) lines.push(el("div", { "data-error-guidance": guidance.code }, guidance.whatToDo));
+  box.replaceChildren(...lines);
+  box.hidden = false;
+}
+
 export function renderNoticeBanner(
   notice: NoticeState,
   handlers: NoticeBannerHandlers,
@@ -46,7 +55,7 @@ export function renderNoticeBanner(
   const g = notice.guidance;
   const dismissBtn = el(
     "button",
-    { type: "button", className: "icon-btn", "aria-label": "Dismiss", onClick: handlers.onDismiss },
+    { type: "button", className: "icon-btn", "aria-label": t("notice.dismiss"), onClick: handlers.onDismiss },
     icon("close", 14),
   );
   const extSlot = (notice.tone === "err" || notice.tone === "warn") && contextualSlot ? contextualSlot : null;
@@ -131,11 +140,11 @@ export function openQuickSshTestModal(
   let closeModal = () => {};
   const dialog = el(
     "dialog",
-    { className: "modal modal-wide", "aria-label": `SSH & agent test for ${target.displayName}` },
+    { className: "modal modal-wide", "aria-label": t("sshTest.modalLabel", { name: target.displayName }) },
     el(
       "div",
       { className: "modal-head" },
-      el("div", { className: "row-actions" }, icon("overview", 16), el("h3", null, `SSH & agent test (${target.displayName})`)),
+      el("div", { className: "row-actions" }, icon("overview", 16), el("h3", null, t("sshTest.modalTitle", { name: target.displayName }))),
       el("button", { type: "button", className: "icon-btn", "aria-label": t("common.close"), onClick: () => closeModal() }, icon("close", 16)),
     ),
     body,
@@ -172,7 +181,7 @@ export function openQuickSshTestModal(
 export function runErrorGuidanceAction(
   kind: ErrorActionKind,
   host: {
-    navigate: (view: "access" | "fleet" | "workloads" | "network" | "updates") => void;
+    navigate: (view: "access" | "fleet" | "workloads" | "network" | "updates" | "settings") => void;
     openHelp: (topic: HelpTopic) => void;
     currentTarget: () => { displayName: string; alias: string; direct?: DirectSshConfig | null } | null;
   },
@@ -204,6 +213,14 @@ export function runErrorGuidanceAction(
   }
   if (kind === "open-updates") {
     host.navigate(host.currentTarget() ? "updates" : "fleet");
+    return;
+  }
+  if (kind === "open-fleet") {
+    host.navigate("fleet");
+    return;
+  }
+  if (kind === "open-settings") {
+    host.navigate("settings");
     return;
   }
   if (kind === "guide-ssh") {
