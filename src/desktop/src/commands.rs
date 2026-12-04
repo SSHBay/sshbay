@@ -37,8 +37,7 @@ pub async fn dispatch_command_with_origin(
         ));
     }
     if origin == crate::extensions::CallerOrigin::WebAccess
-        && (crate::commands_assets::is_core_desktop_only_command(cmd)
-            || state.extensions.is_desktop_only_command(cmd))
+        && !crate::web_command_policy::web_access_allowed(cmd, &state.extensions)
     {
         return Err(AppError::forbidden(
             "desktopOnlyCommand",
@@ -430,7 +429,7 @@ pub async fn dispatch_command_with_origin(
             Ok(serde_json::to_value(result).unwrap_or(Value::Null))
         }
         _ => {
-            if let Some(res) = state.extensions.dispatch(state.extension_context(), cmd, args).await {
+            if let Some(res) = state.extensions.dispatch(state.extension_context().with_origin(origin), cmd, args).await {
                 res
             } else {
                 Err(AppError::not_found("unknownCommand", format!("Unknown command: {cmd}")))

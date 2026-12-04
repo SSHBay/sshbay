@@ -102,9 +102,9 @@ impl AppState {
             store.clone(),
             prefs.clone(),
             events_tx.clone(),
+            bg_tasks.clone(),
         )
-        .with_managers(observations.clone(), actions.clone())
-        .with_tasks(bg_tasks.clone());
+        .with_managers(observations.clone(), actions.clone());
         let ext_ref = extensions.clone();
         observations.set_sample_hook(Arc::new(move |ev| {
             ext_ref.notify_metric_sample(ext_ctx.clone(), ev);
@@ -234,9 +234,9 @@ impl AppState {
             self.store.clone(),
             self.prefs.clone(),
             self.events_tx.clone(),
+            self.bg_tasks.clone(),
         )
         .with_managers(self.observations.clone(), self.actions.clone())
-        .with_tasks(self.bg_tasks.clone())
     }
 
     pub fn emit(&self, event: &str, payload: Value) {

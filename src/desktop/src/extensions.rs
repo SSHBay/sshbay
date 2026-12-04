@@ -7,6 +7,8 @@ use crate::error::AppResult;
 use crate::observations::ObservationManager;
 use crate::snippets::WorkspacePrefs;
 use crate::storage::Store;
+use crate::storage_backup::TaskTracker;
+pub use crate::web_command_policy::WebAccessPolicy;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::future::Future;
@@ -29,7 +31,10 @@ pub struct ExtensionContext {
     pub events_tx: broadcast::Sender<(String, Value)>,
     pub observations: Option<Arc<ObservationManager>>,
     pub actions: Option<Arc<ActionManager>>,
-    pub tasks: Arc<crate::storage_backup::TaskTracker>,
+    /// Tracker that database recovery cancels and drains; extension background work registers here.
+    pub tasks: Arc<TaskTracker>,
+    /// Who invoked the current command. Extension dispatch receives the real caller origin.
+    pub origin: CallerOrigin,
 }
 
 impl ExtensionContext {
@@ -38,6 +43,7 @@ impl ExtensionContext {
         store: Arc<Store>,
         prefs: Arc<WorkspacePrefs>,
         events_tx: broadcast::Sender<(String, Value)>,
+        tasks: Arc<TaskTracker>,
     ) -> Self {
         Self {
             data_dir,
@@ -46,7 +52,8 @@ impl ExtensionContext {
             events_tx,
             observations: None,
             actions: None,
-            tasks: Arc::new(crate::storage_backup::TaskTracker::new()),
+            tasks,
+            origin: CallerOrigin::Desktop,
         }
     }
 
@@ -60,8 +67,8 @@ impl ExtensionContext {
         self
     }
 
-    pub fn with_tasks(mut self, tasks: Arc<crate::storage_backup::TaskTracker>) -> Self {
-        self.tasks = tasks;
+    pub fn with_origin(mut self, origin: CallerOrigin) -> Self {
+        self.origin = origin;
         self
     }
 
@@ -135,8 +142,10 @@ pub trait SshbayExtension: Send + Sync {
         None
     }
 
-    fn is_desktop_only_command(&self, _cmd: &str) -> bool {
-        false
+    /// Explicit Web Access decision for a command this extension dispatches. The default `None`
+    /// keeps the command desktop-only: Web Access returns `403 desktopOnlyCommand` for it.
+    fn web_access_policy(&self, _cmd: &str) -> Option<WebAccessPolicy> {
+        None
     }
 
     fn on_metric_sample(&self, _ctx: ExtensionContext, _event: MetricAlertEvent) {}
@@ -192,8 +201,17 @@ impl ExtensionRegistry {
         self.items.iter().all(|ext| ext.supports_core_updater())
     }
 
-    pub fn is_desktop_only_command(&self, cmd: &str) -> bool {
-        self.items.iter().any(|ext| ext.is_desktop_only_command(cmd))
+    /// Most restrictive explicit decision across extensions: any `DesktopOnly` wins over `Allowed`.
+    pub fn web_access_policy(&self, cmd: &str) -> Option<WebAccessPolicy> {
+        let mut out = None;
+        for ext in &self.items {
+            match ext.web_access_policy(cmd) {
+                Some(WebAccessPolicy::DesktopOnly) => return Some(WebAccessPolicy::DesktopOnly),
+                Some(WebAccessPolicy::Allowed) => out = Some(WebAccessPolicy::Allowed),
+                None => {}
+            }
+        }
+        out
     }
 
     pub async fn dispatch(&self, ctx: ExtensionContext, cmd: &str, args: Value) -> Option<AppResult<Value>> {
@@ -290,7 +308,7 @@ mod tests {
         let store = Arc::new(Store::open(&db).unwrap());
         let prefs = Arc::new(WorkspacePrefs::open(&db).unwrap());
         let (events_tx, _) = broadcast::channel(16);
-        ExtensionContext::new(dir.to_path_buf(), store, prefs, events_tx)
+        ExtensionContext::new(dir.to_path_buf(), store, prefs, events_tx, Arc::new(TaskTracker::new()))
     }
 
     #[tokio::test]

@@ -237,10 +237,8 @@ impl RdpManager {
         let session_id = Uuid::new_v4().to_string();
         let (ext_ctx, augment) = match &hooks {
             Some((_, ext, prefs)) => {
-                let mut ctx = ExtensionContext::new(self.data_dir.clone(), self.store.clone(), prefs.clone(), self.events_tx.clone());
-                if let Some(tasks) = self.tasks.lock().unwrap().clone() {
-                    ctx = ctx.with_tasks(tasks);
-                }
+                let tasks = self.tasks.lock().unwrap().clone().unwrap_or_else(|| Arc::new(crate::storage_backup::TaskTracker::new()));
+                let ctx = ExtensionContext::new(self.data_dir.clone(), self.store.clone(), prefs.clone(), self.events_tx.clone(), tasks);
                 let aug = ext.augment_rdp_launch(&ctx, &profile);
                 (Some((ctx, ext.clone())), aug)
             }

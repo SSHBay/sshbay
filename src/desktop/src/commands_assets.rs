@@ -1,4 +1,4 @@
-//! Unified Asset IPC commands, desktop-only command policy, and schema backup/recovery handlers (ADR-008).
+//! Unified Asset IPC commands and schema backup/recovery handlers (ADR-008).
 
 use crate::asset_model::{AssetProfileDeleteMode, DependentRdpStrategy};
 use crate::error::{AppError, AppResult};
@@ -10,43 +10,6 @@ use crate::storage_backup::{
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::sync::Arc;
-
-/// Returns `true` for core commands that MUST return `403 desktopOnlyCommand` over Web Access.
-pub fn is_core_desktop_only_command(cmd: &str) -> bool {
-    matches!(
-        cmd,
-        "detach_tool_pane"
-            | "focus_detached_pane"
-            | "dock_tool_pane"
-            | "install_app_update"
-            | "commander_list_local"
-            | "commander_preview_local"
-            | "commander_stat_local"
-            | "commander_local_mkdir"
-            | "commander_local_rename"
-            | "commander_local_copy"
-            | "commander_local_move"
-            | "commander_local_delete"
-            | "commander_upload"
-            | "commander_download"
-            | "download_remote_file"
-            | "launch_rdp_session"
-            | "focus_rdp_session"
-            | "open_windows_credman"
-            | "browse_ssh_key_file"
-            | "ssh_agent_add_key"
-            | "send_wake_on_lan"
-            | "discover_putty_sessions"
-            | "scan_local_ssh_keys"
-            | "set_web_access"
-            | "rotate_web_access_token"
-            | "open_web_access_in_browser"
-            | "open_external_link"
-            | "restore_schema_backup"
-            | "delete_schema_backup"
-            | "confirm_recovery_exit"
-    )
-}
 
 pub fn parse_dependent_rdp_strategy(raw: Option<&str>) -> AppResult<DependentRdpStrategy> {
     match raw.map(str::trim).filter(|s| !s.is_empty()) {
@@ -382,10 +345,7 @@ mod tests {
     use std::time::Duration;
 
     #[tokio::test]
-    async fn desktop_only_recovery_policy_and_non_linux_guard_enforced() {
-        assert!(is_core_desktop_only_command("restore_schema_backup"));
-        assert!(is_core_desktop_only_command("delete_schema_backup"));
-        assert!(!is_core_desktop_only_command("list_schema_backups"));
+    async fn dependent_rdp_strategy_and_non_linux_guard_enforced() {
         assert_eq!(
             parse_dependent_rdp_strategy(Some("detach")).unwrap(),
             DependentRdpStrategy::DetachBastion

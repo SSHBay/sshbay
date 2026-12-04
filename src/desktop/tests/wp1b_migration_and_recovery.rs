@@ -6,7 +6,7 @@
 
 use rusqlite::{params, Connection, OpenFlags};
 use sshbay_lib::asset_store::AssetStore;
-use sshbay_lib::commands_assets::is_core_desktop_only_command;
+use sshbay_lib::web_command_policy::is_core_desktop_only_command;
 use sshbay_lib::identity_store::{IdentityProfileInput, IdentityStore};
 use sshbay_lib::rdp_store::{RdpProfileInput, RdpStore};
 use sshbay_lib::snippets::WorkspacePrefs;

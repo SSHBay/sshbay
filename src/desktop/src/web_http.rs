@@ -350,7 +350,7 @@ pub async fn handle_connection(
         if req.cmd.len() > 128 {
             return write_json(&mut stream, 400, r#"{"code":"invalidCommand"}"#, port).await;
         }
-        if crate::commands_assets::is_core_desktop_only_command(req.cmd.as_str()) {
+        if crate::web_command_policy::is_core_desktop_only_command(req.cmd.as_str()) {
             return write_json(
                 &mut stream,
                 403,

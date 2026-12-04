@@ -79,6 +79,7 @@ pub mod system_inspect_script;
 pub mod terminal;
 pub mod tunnels;
 pub mod updater;
+pub mod web_command_policy;
 pub mod web_http;
 pub mod web_server;
 pub mod windows;
