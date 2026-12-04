@@ -370,39 +370,41 @@ impl IdentityStore {
     }
 }
 
+/// Applies the SSH identity profile a server names. A server that names one never falls back to
+/// the default key or account: a failed read, a missing profile or a non-SSH profile is an error.
 pub fn apply_ssh_identity(
     db_path: &Path,
     profile: &crate::storage_schema::ServerProfile,
-) -> (Option<crate::ssh_discovery::DirectSshConfig>, Option<String>, Option<String>) {
+) -> AppResult<(Option<crate::ssh_discovery::DirectSshConfig>, Option<String>, Option<String>)> {
     let mut direct_eff = profile.direct.clone();
     let mut id_override = None;
     let mut user_override = None;
     if let Some(ref id_ref) = profile.ssh_options.identity_profile_id {
-        if let Ok(conn) = crate::storage_v4::open_hardened_connection_v4(db_path) {
-            if let Ok(Some((kind, username, identity_file))) = conn
-                .query_row(
-                    "SELECT kind, username, identity_file FROM identity_profiles WHERE id = ?1",
-                    params![id_ref],
-                    |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?, r.get::<_, Option<String>>(2)?)),
+        let conn = crate::storage_v4::open_hardened_connection_v4(db_path)?;
+        let (_, username, identity_file) = conn
+            .query_row(
+                "SELECT kind, username, identity_file FROM identity_profiles WHERE id = ?1",
+                params![id_ref],
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?, r.get::<_, Option<String>>(2)?)),
+            )
+            .optional()?
+            .filter(|(kind, _, _)| kind == "ssh")
+            .ok_or_else(|| {
+                AppError::conflict(
+                    "invalidIdentityProfile",
+                    "This server's identity profile no longer exists or is not an SSH identity. Choose another one in its SSH options.",
                 )
-                .optional()
-            {
-                if kind == "ssh" {
-                    if let Some(ref mut d) = direct_eff {
-                        if d.identity_file.is_none() {
-                            d.identity_file = identity_file;
-                        }
-                    } else {
-                        id_override = identity_file;
-                        if let Some(u) = username.filter(|u| crate::ssh::is_valid_account(u)) {
-                            user_override = Some(u);
-                        }
-                    }
-                }
+            })?;
+        if let Some(ref mut d) = direct_eff {
+            if d.identity_file.is_none() {
+                d.identity_file = identity_file;
             }
+        } else {
+            id_override = identity_file;
+            user_override = username.filter(|u| crate::ssh::is_valid_account(u));
         }
     }
-    (direct_eff, id_override, user_override)
+    Ok((direct_eff, id_override, user_override))
 }
 
 #[cfg(test)]

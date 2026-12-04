@@ -158,7 +158,7 @@ pub async fn resolve_profile(profile: &ServerProfile) -> AppResult<SshAliasBindi
 }
 
 pub async fn resolve_profile_with_identity(profile: &ServerProfile, db_path: &Path) -> AppResult<SshAliasBinding> {
-    let (direct_eff, id_override, user_override) = crate::identity_store::apply_ssh_identity(db_path, profile);
+    let (direct_eff, id_override, user_override) = crate::identity_store::apply_ssh_identity(db_path, profile)?;
     resolve_target(&profile.alias, direct_eff.as_ref(), id_override.as_deref(), user_override.as_deref()).await
 }
 
