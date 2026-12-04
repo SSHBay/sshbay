@@ -65,6 +65,7 @@ pub mod ssh_discovery_include;
 pub mod ssh_hostkey;
 pub mod ssh_identities;
 pub mod ssh_kex;
+pub mod ssh_kex_target;
 pub mod ssh_os_probe;
 pub mod ssh_proxyjump;
 pub mod ssh_proxyjump_cmd;

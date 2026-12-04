@@ -4,6 +4,7 @@ use crate::error::{AppError, AppResult};
 use crate::ssh::{acquire_pinned_known_hosts, is_valid_host, resolve_alias, resolve_binding, ssh_executable, SshAliasBinding};
 use crate::ssh_discovery::{discover_ssh_config_hosts, validate_direct_config, DirectSshConfig};
 use crate::ssh_kex::{classify_connection_kex, probe_client_kex_capabilities, SshKexDiagnostic};
+use crate::ssh_kex_target::connection_kex;
 use crate::ssh_os_probe::probe_ssh_os;
 use crate::ssh_proxyjump::find_known_host_lines_for_endpoint;
 use serde::{Deserialize, Serialize};
@@ -147,7 +148,7 @@ pub async fn test_connection_spec(
     match out {
         Ok(res) if res.authenticated && res.host_key.is_some() => {
             let ubuntu = res.os_family == "linux" && res.os_distro.as_deref() == Some("ubuntu");
-            let kex = classify_connection_kex(&client_kex, Some(&res.stderr));
+            let kex = connection_kex(&client_kex, Some(&res.stderr), res.host_key.as_deref());
             let detail = if res.os_family == "linux" {
                 "Verified OpenSSH batch authentication and pinned host identity succeeded.".into()
             } else {
@@ -174,7 +175,7 @@ pub async fn test_connection_spec(
             })
         }
         Ok(res) => {
-            let kex = classify_connection_kex(&client_kex, Some(&res.stderr));
+            let kex = connection_kex(&client_kex, Some(&res.stderr), res.host_key.as_deref());
             Ok(SshConnectionDiagnostic {
                 reachable: false,
                 latency_ms,

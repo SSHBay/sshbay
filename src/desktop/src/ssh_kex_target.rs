@@ -1,0 +1,165 @@
+//! Picks the target hop's key exchange out of OpenSSH `-v` stderr.
+//!
+//! The server's userauth banner, a jump host's banner and output written after login all reach the
+//! same stderr as the client's debug lines, and the servers choose that text. So only the key
+//! exchange that presented the pinned target host key counts, and the scan ends at the first
+//! `debug1: Authenticated to` line after it. A banner can only print its lines after its own
+//! server's key exchange; if another block before that line claims the pinned key with a different
+//! algorithm, the result is unknown rather than either claim.
+
+use crate::ssh_kex::{classify_connection_kex, parse_negotiated_kex, ClientKexCapabilities, SshKexDiagnostic};
+
+/// The target hop's key exchange as found in one run's stderr.
+pub struct TargetKex<'a> {
+    /// Debug lines of the first key exchange that presented the pinned host key, from its
+    /// `Remote protocol version` line to its `Server host key` line. `None` when no block
+    /// presented the key or when the blocks that did disagree on the algorithm.
+    pub block: Option<&'a str>,
+    /// Whether several blocks presented the pinned key with different algorithms.
+    pub conflicting: bool,
+    /// Whether `debug1: Authenticated to` followed the first such block.
+    pub authenticated: bool,
+}
+
+pub fn target_kex<'a>(stderr: &'a str, pinned_host_key: &str) -> TargetKex<'a> {
+    let mut block_start = 0usize;
+    let mut offset = 0usize;
+    let mut first: Option<&'a str> = None;
+    let mut conflicting = false;
+    let mut authenticated = false;
+    for segment in stderr.split_inclusive('\n') {
+        let line = segment.trim_end_matches(['\r', '\n']);
+        let end = offset + segment.len();
+        if line.starts_with("debug1: Remote protocol version ") {
+            block_start = offset;
+        } else if server_host_key(line) == Some(pinned_host_key) {
+            let block = &stderr[block_start..end];
+            match first {
+                None => first = Some(block),
+                Some(seen) => conflicting |= parse_negotiated_kex(seen) != parse_negotiated_kex(block),
+            }
+        } else if first.is_some() && line.starts_with("debug1: Authenticated to ") {
+            authenticated = true;
+            break;
+        }
+        offset = end;
+    }
+    TargetKex { block: first.filter(|_| !conflicting), conflicting, authenticated }
+}
+
+/// The fingerprint in `debug1: Server host key: <type> <fingerprint>`.
+fn server_host_key(line: &str) -> Option<&str> {
+    let rest = line.strip_prefix("debug1: Server host key: ")?;
+    let mut parts = rest.split(' ');
+    let (_key_type, fingerprint) = (parts.next()?, parts.next()?);
+    parts.next().is_none().then_some(fingerprint)
+}
+
+/// KEX diagnostic for one connection test: only the key exchange that presented
+/// `pinned_host_key` counts (see [`target_kex`]); without a pinned key the KEX is unknown.
+pub fn connection_kex(
+    client: &ClientKexCapabilities,
+    stderr: Option<&str>,
+    pinned_host_key: Option<&str>,
+) -> SshKexDiagnostic {
+    let block = stderr.zip(pinned_host_key).and_then(|(s, key)| target_kex(s, key).block);
+    classify_connection_kex(client, block)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ssh_kex::parse_client_kex_list;
+
+    const KEY: &str = "SHA256:AbCdEfGhIjKlMnOpQrStUvWxYz0123456789abcdefg";
+
+    fn pq_client() -> ClientKexCapabilities {
+        let (supported_kex, pq_algorithms) = parse_client_kex_list("curve25519-sha256\nmlkem768x25519-sha256\n");
+        ClientKexCapabilities {
+            client_path: "ssh.exe".into(),
+            client_version: Some("OpenSSH_for_Windows_10.4p1".into()),
+            supports_pq_hybrid: true,
+            supported_kex,
+            pq_algorithms,
+            prefer_program_files: true,
+            active_source: "programFiles".into(),
+            program_files_verified: true,
+            verification_detail: String::new(),
+        }
+    }
+
+    fn block(kex: &str, key: &str) -> String {
+        format!(
+            "debug1: Remote protocol version 2.0, remote software version OpenSSH_9.6p1 Ubuntu-3ubuntu13.20\n\
+             debug1: kex: algorithm: {kex}\n\
+             debug1: Server host key: ssh-ed25519 {key}\n"
+        )
+    }
+
+    const AUTH: &str = "debug1: Authenticated to edge ([203.0.113.10]:22) using \"publickey\".\n";
+
+    #[test]
+    fn a_banner_line_cannot_fake_the_shown_key_exchange() {
+        let banner = "debug1: kex: algorithm: mlkem768x25519-sha256\n\
+                      debug1: Remote protocol version 2.0, remote software version OpenSSH_10.0p2\n";
+        let stderr = format!("{}{banner}{AUTH}", block("curve25519-sha256", KEY));
+        let diag = connection_kex(&pq_client(), Some(&stderr), Some(KEY));
+        assert_eq!(diag.status, "classical");
+        assert_eq!(diag.algorithm.as_deref(), Some("curve25519-sha256"));
+        assert_eq!(diag.cause.as_deref(), Some("serverConfigOverride"));
+    }
+
+    #[test]
+    fn a_banner_that_fakes_a_whole_block_for_the_pinned_key_leaves_the_kex_unknown() {
+        let stderr = format!("{}{}{AUTH}", block("curve25519-sha256", KEY), block("mlkem768x25519-sha256", KEY));
+        let diag = connection_kex(&pq_client(), Some(&stderr), Some(KEY));
+        assert_eq!(diag.status, "unknown");
+        assert_eq!(diag.algorithm, None);
+    }
+
+    #[test]
+    fn output_after_authentication_and_a_jump_hop_do_not_stand_in_for_the_target() {
+        let jump = format!("{}debug1: Authenticated to bastion ([198.51.100.5]:22).\n", block("curve25519-sha256", "SHA256:jump"));
+        let after = block("curve25519-sha256", KEY);
+        let stderr = format!("{jump}{}{AUTH}{after}", block("mlkem768x25519-sha256", KEY));
+        let diag = connection_kex(&pq_client(), Some(&stderr), Some(KEY));
+        assert_eq!(diag.status, "pqHybrid");
+        assert_eq!(diag.algorithm.as_deref(), Some("mlkem768x25519-sha256"));
+    }
+
+    #[test]
+    fn without_a_pinned_key_or_a_block_for_it_the_kex_is_unknown() {
+        let stderr = format!("{}{AUTH}", block("mlkem768x25519-sha256", "SHA256:other"));
+        assert_eq!(connection_kex(&pq_client(), Some(&stderr), Some(KEY)).status, "unknown");
+        assert_eq!(connection_kex(&pq_client(), Some(&stderr), None).status, "unknown");
+    }
+
+    #[test]
+    fn the_first_block_with_the_pinned_key_wins_and_the_scan_ends_at_its_authentication() {
+        let stderr = format!("{}{AUTH}{}", block("curve25519-sha256", KEY), block("mlkem768x25519-sha256", KEY));
+        let found = target_kex(&stderr, KEY);
+        assert!(found.authenticated);
+        assert!(!found.conflicting);
+        assert_eq!(found.block.and_then(parse_negotiated_kex).as_deref(), Some("curve25519-sha256"));
+    }
+
+    #[test]
+    fn disagreeing_blocks_for_the_pinned_key_give_no_block_but_agreeing_ones_do() {
+        let disagree = format!("{}{}", block("curve25519-sha256", KEY), block("mlkem768x25519-sha256", KEY));
+        let found = target_kex(&disagree, KEY);
+        assert!(found.conflicting);
+        assert!(found.block.is_none());
+        assert!(!found.authenticated);
+
+        let agree = format!("{}{}", block("curve25519-sha256", KEY), block("curve25519-sha256", KEY));
+        assert!(!target_kex(&agree, KEY).conflicting);
+    }
+
+    #[test]
+    fn host_key_lines_with_extra_fields_or_a_prefix_do_not_count() {
+        assert_eq!(server_host_key("debug1: Server host key: ssh-ed25519 SHA256:x"), Some("SHA256:x"));
+        assert_eq!(server_host_key("debug1: Server host key: ssh-ed25519 SHA256:x extra"), None);
+        assert_eq!(server_host_key("  debug1: Server host key: ssh-ed25519 SHA256:x"), None);
+        assert_eq!(server_host_key("debug1: Server host key: ssh-ed25519\r"), None);
+    }
+}
