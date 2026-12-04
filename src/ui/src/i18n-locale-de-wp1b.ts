@@ -78,7 +78,7 @@ export const DE_WP1B_STRINGS: Record<string, string> = {
   "err.act.openFleet": "Alle Server öffnen",
   "err.wp1b.loopbackRdp.why": "Dieses RDP-Profil zeigt auf eine Loopback-Adresse (127.0.0.1, ::1 oder localhost) und hat keine SSH-Bastion. Ein Start würde sich also mit diesem Computer verbinden.",
   "err.wp1b.loopbackRdp.what": "Bearbeite das RDP-Profil unter Alle Server: Hinterlege eine SSH-Bastion oder trage den echten Zielhost ein.",
-  "err.wp1b.stale.why": "Das Serverprofil oder Asset hat sich geändert, nachdem diese Ansicht es geladen hat, etwa in einem anderen Fenster oder durch Zusammenführen oder Trennen. SSHBay hat abgebrochen, um nicht mit veralteten Daten zu arbeiten.",
+  "err.wp1b.stale.why": "Die Identitäts-Epoche des Assets oder die Generation des Serverprofils ist gestiegen, nachdem diese Ansicht sie geladen hat. Das passiert beim Zusammenführen, Trennen oder Verknüpfen, bei einer geänderten OS-Familie oder wenn ein verknüpftes Profil ein neues Ziel, eine neue Identität oder einen neuen Host-Key bekommt, auch aus einem anderen Fenster oder durch einen Backup-Import. Umbenennen oder Notizen bearbeiten ändert sie nicht. SSHBay hat abgebrochen, um nicht mit veralteten Daten zu arbeiten.",
   "err.wp1b.stale.what": "Lade Alle Server neu, prüfe das Profil oder Asset und versuche es erneut.",
   "err.wp1b.identity.why": "Die Assets melden unterschiedliche OS-Familien oder unterschiedliche verifizierte Host-Identitäten. Es könnte sich also um verschiedene Maschinen handeln.",
   "err.wp1b.identity.what": "Prüfe, ob beide Profile dieselbe Maschine erreichen. Um sie trotzdem zu gruppieren, bestätige erneut: Das Asset wird als Konflikt markiert und die zwischengespeicherten Fähigkeiten werden gelöscht.",

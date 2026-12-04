@@ -78,7 +78,7 @@ export const EN_WP1B_STRINGS: Record<string, string> = {
   "err.act.openFleet": "Go to All servers",
   "err.wp1b.loopbackRdp.why": "This RDP profile points at a loopback address (127.0.0.1, ::1 or localhost) and has no SSH bastion, so a launch would connect to this computer.",
   "err.wp1b.loopbackRdp.what": "Edit the RDP profile under All servers: attach an SSH bastion or enter the real target host.",
-  "err.wp1b.stale.why": "The server profile or asset changed after this view loaded it, for example in another window or through a merge or split. SSHBay stopped so it does not act on outdated data.",
+  "err.wp1b.stale.why": "The asset's identity epoch or the server profile's generation advanced after this view loaded it. That happens on a merge, split or link, an OS family change, or a new target, identity or host key for a linked profile, also from another window or a backup import. A rename or a notes edit does not advance it. SSHBay stopped so it does not act on outdated data.",
   "err.wp1b.stale.what": "Reload All servers, check the profile or asset, and try again.",
   "err.wp1b.identity.why": "The assets report different OS families or different verified host identities, so they may be different machines.",
   "err.wp1b.identity.what": "Check that both profiles reach the same machine. To group them anyway, confirm again: the asset is marked as conflicting and its cached capabilities are cleared.",

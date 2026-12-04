@@ -520,7 +520,7 @@ test("WP-1b assets: merge needs a confirmation that names the survivor, conflict
   be.failSplitOnce = true;
   await winRow.getByRole("button", { name: "Split Win RDP (RDP)" }).click();
   const notice = page.locator('.banner-guided[data-error-code="staleGeneration"]');
-  await expect(notice).toContainText("The server profile or asset changed after this view loaded it");
+  await expect(notice).toContainText("The asset's identity epoch or the server profile's generation advanced after this view loaded it");
   await expect(notice.getByRole("button", { name: "Go to All servers" })).toBeVisible();
   await winRow.getByRole("button", { name: "Split Win RDP (RDP)" }).click();
   await expect(panel.locator("tbody tr")).toHaveCount(2);
