@@ -314,7 +314,7 @@ export function renderSettingsView(
   const editionGroup = el(
     "section",
     { className: "settings-group" },
-    el("div", { className: "settings-group-title" }, "Edition & licensing"),
+    el("div", { className: "settings-group-title" }, t("settings.editionTitle")),
     el(
       "div",
       { className: "settings-row" },
@@ -322,9 +322,9 @@ export function renderSettingsView(
         "div",
         { className: "settings-meta" },
         el("strong", null, edition.editionName),
-        el("small", null, `Version ${edition.version} · ${edition.license} License · Local-first · no analytics, no crash reports`),
+        el("small", null, t("settings.editionMeta", { version: edition.version, license: edition.license })),
       ),
-      statusPill("ok", isPro ? "Commercial" : `${edition.license} Open Source`),
+      statusPill("ok", isPro ? t("settings.editionCommercial") : t("settings.editionOpenSource", { license: edition.license })),
     ),
     el(
       "div",
@@ -332,20 +332,14 @@ export function renderSettingsView(
       el(
         "div",
         { className: "settings-meta" },
-        el("strong", null, isPro ? "SSHBay Pro license" : "SSHBay Pro"),
-        el(
-          "small",
-          null,
-          isPro
-            ? "SSHBay could not load the license status. The SSHBay Pro view lists each Pro capability with its status."
-            : "Planned commercial edition for fleet bulk operations, proactive alerts, posture audits, and reporting.",
-        ),
+        el("strong", null, isPro ? t("settings.proLicenseTitle") : "SSHBay Pro"),
+        el("small", null, isPro ? t("settings.proStatusFailed") : t("settings.proPlanned")),
       ),
       el(
         "div",
         { className: "settings-ctrl" },
-        el("button", { type: "button", className: "btn sm", onClick: cb.onExplorePro }, "Explore SSHBay Pro"),
-        el("button", { type: "button", className: "btn ghost sm", onClick: () => { void cb.onOpenProUrl(); } }, icon("external", 13), "Learn more"),
+        el("button", { type: "button", className: "btn sm", onClick: cb.onExplorePro }, t("settings.explorePro")),
+        el("button", { type: "button", className: "btn ghost sm", onClick: () => { void cb.onOpenProUrl(); } }, icon("external", 13), t("settings.learnMore")),
       ),
     ),
   );

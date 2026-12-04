@@ -814,6 +814,30 @@ test("WP-1b de locale: assets, merge dialog and schema backups render German tex
   await expectAccessible(page, "settings (de)");
 });
 
+test("WP-1b de locale: Fleet KPI row, Settings edition group and permissions render German text", async ({ page }) => {
+  test.setTimeout(90_000);
+  const be = createBackend({ locale: "de" });
+  await openWebAccess(page, be);
+  const kpis = page.locator(".kpi-card");
+  await expect(kpis.filter({ hasText: "Registrierte Server" })).toContainText("Native OpenSSH-Profile");
+  await expect(kpis.filter({ hasText: "Architektur" })).toContainText("Lokal gespeichert");
+  await expect(kpis.filter({ hasText: "Architektur" })).toContainText("keine Analysedaten, keine Absturzberichte");
+  await page.locator("aside").getByRole("button", { name: /^Einstellungen/ }).click();
+  const edition = page.locator(".settings-group").filter({ hasText: "Edition & Lizenz" });
+  await expect(edition).toContainText("keine Analysedaten, keine Absturzberichte");
+  await expect(edition).toContainText("Geplante kommerzielle Edition");
+  await expect(edition.getByRole("button", { name: "SSHBay Pro ansehen" })).toBeVisible();
+  await expect(edition.getByRole("button", { name: "Mehr erfahren" })).toBeVisible();
+  await page.locator("aside").getByRole("button", { name: /^Alle Server/ }).click();
+  await page.locator("main").getByRole("button", { name: "Open", exact: true }).first().click();
+  await page.getByRole("button", { name: "Zugriff & Checks", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Berechtigungen" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Rechte speichern" })).toBeDisabled();
+  await expect(page.getByRole("checkbox", { name: /^Geführte Aktionen/ })).toBeVisible();
+  await expect(page.getByText("Zweistufige, per SHA-256-Vorschau geprüfte systemd-Neustarts", { exact: false })).toBeVisible();
+  await expectAccessible(page, "access permissions (de)");
+});
+
 test("WP-1b EN and DE string catalogs have the same keys", () => {
   const read = (files) => {
     const keys = new Set();

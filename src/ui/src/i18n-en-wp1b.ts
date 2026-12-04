@@ -1,4 +1,4 @@
-/** English strings for the WP-1b Unified Assets, schema backup and error guidance UI. Keep key parity with i18n-locale-de-wp1b.ts. */
+/** English strings for the WP-1b Unified Assets, schema backup and error guidance UI, plus the Fleet KPI row, Settings edition group and permission texts. Keep key parity with i18n-locale-de-wp1b.ts. */
 
 export const EN_WP1B_STRINGS: Record<string, string> = {
   "assets.savedReloadFailed": "Saved, but the asset list could not be reloaded: {message}",
@@ -124,4 +124,31 @@ export const EN_WP1B_STRINGS: Record<string, string> = {
   "err.wp1b.badRequest.what": "Reload the Unified Assets list and try again. If it happens again, report it as a bug.",
   "err.wp1b.backupLimit.why": "This workspace has more assets than one backup can hold.",
   "err.wp1b.backupLimit.what": "Clear the Unified assets option in the backup sections and export again.",
+  "fleet.kpiRegistered": "Registered servers",
+  "fleet.kpiRegisteredSub": "Native OpenSSH profiles",
+  "fleet.kpiConnected": "Connected",
+  "fleet.kpiAllActive": "All active",
+  "fleet.kpiReady": "Ready to connect",
+  "fleet.kpiUpdates": "Pending updates",
+  "fleet.kpiUpdatesSub": "Unheld across connected hosts",
+  "fleet.kpiArchitecture": "Architecture",
+  "fleet.kpiStoredLocally": "Stored locally",
+  "fleet.kpiArchitectureSub": "No cloud relay · no analytics, no crash reports",
+  "settings.editionTitle": "Edition & licensing",
+  "settings.editionMeta": "Version {version} · {license} License · Local-first · no analytics, no crash reports",
+  "settings.editionCommercial": "Commercial",
+  "settings.editionOpenSource": "{license} Open Source",
+  "settings.proLicenseTitle": "SSHBay Pro license",
+  "settings.proStatusFailed": "SSHBay could not load the license status. The SSHBay Pro view lists each Pro capability with its status.",
+  "settings.proPlanned": "Planned commercial edition for fleet bulk operations, proactive alerts, posture audits, and reporting.",
+  "settings.explorePro": "Explore SSHBay Pro",
+  "settings.learnMore": "Learn more",
+  "access.permTitle": "Permissions",
+  "access.permView": "View",
+  "access.permViewDesc": "Live metrics, history, workloads, bounded & live (-f) logs, APT inventory, host inspectors, and read-only Commander browsing/downloads.",
+  "access.permGuided": "Guided actions",
+  "access.permGuidedDesc": "Two-step SHA-256 previewed systemd restarts, APT package list refreshes, version-pinned APT upgrades, and the opt-in sshd PQ-KEX drop-in via /usr/local/libexec/sshbay-action.",
+  "access.permShell": "Interactive shell",
+  "access.permShellDesc": "Native ConPTY SSH terminal, container & Compose actions, process signals, remote Commander writes, and drag-and-drop uploads.",
+  "access.permHint": "Toggling Guided actions or Interactive shell keeps live monitoring connected as long as View stays enabled.",
 };

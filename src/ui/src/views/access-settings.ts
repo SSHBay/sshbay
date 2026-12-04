@@ -58,7 +58,7 @@ export function renderAccessView(data: AccessViewData, cb: AccessCallbacks): HTM
     draft.view !== profile.access.view ||
     draft.guidedActions !== profile.access.guidedActions ||
     draft.interactiveShell !== profile.access.interactiveShell;
-  const savePermBtn = el("button", { type: "button", className: "btn primary sm", disabled: !isDirty() }, "Save permissions");
+  const savePermBtn = el("button", { type: "button", className: "btn primary sm", disabled: !isDirty() }, t("access.savePermissions"));
   const syncSave = () => {
     const dirty = isDirty();
     savePermBtn.disabled = !dirty;
@@ -186,11 +186,11 @@ export function renderAccessView(data: AccessViewData, cb: AccessCallbacks): HTM
   const permCard = el(
     "section",
     { className: "card" },
-    el("div", { className: "card-head" }, el("h2", null, "Permissions"), savePermBtn),
-    permRow("View", "Live metrics, history, workloads, bounded & live (-f) logs, APT inventory, host inspectors, and read-only Commander browsing/downloads.", draft.view, (v) => { draft.view = v; syncSave(); }),
-    permRow("Guided actions", "Two-step SHA-256 previewed systemd restarts, APT package list refreshes, version-pinned APT upgrades, and the opt-in sshd PQ-KEX drop-in via /usr/local/libexec/sshbay-action.", draft.guidedActions, (v) => { draft.guidedActions = v; syncSave(); }),
-    permRow("Interactive shell", "Native ConPTY SSH terminal, container & Compose actions, process signals, remote Commander writes, and drag-and-drop uploads.", draft.interactiveShell, (v) => { draft.interactiveShell = v; syncSave(); }),
-    el("p", { className: "muted" }, "Toggling Guided actions or Interactive shell keeps live monitoring connected as long as View stays enabled."),
+    el("div", { className: "card-head" }, el("h2", null, t("access.permTitle")), savePermBtn),
+    permRow(t("access.permView"), t("access.permViewDesc"), draft.view, (v) => { draft.view = v; syncSave(); }),
+    permRow(t("access.permGuided"), t("access.permGuidedDesc"), draft.guidedActions, (v) => { draft.guidedActions = v; syncSave(); }),
+    permRow(t("access.permShell"), t("access.permShellDesc"), draft.interactiveShell, (v) => { draft.interactiveShell = v; syncSave(); }),
+    el("p", { className: "muted" }, t("access.permHint")),
   );
 
   const helperCard = renderHelperWizardCard({

@@ -42,10 +42,10 @@ export function renderFleetView(
   const kpis = el(
     "div",
     { className: "kpi-grid" },
-    kpiCard("Registered servers", String(entries.length), "Native OpenSSH profiles"),
-    kpiCard("Connected", String(connectedCount), connectedCount === entries.length && entries.length > 0 ? "All active" : "Ready to connect"),
-    kpiCard("Pending updates", String(updatesTotal), "Unheld across connected hosts"),
-    kpiCard("Architecture", "Stored locally", "No cloud relay · no analytics, no crash reports"),
+    kpiCard(t("fleet.kpiRegistered"), String(entries.length), t("fleet.kpiRegisteredSub")),
+    kpiCard(t("fleet.kpiConnected"), String(connectedCount), connectedCount === entries.length && entries.length > 0 ? t("fleet.kpiAllActive") : t("fleet.kpiReady")),
+    kpiCard(t("fleet.kpiUpdates"), String(updatesTotal), t("fleet.kpiUpdatesSub")),
+    kpiCard(t("fleet.kpiArchitecture"), t("fleet.kpiStoredLocally"), t("fleet.kpiArchitectureSub")),
   );
 
   const tableHost = el("div", null);

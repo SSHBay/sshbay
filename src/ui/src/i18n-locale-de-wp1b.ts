@@ -1,4 +1,4 @@
-/** German strings for the WP-1b Unified Assets, schema backup and error guidance UI. Keep key parity with i18n-en-wp1b.ts. */
+/** German strings for the WP-1b Unified Assets, schema backup and error guidance UI, plus the Fleet KPI row, Settings edition group and permission texts. Keep key parity with i18n-en-wp1b.ts. */
 
 export const DE_WP1B_STRINGS: Record<string, string> = {
   "assets.savedReloadFailed": "Gespeichert, aber die Asset-Liste konnte nicht neu geladen werden: {message}",
@@ -124,4 +124,31 @@ export const DE_WP1B_STRINGS: Record<string, string> = {
   "err.wp1b.badRequest.what": "Lade die Liste der einheitlichen Assets neu und versuche es erneut. Wenn es wieder passiert, melde es bitte als Fehler.",
   "err.wp1b.backupLimit.why": "Dieser Workspace enthält mehr Assets, als ein Backup aufnehmen kann.",
   "err.wp1b.backupLimit.what": "Deaktiviere die Option Einheitliche Assets in den Backup-Bereichen und exportiere erneut.",
+  "fleet.kpiRegistered": "Registrierte Server",
+  "fleet.kpiRegisteredSub": "Native OpenSSH-Profile",
+  "fleet.kpiConnected": "Verbunden",
+  "fleet.kpiAllActive": "Alle aktiv",
+  "fleet.kpiReady": "Bereit zum Verbinden",
+  "fleet.kpiUpdates": "Ausstehende Updates",
+  "fleet.kpiUpdatesSub": "Ohne gehaltene Pakete, auf verbundenen Hosts",
+  "fleet.kpiArchitecture": "Architektur",
+  "fleet.kpiStoredLocally": "Lokal gespeichert",
+  "fleet.kpiArchitectureSub": "Kein Cloud-Relay · keine Analysedaten, keine Absturzberichte",
+  "settings.editionTitle": "Edition & Lizenz",
+  "settings.editionMeta": "Version {version} · Lizenz {license} · Daten bleiben lokal · keine Analysedaten, keine Absturzberichte",
+  "settings.editionCommercial": "Kommerziell",
+  "settings.editionOpenSource": "{license} Open Source",
+  "settings.proLicenseTitle": "SSHBay-Pro-Lizenz",
+  "settings.proStatusFailed": "SSHBay konnte den Lizenzstatus nicht laden. Die Ansicht SSHBay Pro zeigt jede Pro-Funktion mit ihrem Status.",
+  "settings.proPlanned": "Geplante kommerzielle Edition für Massenaktionen über viele Server, proaktive Warnungen, Sicherheits-Audits und Berichte.",
+  "settings.explorePro": "SSHBay Pro ansehen",
+  "settings.learnMore": "Mehr erfahren",
+  "access.permTitle": "Berechtigungen",
+  "access.permView": "Ansicht",
+  "access.permViewDesc": "Live-Metriken, Verlauf, Workloads, begrenzte und laufende (-f) Logs, APT-Inventar, Host-Inspektoren sowie Commander-Browsing und Downloads nur lesend.",
+  "access.permGuided": "Geführte Aktionen",
+  "access.permGuidedDesc": "Zweistufige, per SHA-256-Vorschau geprüfte systemd-Neustarts, Aktualisierungen der APT-Paketlisten, versionsgenaue APT-Upgrades und das optionale sshd-PQ-KEX-Drop-in über /usr/local/libexec/sshbay-action.",
+  "access.permShell": "Interaktive Shell",
+  "access.permShellDesc": "Natives ConPTY-SSH-Terminal, Container- und Compose-Aktionen, Prozesssignale, Schreibzugriffe im Remote-Commander und Uploads per Drag-and-drop.",
+  "access.permHint": "Wenn du Geführte Aktionen oder Interaktive Shell umschaltest, bleibt die Live-Überwachung verbunden, solange Ansicht aktiviert bleibt.",
 };
