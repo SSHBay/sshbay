@@ -206,7 +206,9 @@ pub fn run_with_context(
                         _ = ticker.tick() => {
                             if *cancel_rx.borrow() { break; }
                             let days = state_ret.extensions.metric_retention_days(&state_ret.extension_context());
-                            let _ = state_ret.store.run_retention_cleanup_days(days);
+                            if let Err(e) = state_ret.store.run_retention_cleanup_days(days) {
+                                eprintln!("[retention] metric and activity cleanup failed: {}", e.code);
+                            }
                         }
                     }
                 }
