@@ -12,6 +12,7 @@ pub mod asset_sync;
 pub mod asset_target_bind;
 pub mod backup;
 pub mod backup_import;
+mod backup_server_import;
 pub mod checks;
 pub mod collector_fence;
 pub mod collector_scripts;
