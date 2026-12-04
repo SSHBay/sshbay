@@ -66,7 +66,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
   - Hardened ephemeral user-DACL `.rdp` files enforcing strict NLA/TLS (`enablecredsspsupport:i:1`, `authentication level:i:2`), disabled local drive/smartcard/USB/mic redirection, zero stored passwords (delegated to native Windows CredSSP / Credential Manager), session focus/disconnect controls, `Ctrl+K` launch entries, Activity Log tracking, and automatic cleanup on exit or Windows lock/suspend.
 - **Wave 2 Open Source workspace capabilities (`UX-08`, `OS-08`..`OS-12`)**:
   - Actionable RPC error guidance banner with 1-click remediation buttons and Updates view null-capabilities pre-check (`UX-08`).
-  - **SSHBay Commander (`OS-08`)**: dual-pane Local <-> Remote and Remote <-> Remote SFTP file manager with multi-tabs, Directory Hotlist, `F3` Text/Hex Viewer, `chmod`, symlink inspection, and SHA-256 verified OpenSSH streaming transfers.
+  - **SSHBay Commander (`OS-08`)**: dual-pane Local <-> Remote and Remote <-> Remote file manager over SSH with multi-tabs, Directory Hotlist, `F3` Text/Hex Viewer, `chmod`, symlink inspection, and SHA-256 verified OpenSSH streaming transfers.
   - **Live Log Streaming & Compose Stack Actions (`OS-09`)**: real-time `journalctl -f` / `docker logs -f` follow panels with in-place DOM filtering and single-host Compose `up`/`restart`/`down`.
   - **Read-Only System & Agent Inspectors (`OS-10`)**: structured UFW rules, systemd timers, cron jobs, and local Windows `ssh-agent` public-key inspection.
   - **Terminal Split-Broadcast & Drag-and-Drop Upload (`OS-11`)** and **Detachable / Re-dockable Multi-Window Tool Panes (`OS-12`)**.
