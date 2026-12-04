@@ -1,5 +1,5 @@
 //! Workspace Backup v2 `assets` section export and transactional idempotent re-binding import.
-//! Preserves Unified Asset groupings across `Skip`, `Update`, and `e2ee_sync` (`servers: false, assets: true`)
+//! Preserves Unified Asset groupings across `Skip`, `Update`, and extension sync imports (`servers: false, assets: true`)
 //! while downgrading untrusted `probe_verified` claims to `user_declared` and resetting `capabilities_json`.
 
 use crate::asset_model::{
@@ -149,7 +149,7 @@ impl EntryMeta {
 }
 
 /// Imports and transactionally re-binds `assets` from Backup v2 JSON.
-/// Handles `e2ee_sync` (`servers: false, assets: true, "skip"`): re-binds transports currently on
+/// Handles extension sync imports (`servers: false, assets: true, "skip"`): re-binds transports currently on
 /// 1:1 placeholder assets into the imported grouped asset, prunes empty 1:1 placeholders, stays
 /// idempotent on repeated `"skip"` runs, downgrades `probe_verified` -> `user_declared`, and resets
 /// `capabilities_json` to `'{}'`. Returns `(imported, updated, transports_moved)`.

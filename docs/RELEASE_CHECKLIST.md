@@ -6,7 +6,7 @@ Authoritative pre-public-release and per-release gate checklist. **Do not push a
 
 ## 1. Public Repository Hygiene & Private Asset Separation
 
-- [x] **Separate commercial strategy (`docs/private/`):** Moved commercial strategy docs to the separate private Pro repository (`SSHBay/sshbay-pro`) and kept `docs/private/` in `.gitignore`.
+- [x] **Separate commercial strategy (`docs/private/`):** Moved commercial strategy docs to the separate private Pro repository and kept `docs/private/` in `.gitignore`.
 - [x] **Separate personal operational logs & maintenance scripts:** Moved internal operational logs, legacy plans/fixtures, and personal maintenance scripts to a private operations archive outside this public repository.
 - [x] **Remove personal defaults from application source:** Replaced seeded default server profile with clean empty-state onboarding (`OS-02`).
 - [x] **Sanitize test fixtures:** Generic example fixtures used across Rust, Python, and Playwright tests.
