@@ -2,6 +2,7 @@
 //! the fail-closed Web Access command policy, probe metadata handling, and Backup v2 identity conflicts.
 
 use serde_json::{json, Value};
+use sshbay_lib::asset_backup::import_assets_section;
 use sshbay_lib::asset_model::ProbedOsMetadata;
 use sshbay_lib::asset_store::AssetStore;
 use sshbay_lib::asset_target_bind::apply_probed_os_to_asset_on;
@@ -282,5 +283,64 @@ fn editing_os_details_of_a_probe_verified_asset_drops_the_verification() {
         let edited = assets.get_asset(&asset_id).unwrap();
         assert_eq!(edited.os_source, "user_declared", "editing the {field} must drop the probe verification");
         assert!(edited.os_verified_at.is_none(), "{field}: os_verified_at must be cleared");
+    }
+}
+
+#[test]
+fn backup_groups_with_different_verified_ssh_identities_import_as_conflicting() {
+    for update_existing in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("control.sqlite3");
+        let store = Store::open(&db).unwrap();
+        let assets = AssetStore::open(&db).unwrap();
+        let a = bound_server_with_access(&store, "Node A", "node-a", "a");
+        let b = bound_server_with_access(&store, "Node B", "node-b", "b");
+        let section = json!([{
+            "displayName": "One Machine",
+            "osFamily": "linux",
+            "osSource": "probe_verified",
+            "osDistro": "ubuntu",
+            "sshTransports": [{ "alias": "node-a", "isPrimary": true }, { "alias": "node-b", "isPrimary": false }],
+            "rdpTransports": [],
+        }]);
+        import_assets_section(&db, section.as_array().unwrap(), update_existing).unwrap();
+        let grouped = assets.get_asset_for_server(&a.id).unwrap();
+        assert_eq!(grouped.id, assets.get_asset_for_server(&b.id).unwrap().id, "update={update_existing}: the backup groups both");
+        assert_eq!(grouped.os_source, "conflicting", "update={update_existing}: different verified identities are a conflict");
+        assert!(grouped.os_verified_at.is_none(), "update={update_existing}");
+        assert_eq!(grouped.os_distro, None, "update={update_existing}: a conflicting group carries no OS details");
+    }
+}
+
+#[test]
+fn backup_import_never_folds_a_different_verified_identity_into_an_asset_silently() {
+    for update_existing in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("control.sqlite3");
+        let store = Store::open(&db).unwrap();
+        let assets = AssetStore::open(&db).unwrap();
+        let g1 = bound_server_with_access(&store, "G1", "g-one", "g");
+        let g2 = bound_server_with_access(&store, "G2", "g-two", "g");
+        let x = bound_server_with_access(&store, "X", "x-host", "x");
+        let (ga, gb) = (assets.get_asset_for_server(&g1.id).unwrap(), assets.get_asset_for_server(&g2.id).unwrap());
+        let group = assets.merge_assets(&ga.id, &gb.id, false, ga.identity_epoch, Some(gb.identity_epoch)).unwrap();
+        record_probe(&db, &group.id, "linux", Some("ubuntu"), None);
+        let x_asset = assets.get_asset_for_server(&x.id).unwrap().id;
+        let section = json!([{
+            "displayName": group.display_name,
+            "osFamily": "linux",
+            "sshTransports": [{ "alias": "g-one" }, { "alias": "g-two" }, { "alias": "x-host" }],
+        }]);
+        import_assets_section(&db, section.as_array().unwrap(), update_existing).unwrap();
+        let after = assets.get_asset(&group.id).unwrap();
+        if update_existing {
+            assert_eq!(assets.get_asset_for_server(&x.id).unwrap().id, group.id, "update mode applies the backup grouping");
+            assert_eq!(after.os_source, "conflicting", "the joined group reports different verified identities");
+            assert!(after.os_verified_at.is_none());
+        } else {
+            assert_eq!(assets.get_asset_for_server(&x.id).unwrap().id, x_asset, "skip mode keeps the other machine apart");
+            assert_eq!(after.transports.len(), 2);
+            assert_eq!(after.os_source, "probe_verified", "skip mode leaves the existing asset as it was");
+        }
     }
 }

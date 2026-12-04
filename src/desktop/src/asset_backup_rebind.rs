@@ -7,6 +7,44 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 
+/// Whether `server_id` has a verified SSH identity that differs from a verified identity on `asset_id`.
+pub(crate) fn ssh_identity_conflicts_with_asset_on(conn: &Connection, server_id: &str, asset_id: &str) -> AppResult<bool> {
+    let incoming: Option<(Option<String>, Option<String>)> = conn
+        .query_row(
+            "SELECT target_host_key, target_machine_id FROM servers WHERE id = ?1",
+            params![server_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    let Some((Some(host_key), Some(machine_id))) = incoming else { return Ok(false) };
+    Ok(conn.query_row(
+        "SELECT EXISTS(
+            SELECT 1 FROM asset_transports t JOIN servers s ON s.id = t.ssh_server_id
+            WHERE t.asset_id = ?1 AND t.transport_kind = 'ssh' AND s.id != ?2
+              AND s.target_host_key IS NOT NULL AND s.target_machine_id IS NOT NULL
+              AND (s.target_host_key != ?3 OR s.target_machine_id != ?4))",
+        params![asset_id, server_id, &host_key, &machine_id],
+        |r| r.get(0),
+    )?)
+}
+
+/// Marks an imported group whose SSH transports report different verified identities as
+/// `conflicting`: no verified status, no OS details, and no cached capabilities.
+pub(crate) fn mark_import_conflicting_on(conn: &Connection, asset_id: &str, now: &str) -> AppResult<()> {
+    conn.execute(
+        "UPDATE managed_assets
+         SET os_source = 'conflicting', os_verified_at = NULL, os_distro = NULL, os_version = NULL,
+             os_build = NULL, arch = NULL, updated_at = ?1
+         WHERE id = ?2",
+        params![now, asset_id],
+    )?;
+    conn.execute(
+        "UPDATE asset_transports SET capabilities_json = '{}', capabilities_checked_at = NULL, updated_at = ?1 WHERE asset_id = ?2",
+        params![now, asset_id],
+    )?;
+    Ok(())
+}
+
 pub(crate) fn is_fresh_single_placeholder_on(conn: &Connection, asset_id: &str) -> AppResult<bool> {
     let siblings: i64 = conn.query_row(
         "SELECT COUNT(*) FROM asset_transports WHERE asset_id = ?1",
@@ -149,6 +187,7 @@ pub(crate) fn rebind_transport_if_allowed(
     kind: &str,
     profile_id: &str,
     target_asset_id: &str,
+    target_created_now: bool,
     want_primary: bool,
     update_existing: bool,
     now: &str,
@@ -181,6 +220,10 @@ pub(crate) fn rebind_transport_if_allowed(
     )?;
     // In "skip" mode, never steal a transport from another multi-transport asset or a non-placeholder 1:1 asset.
     if !update_existing && (cur_siblings > 1 || !is_fresh_single_placeholder_on(conn, &cur_aid)?) {
+        return Ok(false);
+    }
+    // In "skip" mode, never fold a different verified machine into an asset that already exists.
+    if !update_existing && !target_created_now && kind == "ssh" && ssh_identity_conflicts_with_asset_on(conn, profile_id, target_asset_id)? {
         return Ok(false);
     }
     if cur_siblings == 1 {

@@ -7,9 +7,10 @@ use crate::asset_model::{
     validate_asset_notes_opt, validate_optional_os_text, validate_os_family,
 };
 use crate::asset_backup_rebind::{
-    collect_matched_transports, is_fresh_single_placeholder_on, rebind_transport_if_allowed,
-    resolve_target_asset, TargetAssetResolution,
+    collect_matched_transports, is_fresh_single_placeholder_on, mark_import_conflicting_on,
+    rebind_transport_if_allowed, resolve_target_asset, TargetAssetResolution,
 };
+use crate::asset_query::{fetch_asset_on, has_internal_ssh_identity_conflict};
 use crate::asset_store::AssetStore;
 use crate::error::AppResult;
 use crate::storage_v4::open_hardened_connection_v4;
@@ -195,14 +196,19 @@ pub fn import_assets_section(
         let mut placeholder_candidates = HashSet::new();
         let mut rebind_count = 0usize;
         for (sid, want_primary) in &matched_ssh {
-            if rebind_transport_if_allowed(&tx, "ssh", sid, &asset_id, *want_primary, update_existing, &now, &mut placeholder_candidates)? {
+            if rebind_transport_if_allowed(&tx, "ssh", sid, &asset_id, created_new, *want_primary, update_existing, &now, &mut placeholder_candidates)? {
                 rebind_count += 1;
             }
         }
         for (rid, want_primary) in &matched_rdp {
-            if rebind_transport_if_allowed(&tx, "rdp", rid, &asset_id, *want_primary, update_existing, &now, &mut placeholder_candidates)? {
+            if rebind_transport_if_allowed(&tx, "rdp", rid, &asset_id, created_new, *want_primary, update_existing, &now, &mut placeholder_candidates)? {
                 rebind_count += 1;
             }
+        }
+        // Backup groupings are untrusted: SSH transports with different verified identities never
+        // share a verified record.
+        if has_internal_ssh_identity_conflict(&tx, &fetch_asset_on(&tx, &asset_id)?)? {
+            mark_import_conflicting_on(&tx, &asset_id, &now)?;
         }
         if rebind_count > 0 && !created_new {
             tx.execute(
