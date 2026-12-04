@@ -144,7 +144,7 @@ pub async fn dispatch_assets(state: Arc<AppState>, cmd: &str, args: Value) -> Op
                 #[serde(default)]
                 force_on_conflict: bool,
                 expected_identity_epoch: i64,
-                expected_source_identity_epoch: Option<i64>,
+                expected_source_identity_epoch: i64,
             }
             let input: Input = match parse(args) { Ok(v) => v, Err(e) => return Some(Err(e)) };
             let res = state
@@ -154,7 +154,7 @@ pub async fn dispatch_assets(state: Arc<AppState>, cmd: &str, args: Value) -> Op
                     &input.transport_id,
                     input.force_on_conflict,
                     input.expected_identity_epoch,
-                    input.expected_source_identity_epoch,
+                    Some(input.expected_source_identity_epoch),
                 )
                 .map(|(v, affected_ssh)| {
                     for sid in &affected_ssh {
@@ -174,7 +174,7 @@ pub async fn dispatch_assets(state: Arc<AppState>, cmd: &str, args: Value) -> Op
                 #[serde(default)]
                 force_on_conflict: bool,
                 expected_identity_epoch: i64,
-                expected_source_identity_epoch: Option<i64>,
+                expected_source_identity_epoch: i64,
             }
             let input: Input = match parse(args) { Ok(v) => v, Err(e) => return Some(Err(e)) };
             let res = state
@@ -184,7 +184,7 @@ pub async fn dispatch_assets(state: Arc<AppState>, cmd: &str, args: Value) -> Op
                     &input.source_asset_id,
                     input.force_on_conflict,
                     input.expected_identity_epoch,
-                    input.expected_source_identity_epoch,
+                    Some(input.expected_source_identity_epoch),
                 )
                 .map(|(v, affected_ssh)| {
                     for sid in &affected_ssh {

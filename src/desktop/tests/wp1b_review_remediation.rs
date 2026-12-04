@@ -156,22 +156,27 @@ async fn extensions_receive_the_caller_origin_and_explicit_web_decisions_apply()
 }
 
 /// A guarded asset mutation refuses a missing epoch (400) and a stale epoch (409, database
-/// unchanged), then succeeds with the live epoch. `source` names a second guarded asset.
+/// unchanged), then succeeds with the live epoch. `source` names a second guarded asset, whose
+/// epoch (`expectedSourceIdentityEpoch`) is mandatory as well.
 async fn assert_epoch_guarded(state: &Arc<AppState>, origin: CallerOrigin, cmd: &str, args: Value, asset_id: &str, source: Option<&str>) -> Value {
     let live = asset_epoch(state, asset_id);
     let before = all_assets(state).await;
-    assert_refused(run(state, origin, cmd, args.clone()).await, 400, "invalidArguments", &format!("{cmd} without expectedIdentityEpoch"));
-    let stale = with(&args, json!({ "expectedIdentityEpoch": live + 1 }));
+    // The source epoch is live in every call below except the ones that test it.
+    let base = match source {
+        Some(src) => with(&args, json!({ "expectedSourceIdentityEpoch": asset_epoch(state, src) })),
+        None => args.clone(),
+    };
+    assert_refused(run(state, origin, cmd, base.clone()).await, 400, "invalidArguments", &format!("{cmd} without expectedIdentityEpoch"));
+    let stale = with(&base, json!({ "expectedIdentityEpoch": live + 1 }));
     assert_refused(run(state, origin, cmd, stale).await, 409, "staleGeneration", &format!("{cmd} with a stale epoch"));
     if let Some(src) = source {
+        let no_src = with(&args, json!({ "expectedIdentityEpoch": live }));
+        assert_refused(run(state, origin, cmd, no_src).await, 400, "invalidArguments", &format!("{cmd} without expectedSourceIdentityEpoch"));
         let stale_src = with(&args, json!({ "expectedIdentityEpoch": live, "expectedSourceIdentityEpoch": asset_epoch(state, src) + 1 }));
         assert_refused(run(state, origin, cmd, stale_src).await, 409, "staleGeneration", &format!("{cmd} with a stale source epoch"));
     }
     assert_eq!(all_assets(state).await, before, "{cmd}: refused calls must not change the database");
-    let mut ok = with(&args, json!({ "expectedIdentityEpoch": live }));
-    if let Some(src) = source {
-        ok = with(&ok, json!({ "expectedSourceIdentityEpoch": asset_epoch(state, src) }));
-    }
+    let ok = with(&base, json!({ "expectedIdentityEpoch": live }));
     run(state, origin, cmd, ok).await.unwrap_or_else(|e| panic!("{cmd} with the live epoch: {e:?}"))
 }
 
