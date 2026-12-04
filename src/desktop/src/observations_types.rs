@@ -6,7 +6,7 @@ use crate::ssh::SshAliasBinding;
 use crate::storage::{ServerProfile, VerifiedTarget};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, VecDeque};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use tokio::sync::Notify;
 use tokio::task::JoinHandle;
 
@@ -79,4 +79,84 @@ pub(crate) fn push_ring(buf: &mut VecDeque<Option<f64>>, value: Option<f64>) {
         buf.pop_front();
     }
     buf.push_back(value);
+}
+
+/// Inserts `session`, replacing (and aborting) any previous session for `server_id`, then spawns
+/// its poller while the sessions lock is still held. The poller's first revision check therefore
+/// always finds the session it belongs to instead of exiting before the insert.
+pub(crate) fn install_live_session(
+    sessions: &Mutex<HashMap<String, LiveSession>>,
+    server_id: &str,
+    session: LiveSession,
+    spawn_poller: impl FnOnce() -> Option<JoinHandle<()>>,
+) {
+    let mut guard = sessions.lock().unwrap();
+    if let Some(mut prev) = guard.insert(server_id.to_string(), session) {
+        if let Some(handle) = prev.task.take() {
+            handle.abort();
+        }
+    }
+    let task = spawn_poller();
+    if let Some(sess) = guard.get_mut(server_id) {
+        sess.task = task;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    fn session(rev: u64) -> LiveSession {
+        LiveSession {
+            session_rev: rev,
+            binding: SshAliasBinding {
+                alias: "srv".into(),
+                host: "10.0.0.1".into(),
+                account: "ops".into(),
+                port: 22,
+                known_hosts: vec![],
+                direct: None,
+                proxy_jump: None,
+                jump_hops: vec![],
+                identity_override: None,
+                user_override: None,
+            },
+            target: VerifiedTarget { host_key: "SHA256:k".into(), machine_id: "m".into(), account: "ops".into(), endpoint: "10.0.0.1:22".into() },
+            connection: ConnectionState::default(),
+            metrics: None,
+            workloads: None,
+            updates: None,
+            cpu_history: VecDeque::new(),
+            memory_history: VecDeque::new(),
+            disk_history: VecDeque::new(),
+            errors: HashMap::new(),
+            wake_updates: Arc::new(Notify::new()),
+            wake_workloads: Arc::new(Notify::new()),
+            wake_metrics: Arc::new(Notify::new()),
+            task: None,
+        }
+    }
+
+    #[test]
+    fn poller_first_revision_check_always_finds_its_session() {
+        let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).build().unwrap();
+        let sessions: Arc<Mutex<HashMap<String, LiveSession>>> = Arc::new(Mutex::new(HashMap::new()));
+        let (tx, rx) = mpsc::channel();
+        let shared = sessions.clone();
+        let handle = rt.handle().clone();
+        install_live_session(&sessions, "srv", session(7), move || {
+            let task = handle.spawn(async move {
+                let found = shared.lock().unwrap().get("srv").is_some_and(|s| s.session_rev == 7);
+                let _ = tx.send(found);
+            });
+            // Give an idle worker every chance to run the poller's first check right away.
+            std::thread::sleep(Duration::from_millis(200));
+            Some(task)
+        });
+        let found = rx.recv_timeout(Duration::from_secs(5)).expect("poller ran");
+        assert!(found, "the poller must never see the sessions map before its own session is in it");
+        assert!(sessions.lock().unwrap().get("srv").is_some_and(|s| s.task.is_some()));
+    }
 }

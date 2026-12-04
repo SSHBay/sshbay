@@ -9,7 +9,7 @@ use crate::observations_poll::{poll_loop, probe_target_for_os};
 pub use crate::observations_types::{
     ConnectionState, LiveServerSnapshot, RdpTeardownHook, SampleHook,
 };
-pub(crate) use crate::observations_types::{push_ring, LiveSession};
+pub(crate) use crate::observations_types::{install_live_session, push_ring, LiveSession};
 use crate::ssh::{acquire_pinned_known_hosts, resolve_profile_with_identity, SshAliasBinding};
 use crate::storage::{ServerProfile, Store, VerifiedTarget};
 use serde_json::{json, Value};
@@ -257,19 +257,13 @@ impl ObservationManager {
         let wake_updates = Arc::new(Notify::new());
 
         let gen = updated_profile.generation;
-        let task = if can_poll_linux {
-            let mgr = self.clone();
-            let sid = server_id.to_string();
-            let b_clone = binding.clone();
-            let t_clone = target.clone();
-            let wm = wake_metrics.clone();
-            let ww = wake_workloads.clone();
-            let wu = wake_updates.clone();
-            Some(tokio::spawn(async move {
-                poll_loop(mgr, sid, live_fence, b_clone, t_clone, wm, ww, wu).await;
-            }))
-        } else {
-            None
+        let poller_args = (binding.clone(), target.clone(), wake_metrics.clone(), wake_workloads.clone(), wake_updates.clone());
+        let (mgr, sid) = (self.clone(), server_id.to_string());
+        let spawn_poller = move || {
+            can_poll_linux.then(move || {
+                let (b, t, wm, ww, wu) = poller_args;
+                tokio::spawn(async move { poll_loop(mgr, sid, live_fence, b, t, wm, ww, wu).await })
+            })
         };
 
         let mut cpu_history = VecDeque::with_capacity(24);
@@ -290,37 +284,27 @@ impl ObservationManager {
             if self.current_epoch() != epoch
                 || diag.get(server_id).and_then(|c| c.revision.as_deref()) != Some(attempt_id.as_str())
             {
-                if let Some(h) = task {
-                    h.abort();
-                }
                 return Err(AppError::conflict("connectCancelled", "Connection attempt was cancelled."));
             }
             diag.remove(server_id);
-            let mut guard = self.sessions.lock().unwrap();
-            if let Some(mut prev) = guard.insert(
-                server_id.to_string(),
-                LiveSession {
-                    session_rev,
-                    binding,
-                    target,
-                    connection: conn,
-                    metrics: None,
-                    workloads: None,
-                    updates: None,
-                    cpu_history,
-                    memory_history,
-                    disk_history,
-                    errors: HashMap::new(),
-                    wake_metrics,
-                    wake_workloads,
-                    wake_updates,
-                    task,
-                },
-            ) {
-                if let Some(handle) = prev.task.take() {
-                    handle.abort();
-                }
-            }
+            let session = LiveSession {
+                session_rev,
+                binding,
+                target,
+                connection: conn,
+                metrics: None,
+                workloads: None,
+                updates: None,
+                cpu_history,
+                memory_history,
+                disk_history,
+                errors: HashMap::new(),
+                wake_metrics,
+                wake_workloads,
+                wake_updates,
+                task: None,
+            };
+            install_live_session(&self.sessions, server_id, session, spawn_poller);
         }
         self.emit_change(server_id);
         Ok(self.snapshot(updated_profile))
