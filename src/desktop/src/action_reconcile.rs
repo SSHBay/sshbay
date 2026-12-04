@@ -15,6 +15,7 @@ use std::time::Duration;
 
 const CHANGED_DURING_RECONCILE: &str =
     "The server profile changed while this change was being confirmed. Check the server before you retry.";
+const RECONCILE_INTERVAL: Duration = Duration::from_secs(3);
 
 impl ActionManager {
     /// Starts the reconcile loop for `op_id` unless recovery shutdown has begun. The background task
@@ -35,24 +36,47 @@ impl ActionManager {
         }
     }
 
-    /// Polls the helper journal until the change settles. Every guard runs after the wait, right before
-    /// the helper call it protects, and helper results are stored only while `fence` (the session fence
-    /// the change was approved under) still holds. A database error retries the round instead of
-    /// leaving the operation in a running state; a lost guard records why polling stopped.
+    /// Polls the helper journal over SSH until the change settles (see `poll_receipts`).
     pub(crate) async fn reconcile_loop(
         self: Arc<Self>,
-        mut op: ChangeOperation,
+        op: ChangeOperation,
         binding: SshAliasBinding,
         target: VerifiedTarget,
         fence: CollectorFence,
         manifest_hash: String,
     ) {
+        let mgr = self.clone();
+        let helper_target = target.clone();
+        let status_of = move |req: Value| {
+            let (mgr, binding, target) = (mgr.clone(), binding.clone(), helper_target.clone());
+            async move { mgr.invoke_helper(&binding, &target, &req).await }
+        };
+        self.poll_receipts(op, &target, fence, manifest_hash, RECONCILE_INTERVAL, status_of).await;
+    }
+
+    /// Polls the helper journal through `status_of` until the change settles. Every guard runs after
+    /// the wait, right before the helper call it protects, and helper results are stored only while
+    /// `fence` (the session fence the change was approved under) still holds. A database error retries
+    /// the round instead of leaving the operation in a running state; a lost guard records why polling
+    /// stopped.
+    pub(crate) async fn poll_receipts<F, Fut>(
+        self: Arc<Self>,
+        mut op: ChangeOperation,
+        target: &VerifiedTarget,
+        fence: CollectorFence,
+        manifest_hash: String,
+        interval: Duration,
+        mut status_of: F,
+    ) where
+        F: FnMut(Value) -> Fut,
+        Fut: Future<Output = AppResult<Value>>,
+    {
         let start_epoch = self.current_teardown_epoch();
         let db_path = self.store.db_path().to_path_buf();
         let mut unsaved = false;
         let mut noted_unknown = false;
         for _ in 0..120 {
-            tokio::time::sleep(Duration::from_secs(3)).await;
+            tokio::time::sleep(interval).await;
             if self.current_teardown_epoch() != start_epoch {
                 return self.stop_reconcile(op, "SSHBay closed its sessions before this change was confirmed. Check the server before you retry.");
             }
@@ -79,7 +103,7 @@ impl ActionManager {
                 "operationId": op.id,
                 "manifestHash": manifest_hash,
             });
-            let Ok(reply) = self.invoke_helper(&binding, &target, &req).await else { continue };
+            let Ok(reply) = status_of(req).await else { continue };
             if reply.get("operationId").and_then(Value::as_str) != Some(op.id.as_str())
                 || reply.get("manifestHash").and_then(Value::as_str) != Some(manifest_hash.as_str())
             {
