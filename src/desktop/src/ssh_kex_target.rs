@@ -1,11 +1,15 @@
 //! Picks the target hop's key exchange out of OpenSSH `-v` stderr.
 //!
 //! The server's userauth banner, a jump host's banner and output written after login all reach the
-//! same stderr as the client's debug lines, and the servers choose that text. So only the key
-//! exchange that presented the pinned target host key counts, and the scan ends at the first
-//! `debug1: Authenticated to` line after it. A banner can only print its lines after its own
-//! server's key exchange; if another block before that line claims the pinned key with a different
-//! algorithm, the result is unknown rather than either claim.
+//! same stderr as the client's debug lines, and the servers choose that text. Only the key
+//! exchange that presented the pinned target host key counts, and the first `debug1: Authenticated to`
+//! line after it marks the connection authenticated. If another pre-auth block claims the pinned
+//! key with a different algorithm, or if a complete later handshake block (`Remote protocol version`,
+//! `kex: algorithm:`, and pinned `Server host key` followed by `SSH2_MSG_NEWKEYS` or
+//! `Authenticated to`, as when an unsilenced jump-host banner forged a target block ahead of the
+//! real target) disagrees on the algorithm, the result fails closed to `unknown` rather than
+//! trusting either claim. Trade-off: post-login remote stderr can only downgrade a result to
+//! `unknown` by printing a complete forged handshake; it can never spoof a PQ algorithm.
 
 use crate::ssh_kex::{classify_connection_kex, parse_negotiated_kex, ClientKexCapabilities, SshKexDiagnostic};
 
@@ -25,6 +29,7 @@ pub fn target_kex<'a>(stderr: &'a str, pinned_host_key: &str) -> TargetKex<'a> {
     let mut block_start = 0usize;
     let mut offset = 0usize;
     let mut first: Option<&'a str> = None;
+    let mut post_auth_block_started = false;
     let mut post_auth_candidate: Option<&'a str> = None;
     let mut conflicting = false;
     let mut authenticated = false;
@@ -33,6 +38,10 @@ pub fn target_kex<'a>(stderr: &'a str, pinned_host_key: &str) -> TargetKex<'a> {
         let end = offset + segment.len();
         if line.starts_with("debug1: Remote protocol version ") {
             block_start = offset;
+            if authenticated {
+                post_auth_block_started = true;
+                post_auth_candidate = None;
+            }
         } else if server_host_key(line) == Some(pinned_host_key) {
             let block = &stderr[block_start..end];
             match first {
@@ -40,17 +49,19 @@ pub fn target_kex<'a>(stderr: &'a str, pinned_host_key: &str) -> TargetKex<'a> {
                 Some(seen) if !authenticated => {
                     conflicting |= parse_negotiated_kex(seen) != parse_negotiated_kex(block);
                 }
-                Some(_) => {
+                Some(_) if post_auth_block_started && parse_negotiated_kex(block).is_some() => {
                     post_auth_candidate = Some(block);
                 }
+                Some(_) => {}
             }
         } else if line.starts_with("debug1: Authenticated to ") {
             if first.is_some() && !authenticated {
                 authenticated = true;
             } else if let (Some(seen), Some(later)) = (first, post_auth_candidate.take()) {
-                // A second (pinned-key KEX block -> Authenticated to) pair occurs when an
-                // unsilenced jump-host banner forged a target block + Authenticated line ahead
-                // of the real target handshake; fail closed on any KEX disagreement.
+                // A second complete handshake (Remote protocol version + kex + pinned host key
+                // -> Authenticated to) occurs when an unsilenced jump-host banner forged a target
+                // block + Authenticated line ahead of the real target handshake; fail closed on
+                // any KEX disagreement.
                 conflicting |= parse_negotiated_kex(seen) != parse_negotiated_kex(later);
             }
         } else if line.starts_with("debug1: SSH2_MSG_NEWKEYS ") {
@@ -153,12 +164,23 @@ mod tests {
     }
 
     #[test]
-    fn the_first_block_with_the_pinned_key_wins_and_the_scan_ends_at_its_authentication() {
+    fn first_block_wins_when_trailing_output_is_not_a_complete_conflicting_handshake() {
         let stderr = format!("{}{AUTH}{}", block("curve25519-sha256", KEY), block("mlkem768x25519-sha256", KEY));
         let found = target_kex(&stderr, KEY);
         assert!(found.authenticated);
         assert!(!found.conflicting);
         assert_eq!(found.block.and_then(parse_negotiated_kex).as_deref(), Some("curve25519-sha256"));
+
+        // Stray post-login Server host key + NEWKEYS lines without a fresh Remote protocol version
+        // and kex: algorithm line must not blank a valid KEX measurement.
+        let stray = format!(
+            "{}{AUTH}debug1: Server host key: ssh-ed25519 {KEY}\ndebug1: SSH2_MSG_NEWKEYS received\n",
+            block("curve25519-sha256", KEY),
+        );
+        let found_stray = target_kex(&stray, KEY);
+        assert!(found_stray.authenticated);
+        assert!(!found_stray.conflicting);
+        assert_eq!(found_stray.block.and_then(parse_negotiated_kex).as_deref(), Some("curve25519-sha256"));
     }
 
     #[test]

@@ -128,7 +128,9 @@ pub fn client_debug_before_auth(stderr: &str) -> (&str, bool) {
 /// Returns `true` for OpenSSH `-v` client lines that mark the end of key exchange and host-key
 /// verification. Server-controlled `SSH_MSG_USERAUTH_BANNER` lines can only be printed after
 /// these lines, so stopping here prevents target userauth banners from spoofing or blanking the
-/// verified host key.
+/// verified host key. SSHBay-managed jump hops run with `LogLevel=QUIET` so they do not emit
+/// `SSH2_MSG_NEWKEYS`; if a custom `~/.ssh/config` `ProxyCommand` emits jump-hop `NEWKEYS` debug
+/// lines, stopping here fails closed (`None` / host-key mismatch) rather than trusting a banner.
 fn is_post_kex_boundary(line: &str) -> bool {
     matches!(
         line,
