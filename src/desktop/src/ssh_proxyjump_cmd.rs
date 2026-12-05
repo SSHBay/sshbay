@@ -198,6 +198,8 @@ pub fn build_hardened_proxy_command(
             "-o".into(),
             "BatchMode=yes".into(),
             "-o".into(),
+            "LogLevel=QUIET".into(),
+            "-o".into(),
             "StrictHostKeyChecking=yes".into(),
             "-o".into(),
             "UpdateHostKeys=no".into(),
@@ -287,6 +289,7 @@ mod tests {
         .unwrap()
         .unwrap();
         assert!(cmd.contains("BatchMode=yes"));
+        assert!(cmd.contains("LogLevel=QUIET"));
         assert!(cmd.contains("StrictHostKeyChecking=yes"));
         assert!(cmd.contains("GlobalKnownHostsFile=none"));
         assert!(cmd.contains("UserKnownHostsFile="));

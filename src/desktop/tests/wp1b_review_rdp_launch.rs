@@ -135,3 +135,78 @@ async fn a_profile_deleted_during_launch_never_starts_the_client() {
     });
     h.assert_refused("rdpLaunchCancelled", "delete during launch").await;
 }
+
+#[tokio::test]
+async fn rdp_launch_fails_closed_when_identity_profile_is_missing_or_wrong_kind() {
+    let h = harness();
+    let rdp_id = h
+        .state
+        .identity_store
+        .save(
+            None,
+            serde_json::from_value(json!({
+                "name": "Admin RDP",
+                "kind": "rdp",
+                "username": "corp-admin",
+                "domain": "CORP",
+                "authMode": "restrictedAdmin"
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+    let ssh_id = h
+        .state
+        .identity_store
+        .save(
+            None,
+            serde_json::from_value(json!({
+                "name": "Ops SSH",
+                "kind": "ssh",
+                "username": "ops",
+                "authMode": "agent"
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+    // Valid RDP identity launches successfully.
+    let (valid_prof, _) = h
+        .state
+        .rdp_store
+        .save_profile_with_change(
+            None,
+            serde_json::from_value(json!({
+                "name": "Valid Id RDP",
+                "targetHost": "10.0.0.23",
+                "targetPort": 3389,
+                "username": "fallback-user",
+                "identityProfileId": rdp_id.id
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+    let info = h.state.rdp.launch(&valid_prof.id).await.unwrap();
+    assert_eq!(info.target_host, "10.0.0.23");
+    h.state.rdp.stop_for_profile(&valid_prof.id);
+
+    // Mutating the referenced identity to kind = 'ssh' fails closed at launch with 409 invalidIdentityProfile.
+    let conn = sshbay_lib::storage_v4::open_hardened_connection_v4(h.state.store.db_path()).unwrap();
+    conn.execute(
+        "UPDATE rdp_profiles SET identity_profile_id = ?1 WHERE id = ?2",
+        rusqlite::params![&ssh_id.id, &valid_prof.id],
+    )
+    .unwrap();
+    let err = h.state.rdp.launch(&valid_prof.id).await.unwrap_err();
+    assert_eq!((err.status, err.code.as_str()), (409, "invalidIdentityProfile"));
+
+    // Pointing at a deleted / missing identity profile fails closed at launch with 409 invalidIdentityProfile
+    // instead of falling back to legacy credentials or dropping security flags.
+    conn.execute(
+        "UPDATE rdp_profiles SET identity_profile_id = ?1 WHERE id = ?2",
+        rusqlite::params![&rdp_id.id, &valid_prof.id],
+    )
+    .unwrap();
+    conn.execute("DELETE FROM identity_profiles WHERE id = ?1", [&rdp_id.id]).unwrap();
+    let err = h.state.rdp.launch(&valid_prof.id).await.unwrap_err();
+    assert_eq!((err.status, err.code.as_str()), (409, "invalidIdentityProfile"));
+}

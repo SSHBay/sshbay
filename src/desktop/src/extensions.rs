@@ -23,6 +23,8 @@ pub enum CallerOrigin {
     WebAccess,
 }
 
+pub type TeardownSessionsFn = Arc<dyn Fn(&'static str) + Send + Sync>;
+
 #[derive(Clone)]
 pub struct ExtensionContext {
     pub data_dir: PathBuf,
@@ -35,6 +37,8 @@ pub struct ExtensionContext {
     pub tasks: Arc<TaskTracker>,
     /// Who invoked the current command. Extension dispatch receives the real caller origin.
     pub origin: CallerOrigin,
+    /// Optional host callback to tear down live SSH/RDP/tunnel/terminal sessions after mutations.
+    pub teardown_sessions: Option<TeardownSessionsFn>,
 }
 
 impl ExtensionContext {
@@ -54,6 +58,7 @@ impl ExtensionContext {
             actions: None,
             tasks,
             origin: CallerOrigin::Desktop,
+            teardown_sessions: None,
         }
     }
 
@@ -70,6 +75,17 @@ impl ExtensionContext {
     pub fn with_origin(mut self, origin: CallerOrigin) -> Self {
         self.origin = origin;
         self
+    }
+
+    pub fn with_teardown(mut self, teardown: TeardownSessionsFn) -> Self {
+        self.teardown_sessions = Some(teardown);
+        self
+    }
+
+    pub fn teardown_all_sessions(&self, reason: &'static str) {
+        if let Some(ref cb) = self.teardown_sessions {
+            cb(reason);
+        }
     }
 
     pub fn emit(&self, event: &str, payload: Value) {
@@ -328,6 +344,14 @@ mod tests {
         assert_eq!(reg.metric_retention_days(&ctx), 90);
         reg.start_background(ctx.clone());
         assert!(started.load(Ordering::SeqCst));
+        let torn_down = Arc::new(AtomicBool::new(false));
+        let torn_down_cb = torn_down.clone();
+        let ctx_td = ctx.clone().with_teardown(Arc::new(move |reason| {
+            assert_eq!(reason, "test-import");
+            torn_down_cb.store(true, Ordering::SeqCst);
+        }));
+        ctx_td.teardown_all_sessions("test-import");
+        assert!(torn_down.load(Ordering::SeqCst));
         let res = reg.dispatch(ctx, "dummy_ping", Value::Null).await.unwrap().unwrap();
         assert_eq!(res["pong"], json!(true));
     }

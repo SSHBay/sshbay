@@ -155,16 +155,7 @@ impl RdpManager {
         ticket.set_bastion(profile.bastion_server_id.as_deref());
         let start_hash = verified_launch_target(self.store.db_path(), &profile)?;
         let hooks = self.hooks.lock().unwrap().clone();
-        if let (Some(ref id_ref), Some((ref id_store, _, _))) = (&profile.identity_profile_id, &hooks) {
-            if let Ok(ident) = id_store.get(id_ref) {
-                if ident.kind == "rdp" {
-                    if profile.username.is_none() { profile.username = ident.username; }
-                    if profile.domain.is_none() { profile.domain = ident.domain; }
-                    if ident.auth_mode == "restrictedAdmin" { profile.restricted_admin = true; }
-                    if ident.auth_mode == "smartcard" { profile.smartcards = true; }
-                }
-            }
-        }
+        crate::rdp_launch::apply_rdp_identity(self.store.db_path(), &mut profile)?;
         let mstsc = resolve_mstsc_executable()?;
         let mut ev_rx = self.events_tx.subscribe();
 

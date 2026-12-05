@@ -125,6 +125,20 @@ pub fn client_debug_before_auth(stderr: &str) -> (&str, bool) {
     (stderr, false)
 }
 
+/// Returns `true` for OpenSSH `-v` client lines that mark the end of key exchange and host-key
+/// verification. Server-controlled `SSH_MSG_USERAUTH_BANNER` lines can only be printed after
+/// these lines, so stopping here prevents target userauth banners from spoofing or blanking the
+/// verified host key.
+fn is_post_kex_boundary(line: &str) -> bool {
+    matches!(
+        line,
+        "debug1: SSH2_MSG_NEWKEYS sent"
+            | "debug1: expecting SSH2_MSG_NEWKEYS"
+            | "debug1: SSH2_MSG_NEWKEYS received"
+            | "debug1: SSH2_MSG_SERVICE_ACCEPT received"
+    )
+}
+
 pub fn verified_fingerprints_from_stderr(stderr: &str) -> Option<Vec<String>> {
     static RE: OnceLock<Regex> = OnceLock::new();
     let re = RE.get_or_init(|| {
@@ -135,6 +149,9 @@ pub fn verified_fingerprints_from_stderr(stderr: &str) -> Option<Vec<String>> {
     let mut verified: Vec<String> = Vec::new();
     for raw in pre_auth.lines() {
         let line = raw.trim_end_matches('\r');
+        if is_post_kex_boundary(line) {
+            break;
+        }
         if let Some(cap) = re.captures(line) {
             pending = Some(cap[1].to_string());
         } else if line.starts_with("debug1: Host '") && line.contains("' is known and matches") {
@@ -182,6 +199,37 @@ mod tests {
              debug1: Host '203.0.113.10' is known and matches the ED25519 host key.\n"
         );
         assert_eq!(verified_fingerprint_from_stderr(&stderr_spoof_attack).as_deref(), Some(legit_fp));
+    }
+
+    #[test]
+    fn userauth_banner_after_newkeys_cannot_spoof_or_blank_host_key() {
+        let legit_fp = "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+        let spoof_fp = "SHA256:BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB";
+        let banner_spoof = format!(
+            "debug1: Remote protocol version 2.0, remote software version OpenSSH_9.6p1\n\
+             debug1: kex: algorithm: curve25519-sha256\n\
+             debug1: Server host key: ssh-ed25519 {legit_fp}\n\
+             debug1: Host '203.0.113.10' is known and matches the ED25519 host key.\n\
+             debug1: SSH2_MSG_NEWKEYS sent\n\
+             debug1: expecting SSH2_MSG_NEWKEYS\n\
+             debug1: SSH2_MSG_NEWKEYS received\n\
+             debug1: SSH2_MSG_SERVICE_ACCEPT received\n\
+             debug1: Remote protocol version 2.0, remote software version OpenSSH_10.0p2\n\
+             debug1: kex: algorithm: mlkem768x25519-sha256\n\
+             debug1: Server host key: ssh-ed25519 {spoof_fp}\n\
+             debug1: Host '203.0.113.10' is known and matches the ED25519 host key.\n\
+             debug1: Authenticated to 203.0.113.10 ([203.0.113.10]:22) using \"publickey\".\n"
+        );
+        assert_eq!(verified_fingerprint_from_stderr(&banner_spoof).as_deref(), Some(legit_fp));
+
+        let banner_blank = format!(
+            "debug1: Server host key: ssh-ed25519 {legit_fp}\n\
+             debug1: Host '203.0.113.10' is known and matches the ED25519 host key.\n\
+             debug1: SSH2_MSG_NEWKEYS received\n\
+             debug1: Server host key: ssh-ed25519 {spoof_fp}\n\
+             debug1: Authenticated to 203.0.113.10 ([203.0.113.10]:22) using \"publickey\".\n"
+        );
+        assert_eq!(verified_fingerprint_from_stderr(&banner_blank).as_deref(), Some(legit_fp));
     }
 
     #[tokio::test]

@@ -131,6 +131,51 @@ pub(crate) fn verified_launch_target(db_path: &Path, profile: &RdpProfile) -> Ap
     }
 }
 
+/// Applies the RDP identity profile referenced by `profile.identity_profile_id`.
+/// Fails closed with `409 invalidIdentityProfile` whenever a named identity profile is missing,
+/// unreadable, or not of kind `"rdp"` (matching `apply_ssh_identity`).
+pub fn apply_rdp_identity(db_path: &Path, profile: &mut RdpProfile) -> AppResult<()> {
+    let Some(ref id_ref) = profile.identity_profile_id else {
+        return Ok(());
+    };
+    let conn = open_hardened_connection_v4(db_path)?;
+    let (username, domain, auth_mode) = conn
+        .query_row(
+            "SELECT kind, username, domain, auth_mode FROM identity_profiles WHERE id = ?1",
+            params![id_ref],
+            |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, Option<String>>(1)?,
+                    r.get::<_, Option<String>>(2)?,
+                    r.get::<_, String>(3)?,
+                ))
+            },
+        )
+        .optional()?
+        .filter(|(kind, _, _, _)| kind == "rdp")
+        .map(|(_, u, d, a)| (u, d, a))
+        .ok_or_else(|| {
+            AppError::conflict(
+                "invalidIdentityProfile",
+                "This RDP profile's identity profile no longer exists or is not an RDP identity. Choose another one in its settings.",
+            )
+        })?;
+    if profile.username.is_none() {
+        profile.username = username;
+    }
+    if profile.domain.is_none() {
+        profile.domain = domain;
+    }
+    if auth_mode == "restrictedAdmin" {
+        profile.restricted_admin = true;
+    }
+    if auth_mode == "smartcard" {
+        profile.smartcards = true;
+    }
+    Ok(())
+}
+
 pub(crate) fn build_rdp_operation(
     session_id: &str,
     profile: &RdpProfile,
@@ -190,6 +235,47 @@ mod tests {
         assert!(launches.begin("rdp-a").is_ok(), "a finished launch releases its profile");
         launches.cancel_all();
         assert!(via_b.is_cancelled());
+    }
+
+    #[test]
+    fn apply_rdp_identity_applies_security_flags_and_fails_closed() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("control.sqlite3");
+        let _store = crate::storage::Store::open(&db).unwrap();
+        let ids = crate::identity_store::IdentityStore::open(&db).unwrap();
+        let rdp_store = crate::rdp_store::RdpStore::open(&db).unwrap();
+        let rdp_id = ids
+            .save(
+                None,
+                serde_json::from_value(serde_json::json!({
+                    "name": "Card RDP",
+                    "kind": "rdp",
+                    "username": "alice",
+                    "domain": "CORP",
+                    "authMode": "smartcard"
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+        let (mut prof, _) = rdp_store
+            .save_profile_with_change(
+                None,
+                serde_json::from_value(serde_json::json!({
+                    "name": "Win Box",
+                    "targetHost": "10.0.0.50",
+                    "targetPort": 3389,
+                    "identityProfileId": rdp_id.id
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+        super::apply_rdp_identity(&db, &mut prof).unwrap();
+        assert_eq!(prof.username.as_deref(), Some("alice"));
+        assert_eq!(prof.domain.as_deref(), Some("CORP"));
+        assert!(prof.smartcards);
+        prof.identity_profile_id = Some("missing-id".into());
+        let err = super::apply_rdp_identity(&db, &mut prof).unwrap_err();
+        assert_eq!((err.status, err.code.as_str()), (409, "invalidIdentityProfile"));
     }
 
     #[test]

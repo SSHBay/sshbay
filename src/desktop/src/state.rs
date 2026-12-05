@@ -229,6 +229,24 @@ impl AppState {
     }
 
     pub fn extension_context(&self) -> ExtensionContext {
+        let teardown_epoch = self.teardown_epoch.clone();
+        let terminals = self.terminals.clone();
+        let rdp = self.rdp.clone();
+        let tunnels = self.tunnels.clone();
+        let transfers = self.transfers.clone();
+        let log_streams = self.log_streams.clone();
+        let observations = self.observations.clone();
+        let actions = self.actions.clone();
+        let teardown: crate::extensions::TeardownSessionsFn = Arc::new(move |reason| {
+            teardown_epoch.fetch_add(1, Ordering::SeqCst);
+            terminals.close_all();
+            rdp.stop_all(reason);
+            tunnels.stop_all();
+            transfers.cancel_all();
+            log_streams.stop_all();
+            observations.disconnect_all();
+            actions.cancel_all_reconcilers();
+        });
         ExtensionContext::new(
             self.data_dir.clone(),
             self.store.clone(),
@@ -237,6 +255,7 @@ impl AppState {
             self.bg_tasks.clone(),
         )
         .with_managers(self.observations.clone(), self.actions.clone())
+        .with_teardown(teardown)
     }
 
     pub fn emit(&self, event: &str, payload: Value) {

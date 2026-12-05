@@ -76,6 +76,50 @@ pub(crate) fn preflight_restore_pre_v4_backup(data_dir: &Path, filename: &str) -
     Ok(clean)
 }
 
+fn rename_with_retry_using<F>(
+    tmp_path: &Path,
+    db_path: &Path,
+    attempts: usize,
+    delay: Duration,
+    mut rename_fn: F,
+) -> std::io::Result<()>
+where
+    F: FnMut(usize, &Path, &Path) -> std::io::Result<()>,
+{
+    let mut last_err = None;
+    for attempt in 0..attempts {
+        match rename_fn(attempt, tmp_path, db_path) {
+            Ok(()) => return Ok(()),
+            Err(err) => {
+                last_err = Some(err);
+                if attempt + 1 < attempts {
+                    std::thread::sleep(delay);
+                }
+            }
+        }
+    }
+    Err(last_err.unwrap_or_else(|| std::io::Error::other("rename failed")))
+}
+
+fn rename_restored_db_with_retry(tmp_path: &Path, db_path: &Path) -> std::io::Result<()> {
+    rename_with_retry_using(tmp_path, db_path, 6, Duration::from_millis(25), |attempt, src, dst| {
+        #[cfg(any(test, debug_assertions, feature = "test-hooks"))]
+        {
+            match crate::storage_backup::current_fault_mode() {
+                crate::storage_backup::BackupFaultMode::TransientRenameSharingViolation if attempt < 2 => {
+                    return Err(std::io::Error::from_raw_os_error(32));
+                }
+                crate::storage_backup::BackupFaultMode::ExhaustRenameSharingViolation => {
+                    return Err(std::io::Error::from_raw_os_error(32));
+                }
+                _ => {}
+            }
+        }
+        let _ = attempt;
+        fs::rename(src, dst)
+    })
+}
+
 pub(crate) fn restore_pre_v4_backup_exclusive(
     data_dir: &Path,
     filename: &str,
@@ -139,17 +183,7 @@ pub(crate) fn restore_pre_v4_backup_exclusive(
         return Err(err);
     }
 
-    let mut rename_err = None;
-    for attempt in 0..6 {
-        match fs::rename(&tmp_path, &db_path) {
-            Ok(()) => { rename_err = None; break; }
-            Err(err) => {
-                rename_err = Some(err);
-                if attempt < 5 { std::thread::sleep(Duration::from_millis(25)); }
-            }
-        }
-    }
-    if let Some(err) = rename_err {
+    if let Err(err) = rename_restored_db_with_retry(&tmp_path, &db_path) {
         let _ = fs::remove_file(&tmp_path);
         let _ = fs::remove_file(&safety_path);
         return Err(err.into());
@@ -307,6 +341,49 @@ mod tests {
         };
         assert!(res.exit_required);
         assert!(!res.post_restore_warnings.is_empty());
+        assert!(crate::storage_barrier::has_downgrade_seal_marker(&db));
+        assert_eq!(open_hardened_connection_v4(&db).err().unwrap().code, "databaseMaintenanceLocked");
+        crate::storage_barrier::clear_downgrade_seal_for_test(&db);
+    }
+
+    #[test]
+    fn scenario_10_rename_retry_handles_transient_and_exhausted_sharing_violations() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("control.sqlite3");
+        {
+            let c = Connection::open(&db).unwrap();
+            crate::storage_schema::ensure_core_v1_to_v3_tables(&c).unwrap();
+            c.pragma_update(None, "user_version", 3).unwrap();
+        }
+        let _ = Store::open(&db).unwrap();
+        let pre_v4 = list_schema_backups(dir.path())
+            .unwrap()
+            .into_iter()
+            .find(|b| b.kind == "preV4")
+            .unwrap()
+            .filename;
+
+        // Exhausted ERROR_SHARING_VIOLATION across all 6 attempts cleans staging/safety files and leaves v4 live.
+        let err = {
+            let _g = set_backup_fault_for_test(BackupFaultMode::ExhaustRenameSharingViolation);
+            restore_pre_v4_backup_exclusive(dir.path(), &pre_v4, true).unwrap_err()
+        };
+        assert!(!dir.path().join("control.sqlite3.restore-tmp").exists(), "staging file must be cleaned on rename exhaustion");
+        let after_fail_baks = list_schema_backups(dir.path()).unwrap();
+        assert!(
+            after_fail_baks.iter().all(|b| b.kind != "preDowngradeV4"),
+            "safety backup must be cleaned on rename exhaustion ({err:?})"
+        );
+        assert!(!crate::storage_barrier::has_downgrade_seal_marker(&db));
+        assert_eq!(Store::open(&db).unwrap().schema_version().unwrap(), 4);
+
+        // Transient ERROR_SHARING_VIOLATION on initial attempts recovers on retry and seals the restored v3 DB.
+        let res = {
+            let _g = set_backup_fault_for_test(BackupFaultMode::TransientRenameSharingViolation);
+            restore_pre_v4_backup_exclusive(dir.path(), &pre_v4, true).unwrap()
+        };
+        assert_eq!(res.restored_schema_version, 3);
+        assert!(res.exit_required);
         assert!(crate::storage_barrier::has_downgrade_seal_marker(&db));
         assert_eq!(open_hardened_connection_v4(&db).err().unwrap().code, "databaseMaintenanceLocked");
         crate::storage_barrier::clear_downgrade_seal_for_test(&db);

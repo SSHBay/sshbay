@@ -146,9 +146,9 @@ pub async fn test_connection_spec(
     let out = probe_ssh_os(&binding, lease.as_ref().map(|l| l.path.as_path())).await;
     let latency_ms = Some(started.elapsed().as_millis() as u64);
     match out {
-        Ok(res) if res.authenticated && res.host_key.is_some() => {
+        Ok(res) if res.authenticated && pinned_fp.is_some() && res.host_key == pinned_fp => {
             let ubuntu = res.os_family == "linux" && res.os_distro.as_deref() == Some("ubuntu");
-            let kex = connection_kex(&client_kex, Some(&res.stderr), res.host_key.as_deref());
+            let kex = connection_kex(&client_kex, Some(&res.stderr), pinned_fp.as_deref());
             let detail = if res.os_family == "linux" {
                 "Verified OpenSSH batch authentication and pinned host identity succeeded.".into()
             } else {
@@ -175,7 +175,12 @@ pub async fn test_connection_spec(
             })
         }
         Ok(res) => {
-            let kex = connection_kex(&client_kex, Some(&res.stderr), res.host_key.as_deref());
+            let kex = connection_kex(&client_kex, Some(&res.stderr), pinned_fp.as_deref());
+            let detail = if res.authenticated && res.host_key != pinned_fp {
+                "Verified OpenSSH host key did not match the pinned fingerprint in known_hosts.".into()
+            } else {
+                format!("OpenSSH exited with code {} during key authentication.", res.exit_code)
+            };
             Ok(SshConnectionDiagnostic {
                 reachable: false,
                 latency_ms,
@@ -188,7 +193,7 @@ pub async fn test_connection_spec(
                 distro_id: None,
                 distro_pretty: None,
                 ubuntu_supported: false,
-                detail: format!("OpenSSH exited with code {} during key authentication.", res.exit_code),
+                detail,
                 remediation: Some("Verify ssh-agent has your key loaded or specify an IdentityFile (-i), and verify jump host reachability.".into()),
                 kex,
             })
@@ -289,5 +294,42 @@ mod tests {
         let (id, pretty) = parse_os_release_kv("ID=Ubuntu\nPRETTY=Ubuntu 24.04.2 LTS\n");
         assert_eq!(id.as_deref(), Some("ubuntu"));
         assert_eq!(pretty.as_deref(), Some("Ubuntu 24.04.2 LTS"));
+    }
+
+    #[test]
+    fn direct_banner_cannot_spoof_diagnostics_host_key_or_kex() {
+        let pinned = "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+        let spoof = "SHA256:BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB";
+        let stderr = format!(
+            "debug1: Remote protocol version 2.0, remote software version OpenSSH_9.6p1\n\
+             debug1: kex: algorithm: curve25519-sha256\n\
+             debug1: Server host key: ssh-ed25519 {pinned}\n\
+             debug1: Host '203.0.113.10' is known and matches the ED25519 host key.\n\
+             debug1: SSH2_MSG_NEWKEYS sent\n\
+             debug1: SSH2_MSG_NEWKEYS received\n\
+             debug1: Remote protocol version 2.0, remote software version OpenSSH_10.0p2\n\
+             debug1: kex: algorithm: mlkem768x25519-sha256\n\
+             debug1: Server host key: ssh-ed25519 {spoof}\n\
+             debug1: Host '203.0.113.10' is known and matches the ED25519 host key.\n\
+             debug1: Authenticated to 203.0.113.10 ([203.0.113.10]:22) using \"publickey\".\n"
+        );
+        let parsed_hk = crate::ssh_hostkey::verified_fingerprint_from_stderr(&stderr);
+        assert_eq!(parsed_hk.as_deref(), Some(pinned));
+        let (supported_kex, pq_algorithms) =
+            crate::ssh_kex::parse_client_kex_list("curve25519-sha256\nmlkem768x25519-sha256\n");
+        let client = crate::ssh_kex::ClientKexCapabilities {
+            client_path: "ssh.exe".into(),
+            client_version: Some("OpenSSH_for_Windows_10.4p1".into()),
+            supports_pq_hybrid: true,
+            supported_kex,
+            pq_algorithms,
+            prefer_program_files: true,
+            active_source: "programFiles".into(),
+            program_files_verified: true,
+            verification_detail: String::new(),
+        };
+        let diag = connection_kex(&client, Some(&stderr), Some(pinned));
+        assert_eq!(diag.status, "classical");
+        assert_eq!(diag.algorithm.as_deref(), Some("curve25519-sha256"));
     }
 }

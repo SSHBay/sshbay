@@ -696,6 +696,72 @@ fn scenario_07_concurrent_migration_serializes_cleanly_via_begin_immediate() {
     assert_eq!(list_schema_backups(dir.path()).unwrap().len(), 1);
 }
 
+#[test]
+fn scenario_07_multiprocess_child_worker() {
+    let Some(db_raw) = std::env::var_os("SSHBAY_TEST_SCENARIO07_DB") else {
+        return;
+    };
+    let go_raw = std::env::var_os("SSHBAY_TEST_SCENARIO07_GO").expect("go gate path");
+    let ready_raw = std::env::var_os("SSHBAY_TEST_SCENARIO07_READY").expect("ready path");
+    fs::write(&ready_raw, b"ready").unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(15);
+    while !Path::new(&go_raw).exists() {
+        assert!(std::time::Instant::now() < deadline, "timed out waiting for parent go gate");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let db = PathBuf::from(db_raw);
+    let store = Store::open(&db).unwrap();
+    assert_eq!(store.schema_version().unwrap(), 4);
+    assert_eq!(AssetStore::open(&db).unwrap().list_assets().unwrap().len(), 2);
+}
+
+#[test]
+fn scenario_07_multiprocess_migration_serializes_cleanly_across_os_processes() {
+    let _g = lock_global();
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("control.sqlite3");
+    seed_v3_database(&db, true);
+
+    let go_gate = dir.path().join("go.gate");
+    let exe = std::env::current_exe().unwrap();
+    let mut children = Vec::new();
+    let mut ready_files = Vec::new();
+    for idx in 0..3 {
+        let ready = dir.path().join(format!("ready-{idx}.flag"));
+        let child = std::process::Command::new(&exe)
+            .arg("--exact")
+            .arg("scenario_07_multiprocess_child_worker")
+            .arg("--nocapture")
+            .env("SSHBAY_TEST_SCENARIO07_DB", &db)
+            .env("SSHBAY_TEST_SCENARIO07_GO", &go_gate)
+            .env("SSHBAY_TEST_SCENARIO07_READY", &ready)
+            .spawn()
+            .expect("spawn child migration process");
+        children.push(child);
+        ready_files.push(ready);
+    }
+
+    let deadline = std::time::Instant::now() + Duration::from_secs(15);
+    while !ready_files.iter().all(|p| p.exists()) {
+        assert!(std::time::Instant::now() < deadline, "child processes did not reach ready gate in time");
+        std::thread::sleep(Duration::from_millis(15));
+    }
+    fs::write(&go_gate, b"go").unwrap();
+
+    for mut child in children {
+        let status = child.wait().expect("wait child process");
+        assert!(status.success(), "child migration process failed with {status}");
+    }
+    assert_eq!(Store::open(&db).unwrap().schema_version().unwrap(), 4);
+    assert_eq!(AssetStore::open(&db).unwrap().list_assets().unwrap().len(), 2);
+    let conn = open_hardened_connection_v4(&db).unwrap();
+    let integrity: String = conn.query_row("PRAGMA integrity_check;", [], |r| r.get(0)).unwrap();
+    assert_eq!(integrity, "ok");
+    let baks: Vec<String> = dir_entry_names(dir.path()).into_iter().filter(|n| n.contains(".pre-v4-")).collect();
+    assert_eq!(baks.len(), 1, "exactly one OS process may create the pre-v4 backup: {baks:?}");
+    assert_eq!(list_schema_backups(dir.path()).unwrap().len(), 1);
+}
+
 /// WAL-mode v5 database whose last commit (the `user_version = 5` bump and a row) still sits in `-wal`.
 fn seed_wal_v5_uncheckpointed(db: &Path) {
     let c = Connection::open(db).unwrap();

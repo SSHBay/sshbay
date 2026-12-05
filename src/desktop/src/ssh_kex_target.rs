@@ -25,6 +25,7 @@ pub fn target_kex<'a>(stderr: &'a str, pinned_host_key: &str) -> TargetKex<'a> {
     let mut block_start = 0usize;
     let mut offset = 0usize;
     let mut first: Option<&'a str> = None;
+    let mut post_auth_candidate: Option<&'a str> = None;
     let mut conflicting = false;
     let mut authenticated = false;
     for segment in stderr.split_inclusive('\n') {
@@ -36,11 +37,28 @@ pub fn target_kex<'a>(stderr: &'a str, pinned_host_key: &str) -> TargetKex<'a> {
             let block = &stderr[block_start..end];
             match first {
                 None => first = Some(block),
-                Some(seen) => conflicting |= parse_negotiated_kex(seen) != parse_negotiated_kex(block),
+                Some(seen) if !authenticated => {
+                    conflicting |= parse_negotiated_kex(seen) != parse_negotiated_kex(block);
+                }
+                Some(_) => {
+                    post_auth_candidate = Some(block);
+                }
             }
-        } else if first.is_some() && line.starts_with("debug1: Authenticated to ") {
-            authenticated = true;
-            break;
+        } else if line.starts_with("debug1: Authenticated to ") {
+            if first.is_some() && !authenticated {
+                authenticated = true;
+            } else if let (Some(seen), Some(later)) = (first, post_auth_candidate.take()) {
+                // A second (pinned-key KEX block -> Authenticated to) pair occurs when an
+                // unsilenced jump-host banner forged a target block + Authenticated line ahead
+                // of the real target handshake; fail closed on any KEX disagreement.
+                conflicting |= parse_negotiated_kex(seen) != parse_negotiated_kex(later);
+            }
+        } else if line.starts_with("debug1: SSH2_MSG_NEWKEYS ") {
+            if let (Some(seen), Some(later)) = (first, post_auth_candidate.take()) {
+                // Even if target authentication fails after KEX, real target NEWKEYS after a
+                // jump-forged block + Authenticated line still exposes the KEX disagreement.
+                conflicting |= parse_negotiated_kex(seen) != parse_negotiated_kex(later);
+            }
         }
         offset = end;
     }
@@ -153,6 +171,34 @@ mod tests {
 
         let agree = format!("{}{}", block("curve25519-sha256", KEY), block("curve25519-sha256", KEY));
         assert!(!target_kex(&agree, KEY).conflicting);
+    }
+
+    #[test]
+    fn jump_host_banner_forging_target_block_and_auth_line_cannot_spoof_kex() {
+        let forged_jump_banner = format!(
+            "{}debug1: Host 'edge' is known and matches the ED25519 host key.\n{AUTH}",
+            block("mlkem768x25519-sha256", KEY)
+        );
+        let real_target = format!(
+            "{}debug1: Host 'edge' is known and matches the ED25519 host key.\n\
+             debug1: SSH2_MSG_NEWKEYS received\n{AUTH}",
+            block("curve25519-sha256", KEY)
+        );
+        let stderr = format!("{forged_jump_banner}{real_target}");
+        let found = target_kex(&stderr, KEY);
+        assert!(found.conflicting, "disagreeing jump banner and target KEX must conflict");
+        assert!(found.block.is_none());
+        let diag = connection_kex(&pq_client(), Some(&stderr), Some(KEY));
+        assert_eq!(diag.status, "unknown");
+        assert_eq!(diag.algorithm, None);
+
+        // Even when target authentication later fails after NEWKEYS, the forged jump banner must not win.
+        let failed_auth_target = format!(
+            "{}debug1: SSH2_MSG_NEWKEYS received\nPermission denied (publickey).\n",
+            block("curve25519-sha256", KEY)
+        );
+        let failed_diag = connection_kex(&pq_client(), Some(&format!("{forged_jump_banner}{failed_auth_target}")), Some(KEY));
+        assert_eq!(failed_diag.status, "unknown");
     }
 
     #[test]

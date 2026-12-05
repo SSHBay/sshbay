@@ -87,6 +87,8 @@ pub enum BackupFaultMode {
     FailAclOnBackup,
     FailMidMigrationStep3,
     FailPostRestoreVerify,
+    TransientRenameSharingViolation,
+    ExhaustRenameSharingViolation,
 }
 
 // Test hooks are thread-local so parallel tests cannot inject faults into each other's migrations.
