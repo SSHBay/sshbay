@@ -6,6 +6,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.1.4] - 2026-12-05
+
 ### Added
 - **Unified Asset Model, Synchronized SQLite Schema v4 Migration & Cross-Platform SSH Probe Guard (`AR-05` + `OS-16` / `ADR-008` `WP-1b`; `storage_barrier.rs`, `storage_backup.rs`, `storage_v4.rs`, `collector_fence.rs`, `asset_model.rs`, `asset_sync.rs`, `asset_query.rs`, `asset_store.rs`, `asset_backup.rs`, `commands_assets.rs`, `ssh_os_probe.rs`, `src/ui/src/views/assets-panel.ts`, `settings-backups.ts`):**
   - Added `STRICT` SQLite tables `managed_assets` and `asset_transports` under synchronized `PRAGMA user_version = 4` with non-empty NUL-free UUID checks, control-character-free `display_name` checks, `os_source = 'probe_verified'` invariants, canonical lowercase 64-hex JSON-array `bound_target_hash`, and partial unique primary transport indexing (`ORDER BY created_at ASC, id ASC LIMIT 1` sibling promotion).

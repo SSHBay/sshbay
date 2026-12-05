@@ -131,7 +131,7 @@ function buildMockHandler() {
     if (cmd === "get_alert_thresholds") return { cpuPercent: 85, memoryPercent: 85, diskPercent: 85 };
     if (cmd === "get_web_access") return { enabled: false, running: false, configuredPort: 47323, activePort: null, bindAddress: "127.0.0.1", url: null, token: null, connectedClients: 0, lastError: null };
     if (cmd === "get_retention") return { rawMetricHours: 24, minuteAggregateDays: 7, operationDays: 90, cleanupIntervalMinutes: 5, state: "ready", lastCleanupAt: now, rawSamples: 0, minuteBuckets: 36, walReclaimed: true, permanentReplayMarkers: true };
-    if (cmd === "get_edition_info") return { edition: "open-source", editionName: "SSHBay Open Source", license: "Apache-2.0", version: "0.1.3", proUrl: "https://sshbay.com/pro", isPlaceholderUrl: false };
+    if (cmd === "get_edition_info") return { edition: "open-source", editionName: "SSHBay Open Source", license: "Apache-2.0", version: "0.1.4", proUrl: "https://sshbay.com/pro", isPlaceholderUrl: false };
     return { ok: true };
   };
 }

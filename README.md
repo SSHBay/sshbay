@@ -28,7 +28,7 @@
 </p>
 
 <p>
-  <a href="https://github.com/SSHBay/sshbay/releases"><img height="36" src="https://img.shields.io/badge/Download_for_Windows_x64-v0.1.3-0078D4?style=for-the-badge&logo=windows&logoColor=white" alt="Download for Windows x64" /></a>&nbsp;&nbsp;
+  <a href="https://github.com/SSHBay/sshbay/releases"><img height="36" src="https://img.shields.io/badge/Download_for_Windows_x64-v0.1.4-0078D4?style=for-the-badge&logo=windows&logoColor=white" alt="Download for Windows x64" /></a>&nbsp;&nbsp;
   <a href="docs/FEATURE_ROADMAP.md#11-future-development-opportunities"><img height="36" src="https://img.shields.io/badge/macOS_(Apple_Silicon_%26_Intel)-Planned-1e293b?style=for-the-badge&logo=apple&logoColor=white" alt="macOS Planned" /></a>&nbsp;&nbsp;
   <a href="docs/FEATURE_ROADMAP.md#11-future-development-opportunities"><img height="36" src="https://img.shields.io/badge/Linux_(.deb_%2F_AppImage)-Planned-1e293b?style=for-the-badge&logo=linux&logoColor=white" alt="Linux Planned" /></a>
 </p>
@@ -55,7 +55,7 @@ irm https://sshbay.com/install.ps1 | iex
 curl -fsSL https://sshbay.com/install.sh | bash
 ```
 
-**Direct Windows downloads (`.exe` / `.msi`):** Prefer downloading an installer file directly? Grab either **`SSHBay_0.1.3_x64-setup.exe`** (per-user NSIS setup, no admin prompt required) or **`SSHBay_0.1.3_x64_en-US.msi`** (per-machine `C:\Program Files\SSHBay\` Windows Installer for `msiexec` and managed rollouts) alongside `SHA256SUMS.txt` from **[GitHub Releases](https://github.com/SSHBay/sshbay/releases)**. The `v0.1.3` installers ship unsigned with verified `SHA-256` checksums; Authenticode signing is scheduled for Milestone 5.
+**Direct Windows downloads (`.exe` / `.msi`):** Prefer downloading an installer file directly? Grab either **`SSHBay_0.1.4_x64-setup.exe`** (per-user NSIS setup, no admin prompt required) or **`SSHBay_0.1.4_x64_en-US.msi`** (per-machine `C:\Program Files\SSHBay\` Windows Installer for `msiexec` and managed rollouts) alongside `SHA256SUMS.txt` from **[GitHub Releases](https://github.com/SSHBay/sshbay/releases)**. The `v0.1.4` installers ship unsigned with verified `SHA-256` checksums; Authenticode signing is scheduled for Milestone 5.
 
 **Platform status:** Running `install.sh` inside WSL (or Git Bash) installs the Windows desktop app on your host today. Native macOS (`arm64` & `x64` `.dmg`) and Linux (`x86_64` & `aarch64` `.deb` / `.AppImage`) desktop builds are **Planned** ([Milestone 7 (`FUT-02`)](docs/FEATURE_ROADMAP.md#11-future-development-opportunities)).
 
@@ -65,7 +65,7 @@ Want the `.msi` package, a pinned version, or a verified download without launch
 
 ```powershell
 # Windows PowerShell: select .msi and pin a release tag (add $env:SSHBAY_DOWNLOAD_ONLY = "1" to save without running)
-$env:SSHBAY_FORMAT = "msi"; $env:SSHBAY_VERSION = "v0.1.3"; irm https://sshbay.com/install.ps1 | iex
+$env:SSHBAY_FORMAT = "msi"; $env:SSHBAY_VERSION = "v0.1.4"; irm https://sshbay.com/install.ps1 | iex
 ```
 
 ---
