@@ -97,6 +97,8 @@ fn write_unique_file(dir: &Path, filename: &str, bytes: &[u8]) -> AppResult<Path
         match std::fs::OpenOptions::new().write(true).create_new(true).open(&candidate) {
             Ok(mut f) => {
                 f.write_all(bytes)?;
+                drop(f);
+                crate::sftp_transfer::write_motw_zone_identifier(&candidate);
                 return Ok(candidate);
             }
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
@@ -113,12 +115,46 @@ pub async fn download_remote_file(
     server_id: &str,
     raw_path: &str,
 ) -> AppResult<RemoteFileDownloadResult> {
-    let path = validate_remote_path(raw_path)?;
     let profile = store.get_server(server_id)?;
-    crate::asset_query::require_linux_server(store.db_path(), server_id, "Remote file downloads")?;
     if !profile.access.view {
         return Err(AppError::forbidden("viewDenied", "View access is required to download files."));
     }
+    let pref = crate::ssh_auth::get_server_transfer_protocol(store.db_path(), server_id).unwrap_or_default();
+    if pref != crate::ssh_auth::TransferProtocolPref::LegacyScp {
+        crate::asset_query::require_ssh_transfer_server(store.db_path(), server_id, "Remote file downloads")?;
+        let (binding, target) = crate::commander_types::verified_fresh_transfer_binding(observations, server_id).await?;
+        let lease = acquire_pinned_known_hosts(data_dir, &binding, &target.host_key)?;
+        let auth_mode = crate::ssh_auth::get_server_auth_mode(store.db_path(), server_id).unwrap_or_default();
+        let mut client = crate::sftp_client::SftpClient::connect(data_dir, &binding, &target.host_key, lease, auth_mode).await?;
+        let (remote_path, _) = crate::sftp_path::resolve_sftp_path(&mut client.session, raw_path).await?;
+        let st = client.session.stat(&remote_path).await?;
+        if st.is_dir() {
+            let _ = client.verify_and_close().await;
+            return Err(AppError::bad_request("notAFile", "Selected item is a directory, not a regular file."));
+        }
+        if st.size.unwrap_or(0) > MAX_DOWNLOAD_BYTES {
+            let _ = client.verify_and_close().await;
+            return Err(AppError::bad_request("fileTooLarge", "Quick download supports files up to 16 MiB. Copy via Commander for larger files."));
+        }
+        let (bytes, total, truncated) = client.session.read_bounded_bytes(&remote_path, MAX_DOWNLOAD_BYTES as usize).await?;
+        client.verify_and_close().await?;
+        if truncated || total > MAX_DOWNLOAD_BYTES {
+            return Err(AppError::bad_request("fileTooLarge", "Quick download supports files up to 16 MiB. Copy via Commander for larger files."));
+        }
+        let local_sha = hex::encode(Sha256::digest(&bytes));
+        let base_dir = dirs::download_dir().unwrap_or_else(|| data_dir.join("downloads"));
+        let alias_dir = sanitize_filename_segment(&profile.alias, "server");
+        let raw_name = remote_path.rsplit('/').next().unwrap_or("file.bin");
+        let dest = write_unique_file(&base_dir.join("SSHBay-Downloads").join(alias_dir), raw_name, &bytes)?;
+        return Ok(RemoteFileDownloadResult {
+            remote_path,
+            saved_path: dest.to_string_lossy().into_owned(),
+            size: bytes.len() as u64,
+            sha256: local_sha,
+        });
+    }
+    let path = validate_remote_path(raw_path)?;
+    crate::asset_query::require_linux_server(store.db_path(), server_id, "Remote file downloads")?;
     let (binding, target) = crate::commander_types::verified_fresh_binding(observations, server_id).await?;
     let lease = acquire_pinned_known_hosts(data_dir, &binding, &target.host_key)?;
 

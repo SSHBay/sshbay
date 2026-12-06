@@ -1,6 +1,7 @@
 import { api, buildPaletteItems, errMsg } from "./app-actions";
 import { loadAssetsStateOp } from "./asset-ops";
-import { handleTransferProgress } from "./commander-ops";
+import { commanderApi } from "./commander-api";
+import { handleTransferProgress, isActiveTransferStatus } from "./commander-ops";
 import type { TransferInfo } from "./commander-types";
 import { rehydrateLiveLogOp, stopOrphanedLogStreams, type DetachedPaneInfo } from "./detached-pane";
 import { openCommandPalette } from "./palette";
@@ -11,6 +12,7 @@ import { loadProExtras, type RouterContext } from "./view-router";
 import type { ThemePref, ViewId } from "./chrome";
 import { appendLogLines, markLogStreamClosed, syncMountedLiveLogsDom } from "./views/live-logs-panel";
 import type { TerminalController } from "./views/terminal";
+import { hydrateTransfersList, openTransfersCloseConfirmModal } from "./views/transfer-dock";
 
 export interface EventBridge {
   ctx: RouterContext;
@@ -28,6 +30,7 @@ export interface EventBridge {
   loadSettings: () => Promise<void>;
   reloadSnippets?: () => Promise<void>;
   hydrateTerminals?: () => Promise<void>;
+  renderTransferDock?: () => void;
   extHost?: () => UiExtensionHost;
 }
 
@@ -82,8 +85,19 @@ export function handleBackendEvent(bridge: EventBridge, event: string, payload: 
     return;
   }
   if (event === "transfer-progress" && payload && typeof payload === "object") {
-    handleTransferProgress(bridge.ctx.commanderState, payload as TransferInfo);
-    if (bridge.ctx.view === "files") bridge.renderBody();
+    const tr = payload as TransferInfo;
+    handleTransferProgress(bridge.ctx.commanderState, tr);
+    bridge.renderTransferDock?.();
+    if (bridge.ctx.view === "files" && !isActiveTransferStatus(tr.status)) bridge.renderBody(true);
+    return;
+  }
+  if (event === "transfers-close-requested") {
+    if (bridge.ctx.runtimeMode !== "desktop") return;
+    const rawCount =
+      payload && typeof payload === "object" && typeof (payload as { activeCount?: unknown }).activeCount === "number"
+        ? (payload as { activeCount: number }).activeCount
+        : Object.values(bridge.ctx.commanderState.transfers).filter((tr) => isActiveTransferStatus(tr.status)).length;
+    openTransfersCloseConfirmModal(Math.max(1, rawCount));
     return;
   }
   if (event === "detached-panes-changed" && Array.isArray(payload)) {
@@ -140,6 +154,15 @@ export function handleBackendEvent(bridge: EventBridge, event: string, payload: 
     void bridge.loadFleet(false, false);
     void bridge.loadTunnels();
     void loadRdpStateOp(bridge.ctx);
+    void commanderApi
+      .listTransfers()
+      .then((list) => {
+        if (Array.isArray(list)) {
+          hydrateTransfersList(bridge.ctx, list);
+          bridge.renderTransferDock?.();
+        }
+      })
+      .catch(() => {});
     return;
   }
   if (bridge.extHost) {

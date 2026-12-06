@@ -74,7 +74,13 @@ pub fn normalize_for_compare(p: &Path) -> String {
         collapse_lexical_path(&base)
     };
     let s = raw.to_string_lossy();
-    let stripped = s.strip_prefix(r"\\?\").unwrap_or(&s);
+    let stripped: std::borrow::Cow<'_, str> = if let Some(rest) = s.strip_prefix(r"\\?\UNC\").or_else(|| s.strip_prefix(r"\\?\unc\")) {
+        std::borrow::Cow::Owned(format!(r"\\{rest}"))
+    } else if let Some(rest) = s.strip_prefix(r"\\?\") {
+        std::borrow::Cow::Borrowed(rest)
+    } else {
+        std::borrow::Cow::Borrowed(s.as_ref())
+    };
     let trimmed = stripped.trim_end_matches(['\\', '/']);
     #[cfg(windows)]
     {
@@ -128,13 +134,40 @@ fn collect_blocked_commander_roots() -> Vec<PathBuf> {
     roots
 }
 
-/// Blocks ALL Commander local access (list, preview, stat, upload, download, mutations)
-/// inside `~/.ssh` and `%LOCALAPPDATA%\SSHBay` (including via symlinks or NTFS junctions).
-pub fn ensure_allowed_local_commander_path(target: &Path) -> AppResult<()> {
+pub fn is_wsl_unc_path(target: &Path) -> bool {
     let norm = normalize_for_compare(target);
+    norm.starts_with(r"\\wsl.localhost\") || norm.starts_with(r"\\wsl$\")
+}
+
+/// Projects `\\wsl.localhost\<distro>\mnt\<drive>(\...)` onto `<drive>:\...` so Windows
+/// blocked roots (`%LOCALAPPDATA%\SSHBay`, `~/.ssh`, `C:\Windows`) cannot be bypassed via WSL2.
+fn project_wsl_windows_drive(norm: &str) -> Option<String> {
+    let rest = norm
+        .strip_prefix(r"\\wsl.localhost\")
+        .or_else(|| norm.strip_prefix(r"\\wsl$\"))?;
+    let mut parts = rest.split('\\');
+    let _distro = parts.next()?;
+    if parts.next()? != "mnt" {
+        return None;
+    }
+    let drive = parts.next()?;
+    if drive.len() != 1 || !drive.as_bytes()[0].is_ascii_alphabetic() {
+        return None;
+    }
+    let mut out = format!("{drive}:");
+    for seg in parts {
+        if !seg.is_empty() {
+            out.push('\\');
+            out.push_str(seg);
+        }
+    }
+    Some(out)
+}
+
+fn check_blocked_roots_norm(candidate_norm: &str) -> AppResult<()> {
     for blocked in collect_blocked_commander_roots() {
         let bnorm = normalize_for_compare(&blocked);
-        if !bnorm.is_empty() && is_same_or_subpath_local(&norm, &bnorm) {
+        if !bnorm.is_empty() && is_same_or_subpath_local(candidate_norm, &bnorm) {
             return Err(AppError::forbidden(
                 "protectedPath",
                 "Access to local SSH keys (~/.ssh) and SSHBay application state is blocked in Commander.",
@@ -142,6 +175,46 @@ pub fn ensure_allowed_local_commander_path(target: &Path) -> AppResult<()> {
         }
     }
     Ok(())
+}
+
+/// Blocks ALL Commander local access (list, preview, stat, upload, download, mutations)
+/// inside `~/.ssh`, `%LOCALAPPDATA%\SSHBay`, arbitrary UNC/SMB shares (including via NTFS
+/// junctions), `\\wsl$\`, WSL2 `.ssh`, and WSL2 `/mnt/<drive>` projections to blocked roots.
+pub fn ensure_allowed_local_commander_path(target: &Path) -> AppResult<()> {
+    let norm = normalize_for_compare(target);
+    if norm.starts_with(r"\\") {
+        if norm.starts_with(r"\\wsl$\") {
+            return Err(AppError::forbidden(
+                "uncBlocked",
+                "Legacy \\\\wsl$\\ paths are blocked in Commander; use \\\\wsl.localhost\\<distro>\\ instead.",
+            ));
+        }
+        if !norm.starts_with(r"\\wsl.localhost\") {
+            return Err(AppError::forbidden(
+                "uncBlocked",
+                "Network UNC/SMB paths (including via NTFS junctions) are blocked in Commander.",
+            ));
+        }
+        let parts: Vec<&str> = norm.trim_start_matches(r"\\").split('\\').collect();
+        let valid_distro = parts.get(1).is_some_and(|d| {
+            !d.is_empty()
+                && d.len() <= 64
+                && d.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+        });
+        if !valid_distro {
+            return Err(AppError::forbidden("uncBlocked", "Invalid WSL distribution path in Commander."));
+        }
+        if parts[2..].iter().any(|seg| seg.eq_ignore_ascii_case(".ssh")) {
+            return Err(AppError::forbidden(
+                "protectedPath",
+                "Access to SSH key directories (.ssh) inside WSL is blocked in Commander.",
+            ));
+        }
+        if let Some(win_proj) = project_wsl_windows_drive(&norm) {
+            check_blocked_roots_norm(&win_proj)?;
+        }
+    }
+    check_blocked_roots_norm(&norm)
 }
 
 pub fn is_blocked_commander_entry(target: &Path) -> bool {
@@ -183,6 +256,29 @@ pub fn ensure_safe_local_delete(target: &Path) -> AppResult<()> {
     let norm = normalize_for_compare(target);
     if norm.is_empty() || norm == "/" || (norm.len() == 2 && norm.ends_with(':')) {
         return Err(AppError::forbidden("protectedPath", "Refusing to modify or delete a drive or root directory."));
+    }
+    if norm.starts_with(r"\\wsl.localhost\") {
+        let parts: Vec<&str> = norm.trim_start_matches(r"\\").split('\\').collect();
+        // parts[0] = "wsl.localhost", parts[1] = distro, parts[2..] = unix segments
+        if parts.len() <= 2
+            || (parts.len() == 3
+                && matches!(
+                    parts[2],
+                    "bin" | "boot" | "dev" | "etc" | "home" | "lib" | "lib64" | "mnt" | "opt"
+                        | "proc" | "root" | "run" | "sbin" | "srv" | "sys" | "tmp" | "usr" | "var"
+                ))
+            || (parts.len() == 4 && parts[2] == "mnt" && parts[3].len() == 1)
+        {
+            return Err(AppError::forbidden("protectedPath", "Refusing to modify or delete a protected WSL root directory."));
+        }
+        if let Some(win_proj) = project_wsl_windows_drive(&norm) {
+            for protected in collect_protected_local_paths() {
+                let pnorm = normalize_for_compare(&protected);
+                if !pnorm.is_empty() && (win_proj == pnorm || is_same_or_subpath_local(&pnorm, &win_proj)) {
+                    return Err(AppError::forbidden("protectedPath", "Refusing to modify or delete a protected Windows directory via WSL."));
+                }
+            }
+        }
     }
     for protected in collect_protected_local_paths() {
         let pnorm = normalize_for_compare(&protected);

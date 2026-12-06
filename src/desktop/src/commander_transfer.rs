@@ -1,50 +1,81 @@
-//! Streaming OpenSSH file upload & download manager for SSHBay Commander.
-//! Coordinates active transfer tracking, cancellation, private staging ACLs,
-//! exact remote filename preservation, and automatic teardown on disconnect/lock.
+//! Unified SFTP/SCP file transfer manager (`FUT-03` / `ADR-010`).
+//! Routes Commander uploads/downloads, Terminal drag-and-drop, and queued background transfers
+//! through `TransferQueueState`, `SftpClient` (`ssh.exe -s sftp`), and `ScpProvider` (`scp.exe`).
 
-use crate::acl::ensure_private_dir;
 use crate::commander_local::validate_local_entry_name;
 use crate::commander_local_guard::{ensure_allowed_local_commander_path, is_local_link_or_reparse};
-use crate::commander_remote::{is_protected_remote_path, validate_remote_commander_path, validate_remote_segment};
-use crate::commander_stream::{stream_download, stream_upload, MAX_STREAM_BYTES};
+use crate::commander_remote::validate_remote_segment;
 pub use crate::commander_types::TransferInfo;
-use crate::commander_types::{validate_local_disk_path, verified_fresh_binding};
+use crate::commander_types::{validate_local_transfer_path, verified_fresh_transfer_binding};
 use crate::error::{AppError, AppResult};
 use crate::observations::ObservationManager;
-use crate::ssh::{acquire_pinned_known_hosts, PinnedKnownHostsLease, SshAliasBinding};
+use crate::scp_provider::{run_scp_download, run_scp_upload};
+use crate::sftp_client::SftpClient;
+use crate::sftp_path::{ensure_safe_sftp_mutate, join_sftp_path, normalize_sftp_input_path};
+use crate::sftp_transfer::{run_sftp_download, run_sftp_upload};
+use crate::ssh::{acquire_pinned_known_hosts, run_ssh, PinnedKnownHostsLease, SshAliasBinding};
+use crate::ssh_auth::{get_server_auth_mode, get_server_transfer_protocol, SshAuthMode};
 use crate::storage::Store;
-use base64::Engine;
+use crate::transfer_queue::{FinishUpdate, TransferQueueState, TransferRetrySpec};
+use crate::transfer_types::{
+    CancelReason, ConflictPolicy, TransferOptions, TransferProtocol, TransferSettings,
+};
 use serde_json::Value;
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 use tokio::sync::{broadcast, oneshot};
 use uuid::Uuid;
 
-const MAX_EXPLORER_DROP_BYTES: usize = 32 * 1024 * 1024;
-const MAX_CONCURRENT_TRANSFERS: usize = 6;
+/// RAII guard guaranteeing queue slot release and staged temp-file cleanup even on dropped/panicked futures.
+struct TransferSlotGuard {
+    queue: Arc<TransferQueueState>,
+    transfer_id: String,
+    stage_file: Option<PathBuf>,
+    armed: bool,
+}
 
-struct ActiveTransfer {
-    info: TransferInfo,
-    cancel_tx: Option<oneshot::Sender<()>>,
+impl TransferSlotGuard {
+    fn new(queue: Arc<TransferQueueState>, transfer_id: String, stage_file: Option<PathBuf>) -> Self {
+        Self { queue, transfer_id, stage_file, armed: true }
+    }
+
+    fn disarm(&mut self) {
+        self.armed = false;
+        if let Some(f) = self.stage_file.take() {
+            let _ = std::fs::remove_file(f);
+        }
+    }
+}
+
+impl Drop for TransferSlotGuard {
+    fn drop(&mut self) {
+        if let Some(f) = self.stage_file.take() {
+            let _ = std::fs::remove_file(f);
+        }
+        if self.armed {
+            self.queue.abort_abandoned(&self.transfer_id);
+        }
+    }
 }
 
 pub struct TransferManager {
-    data_dir: PathBuf,
+    pub(crate) data_dir: PathBuf,
     store: Arc<Store>,
     observations: Arc<ObservationManager>,
-    events_tx: broadcast::Sender<(String, Value)>,
-    active: Arc<Mutex<HashMap<String, ActiveTransfer>>>,
+    pub queue: Arc<TransferQueueState>,
     teardown_epoch: Mutex<Arc<AtomicU64>>,
 }
 
-fn cleanup_stale_upload_stage(data_dir: &Path) {
-    let staging_dir = data_dir.join("upload-stage");
-    if let Ok(rd) = std::fs::read_dir(&staging_dir) {
+fn cleanup_stale_stage_dirs(data_dir: &Path) {
+    let dir = data_dir.join("upload-stage");
+    if let Ok(rd) = std::fs::read_dir(&dir) {
         for entry in rd.flatten() {
             let p = entry.path();
-            if p.is_file() {
+            if p.is_dir() {
+                let _ = std::fs::remove_dir_all(p);
+            } else if p.is_file() {
                 let _ = std::fs::remove_file(p);
             }
         }
@@ -58,394 +89,376 @@ impl TransferManager {
         observations: Arc<ObservationManager>,
         events_tx: broadcast::Sender<(String, Value)>,
     ) -> Self {
-        cleanup_stale_upload_stage(&data_dir);
+        cleanup_stale_stage_dirs(&data_dir);
+        let queue = Arc::new(TransferQueueState::new(store.clone(), events_tx));
         Self {
             data_dir,
             store,
             observations,
-            events_tx,
-            active: Arc::new(Mutex::new(HashMap::new())),
+            queue,
             teardown_epoch: Mutex::new(Arc::new(AtomicU64::new(0))),
         }
     }
 
     pub fn set_teardown_epoch(&self, epoch: Arc<AtomicU64>) {
-        *self.teardown_epoch.lock().unwrap() = epoch;
+        *self.teardown_epoch.lock().unwrap_or_else(|e| e.into_inner()) = epoch;
     }
 
     fn current_epoch(&self) -> u64 {
-        self.teardown_epoch.lock().unwrap().load(Ordering::SeqCst)
+        self.teardown_epoch.lock().unwrap_or_else(|e| e.into_inner()).load(Ordering::SeqCst)
     }
 
-    pub fn list(&self) -> Vec<TransferInfo> {
-        self.active.lock().unwrap().values().map(|t| t.info.clone()).collect()
-    }
+    pub fn list(&self) -> Vec<TransferInfo> { self.queue.list() }
+    pub fn active_or_queued_count(&self) -> usize { self.queue.active_or_queued_count() }
+    pub fn is_close_confirmed(&self) -> bool { self.queue.is_close_confirmed() }
+    pub fn confirm_close(&self) { self.queue.confirm_close(); }
+    pub fn get_settings(&self) -> TransferSettings { self.queue.get_settings() }
+    pub fn set_settings(&self, next: TransferSettings) -> AppResult<TransferSettings> { self.queue.update_settings(next) }
+    pub fn clear_finished(&self) -> usize { self.queue.clear_finished() }
+    pub fn cancel(&self, transfer_id: &str) -> bool { self.queue.cancel(transfer_id) }
+    pub fn cancel_for_server(&self, server_id: &str) { self.queue.cancel_for_server(server_id); }
+    pub fn cancel_all(&self) { self.queue.cancel_all(); }
+    pub fn interrupt_all_for_lock(&self) { self.queue.interrupt_all_for_lock(); }
 
-    fn emit_progress(&self, info: &TransferInfo) {
-        let _ = self.events_tx.send(("transfer-progress".into(), serde_json::to_value(info).unwrap_or(Value::Null)));
-    }
-
-    fn register(&self, info: TransferInfo, start_epoch: u64, require_shell: bool) -> AppResult<oneshot::Receiver<()>> {
-        let mut guard = self.active.lock().unwrap();
-        let ok = self.current_epoch() == start_epoch
-            && self
-                .store
-                .get_server(&info.server_id)
-                .is_ok_and(|p| p.access.view && (!require_shell || p.access.interactive_shell));
-        if !ok {
-            return Err(AppError::conflict(
-                "sessionInterrupted",
-                "Transfer cancelled because workspace locked or server permissions changed.",
-            ));
+    pub(crate) fn effective_protocol(&self, server_id: &str, override_proto: Option<TransferProtocol>) -> TransferProtocol {
+        if let Some(p) = override_proto {
+            return p;
         }
-        if guard.len() >= MAX_CONCURRENT_TRANSFERS {
-            return Err(AppError::conflict("transferQuota", "Maximum concurrent file transfers reached (6)."));
-        }
-        let (tx, rx) = oneshot::channel();
-        self.emit_progress(&info);
-        guard.insert(info.transfer_id.clone(), ActiveTransfer { info, cancel_tx: Some(tx) });
-        Ok(rx)
+        let pref = get_server_transfer_protocol(self.store.db_path(), server_id).unwrap_or_default();
+        TransferProtocol::from_pref(pref)
     }
 
-    fn update_bytes(&self, id: &str, bytes: u64, total: u64, status: &str) {
-        let snapshot = self.active.lock().unwrap().get_mut(id).map(|t| {
-            t.info.bytes_transferred = bytes;
-            t.info.total_bytes = total;
-            t.info.status = status.into();
-            t.info.clone()
-        });
-        if let Some(info) = snapshot {
-            self.emit_progress(&info);
-        }
-    }
-
-    fn finish(
-        &self,
-        id: &str,
-        status: &str,
-        bytes: u64,
-        sha256: Option<String>,
-        error: Option<String>,
-    ) -> Option<TransferInfo> {
-        self.active.lock().unwrap().remove(id).map(|mut t| {
-            t.info.bytes_transferred = bytes;
-            t.info.status = status.into();
-            t.info.sha256 = sha256;
-            t.info.error = error;
-            self.emit_progress(&t.info);
-            t.info
-        })
-    }
-
-    pub fn cancel(&self, transfer_id: &str) -> bool {
-        if let Some(mut t) = self.active.lock().unwrap().remove(transfer_id) {
-            if let Some(tx) = t.cancel_tx.take() {
-                let _ = tx.send(());
-            }
-            t.info.status = "cancelled".into();
-            t.info.error = Some("Transfer cancelled.".into());
-            self.emit_progress(&t.info);
-            return true;
-        }
-        false
-    }
-
-    pub fn cancel_for_server(&self, server_id: &str) {
-        let ids: Vec<String> = self
-            .active
-            .lock()
-            .unwrap()
-            .values()
-            .filter(|t| t.info.server_id == server_id)
-            .map(|t| t.info.transfer_id.clone())
-            .collect();
-        for id in ids {
-            let _ = self.cancel(&id);
-        }
-    }
-
-    pub fn cancel_all(&self) {
-        let ids: Vec<String> = self.active.lock().unwrap().keys().cloned().collect();
-        for id in ids {
-            let _ = self.cancel(&id);
-        }
-    }
-
-    async fn resolve_verified(
-        &self,
-        server_id: &str,
-        require_shell: bool,
-    ) -> AppResult<(SshAliasBinding, String, PinnedKnownHostsLease)> {
+    pub(crate) fn precheck_server_access(&self, server_id: &str, require_shell: bool) -> AppResult<()> {
         let profile = self.store.get_server(server_id)?;
-        crate::asset_query::require_linux_server(self.store.db_path(), server_id, "Commander file transfers")?;
+        crate::asset_query::require_ssh_transfer_server(self.store.db_path(), server_id, "SSH file transfers")?;
         if !profile.access.view {
             return Err(AppError::forbidden("viewDenied", "View access is required for file transfers."));
         }
         if require_shell && !profile.access.interactive_shell {
             return Err(AppError::forbidden("shellDenied", "Interactive shell access is required to upload files."));
         }
-        let (fresh, target) = verified_fresh_binding(&self.observations, server_id).await?;
-        let lease = acquire_pinned_known_hosts(&self.data_dir, &fresh, &target.host_key)?;
-        Ok((fresh, target.host_key, lease))
+        Ok(())
     }
 
-    pub async fn upload_local_file(
+    pub(crate) async fn resolve_verified(
+        &self,
+        server_id: &str,
+        require_shell: bool,
+    ) -> AppResult<(SshAliasBinding, String, PinnedKnownHostsLease, SshAuthMode)> {
+        self.precheck_server_access(server_id, require_shell)?;
+        let (fresh, target) = verified_fresh_transfer_binding(&self.observations, server_id).await?;
+        let lease = acquire_pinned_known_hosts(&self.data_dir, &fresh, &target.host_key)?;
+        let auth_mode = get_server_auth_mode(self.store.db_path(), server_id).unwrap_or_default();
+        Ok((fresh, target.host_key, lease, auth_mode))
+    }
+
+    fn verify_still_permitted(&self, server_id: &str, start_epoch: u64, require_shell: bool) -> AppResult<()> {
+        let ok = self.current_epoch() == start_epoch
+            && self
+                .store
+                .get_server(server_id)
+                .is_ok_and(|p| p.access.view && (!require_shell || p.access.interactive_shell));
+        if !ok {
+            return Err(AppError::conflict(
+                "sessionInterrupted",
+                "Transfer interrupted because workspace locked or server permissions changed.",
+            ));
+        }
+        Ok(())
+    }
+
+    pub async fn upload_local_file(&self, server_id: &str, local_path: &str, remote_dir: &str, overwrite: bool) -> AppResult<TransferInfo> {
+        let opts = TransferOptions {
+            conflict_policy: if overwrite { ConflictPolicy::Overwrite } else { ConflictPolicy::Ask },
+            ..Default::default()
+        };
+        self.upload_local_with_opts(server_id, local_path, remote_dir, opts).await
+    }
+
+    pub(crate) fn prepare_local_upload(
         &self,
         server_id: &str,
         local_path: &str,
         remote_dir: &str,
-        overwrite: bool,
-    ) -> AppResult<TransferInfo> {
-        let src = validate_local_disk_path(local_path)?;
+        opts: &TransferOptions,
+    ) -> AppResult<(PathBuf, String, String, TransferInfo, TransferProtocol, oneshot::Receiver<CancelReason>)> {
+        self.precheck_server_access(server_id, true)?;
+        let src = validate_local_transfer_path(local_path)?;
         ensure_allowed_local_commander_path(&src)?;
         let lmeta = std::fs::symlink_metadata(&src)
-            .map_err(|e| AppError::not_found("notFound", format!("Local file not found: {e}")))?;
+            .map_err(|e| AppError::not_found("notFound", format!("Local path not found: {e}")))?;
         if is_local_link_or_reparse(&lmeta) {
             return Err(AppError::forbidden("symlinkBlocked", "Refusing to upload symlinks or NTFS reparse points."));
         }
-        let raw_name = src.file_name().and_then(|s| s.to_str()).unwrap_or("upload.bin");
+        let raw_name = src
+            .file_name()
+            .and_then(|s| s.to_str())
+            .ok_or_else(|| AppError::bad_request("invalidPath", "Local source must name a file or folder with valid UTF-8."))?;
         let safe_name = validate_remote_segment(raw_name)?;
+        let dst_dir = normalize_sftp_input_path(remote_dir)?;
+        let preview_dest = join_sftp_path(&dst_dir, &safe_name);
+        ensure_safe_sftp_mutate(&preview_dest, None)?;
+        let total_hint = if lmeta.is_file() { lmeta.len() } else { 0 };
+        let proto = self.effective_protocol(server_id, opts.protocol_override);
         let label = src.to_string_lossy().into_owned();
-        self.upload_local_file_as(server_id, &src, remote_dir, &safe_name, &label, overwrite).await
+        let transfer_id = Uuid::new_v4().to_string();
+        let info = TransferInfo::new_queued(transfer_id, server_id, "upload", label.clone(), preview_dest, total_hint, proto.effective_label());
+        let retry_spec = Some(TransferRetrySpec {
+            server_id: server_id.into(),
+            direction: "upload".into(),
+            local_path: label,
+            remote_path: dst_dir.clone(),
+            protocol: proto,
+            conflict_policy: opts.conflict_policy,
+            preserve_timestamps: opts.preserve_timestamps,
+            is_bytes_upload: false,
+        });
+        let cancel_rx = self.queue.enqueue(info.clone(), retry_spec)?;
+        Ok((src, dst_dir, safe_name, info, proto, cancel_rx))
     }
 
-    async fn upload_local_file_as(
+    pub async fn upload_local_with_opts(
+        &self,
+        server_id: &str,
+        local_path: &str,
+        remote_dir: &str,
+        opts: TransferOptions,
+    ) -> AppResult<TransferInfo> {
+        let (src, dst_dir, safe_name, info, proto, cancel_rx) =
+            self.prepare_local_upload(server_id, local_path, remote_dir, &opts)?;
+        self.run_queued_upload(server_id, &src, &dst_dir, &safe_name, info, proto, opts, false, None, cancel_rx)
+            .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn run_queued_upload(
         &self,
         server_id: &str,
         src: &Path,
-        remote_dir: &str,
-        remote_file_name: &str,
-        source_label: &str,
-        overwrite: bool,
+        dst_dir: &str,
+        safe_name: &str,
+        info: TransferInfo,
+        proto: TransferProtocol,
+        opts: TransferOptions,
+        is_bytes_upload: bool,
+        stage_file: Option<PathBuf>,
+        cancel_rx: oneshot::Receiver<CancelReason>,
     ) -> AppResult<TransferInfo> {
+        let transfer_id = info.transfer_id.clone();
         let start_epoch = self.current_epoch();
-        let dst_dir = validate_remote_commander_path(remote_dir)?;
-        let safe_name = validate_remote_segment(remote_file_name)?;
-        let dest_path = if dst_dir == "/" {
-            format!("/{safe_name}")
-        } else {
-            format!("{}/{safe_name}", dst_dir.trim_end_matches('/'))
+        let mut guard = TransferSlotGuard::new(self.queue.clone(), transfer_id.clone(), stage_file);
+        if let Err(e) = self.queue.acquire_slot(&transfer_id, server_id).await {
+            let st = if e.code == "sessionInterrupted" { "interrupted" } else { "cancelled" };
+            let _ = self.queue.finish(&transfer_id, st, FinishUpdate { error_code: Some(e.code.clone()), error: Some(e.message.clone()), ..Default::default() });
+            guard.disarm();
+            return Err(e);
+        }
+        if let Err(e) = self.verify_still_permitted(server_id, start_epoch, true) {
+            let _ = self.queue.finish(&transfer_id, "interrupted", FinishUpdate { error_code: Some(e.code.clone()), error: Some(e.message.clone()), ..Default::default() });
+            guard.disarm();
+            return Err(e);
+        }
+        let res = match self.resolve_verified(server_id, true).await {
+            Ok((binding, expected_hk, lease, auth_mode)) => match proto {
+                TransferProtocol::AutoSftp | TransferProtocol::SftpOnly => {
+                    match SftpClient::connect(&self.data_dir, &binding, &expected_hk, lease, auth_mode).await {
+                        Ok(client) => {
+                            let name_override = is_bytes_upload.then_some(safe_name);
+                            run_sftp_upload(client, src, dst_dir, name_override, &opts, &self.queue.limiter, cancel_rx, |tick| {
+                                self.queue.update_progress(
+                                    &transfer_id, tick.bytes, tick.total, tick.status,
+                                    Some(tick.files_completed), Some(tick.files_total), tick.partial_path,
+                                );
+                            })
+                            .await
+                        }
+                        Err(e) => Err(e),
+                    }
+                }
+                TransferProtocol::ModernScp | TransferProtocol::LegacyScp => {
+                    let legacy = proto == TransferProtocol::LegacyScp;
+                    let kbps = self.queue.limiter.limit_kbps();
+                    run_scp_upload(
+                        &self.data_dir, &binding, &expected_hk, &lease, auth_mode, src, dst_dir,
+                        legacy, &opts, kbps, cancel_rx,
+                    )
+                    .await
+                }
+            },
+            Err(e) => Err(e),
         };
-        if is_protected_remote_path(&dest_path) {
-            return Err(AppError::forbidden(
-                "protectedPath",
-                "Refusing to upload over a protected root or system path.",
-            ));
-        }
-        let meta = std::fs::metadata(src)
-            .map_err(|e| AppError::not_found("notFound", format!("Local file not found: {e}")))?;
-        if !meta.is_file() {
-            return Err(AppError::bad_request("notAFile", "Only regular files can be uploaded."));
-        }
-        if meta.len() > MAX_STREAM_BYTES {
-            return Err(AppError::bad_request("fileTooLarge", "File exceeds 512 MiB transfer cap."));
-        }
-        let (binding, expected_hk, lease) = self.resolve_verified(server_id, true).await?;
-
-        let transfer_id = Uuid::new_v4().to_string();
-        let info = TransferInfo {
-            transfer_id: transfer_id.clone(),
-            server_id: server_id.into(),
-            direction: "upload".into(),
-            source_path: source_label.into(),
-            dest_path: dest_path.clone(),
-            bytes_transferred: 0,
-            total_bytes: meta.len(),
-            status: "running".into(),
-            sha256: None,
-            error: None,
-        };
-        let cancel_rx = self.register(info, start_epoch, true)?;
-        let res = stream_upload(
-            &binding,
-            &expected_hk,
-            &lease,
-            src,
-            &dst_dir,
-            &safe_name,
-            meta.len(),
-            overwrite,
-            cancel_rx,
-            |bytes, total, status| self.update_bytes(&transfer_id, bytes, total, status),
-        )
-        .await;
+        guard.disarm();
         match res {
-            Ok((bytes, sha)) => Ok(self
-                .finish(&transfer_id, "completed", bytes, Some(sha), None)
-                .unwrap_or(TransferInfo {
-                    transfer_id,
-                    server_id: server_id.into(),
-                    direction: "upload".into(),
-                    source_path: source_label.into(),
-                    dest_path,
-                    bytes_transferred: bytes,
-                    total_bytes: meta.len(),
-                    status: "completed".into(),
-                    sha256: None,
-                    error: None,
-                })),
+            Ok(out) => Ok(self
+                .queue
+                .finish(
+                    &transfer_id,
+                    "completed",
+                    FinishUpdate {
+                        bytes: Some(out.bytes),
+                        total: Some(out.total),
+                        sha256: out.sha256,
+                        dest_override: Some(out.dest_path),
+                        files_completed: Some(out.files_completed),
+                        files_total: Some(out.files_total),
+                        symlinks_skipped: Some(out.symlinks_skipped),
+                        files_skipped: Some(out.files_skipped),
+                        ..Default::default()
+                    },
+                )
+                .unwrap_or(info)),
             Err(e) => {
-                let status = if e.code == "transferCancelled" { "cancelled" } else { "failed" };
-                let _ = self.finish(&transfer_id, status, 0, None, Some(e.message.clone()));
+                let st = if e.code == "transferCancelled" { "cancelled" } else if e.code == "sessionInterrupted" { "interrupted" } else { "failed" };
+                let _ = self.queue.finish(&transfer_id, st, FinishUpdate { error_code: Some(e.code.clone()), error: Some(e.message.clone()), ..Default::default() });
                 Err(e)
             }
         }
     }
 
-    pub async fn upload_bytes_to_remote(
-        &self,
-        server_id: &str,
-        remote_dir: &str,
-        file_name: &str,
-        data_base64: &str,
-        overwrite: bool,
-    ) -> AppResult<TransferInfo> {
-        let safe_name = validate_remote_segment(file_name)?;
-        let bytes = base64::engine::general_purpose::STANDARD
-            .decode(data_base64.as_bytes())
-            .map_err(|_| AppError::bad_request("invalidPayload", "Invalid base64 upload payload."))?;
-        if bytes.len() > MAX_EXPLORER_DROP_BYTES {
-            return Err(AppError::bad_request(
-                "fileTooLarge",
-                "Dropped file exceeds 32 MiB browser drop cap. Copy from the Local pane for files up to 512 MiB.",
-            ));
-        }
-        let staging_dir = self.data_dir.join("upload-stage");
-        ensure_private_dir(&staging_dir)?;
-        let tmp_file = staging_dir.join(format!("{}.tmp", Uuid::new_v4()));
-        std::fs::write(&tmp_file, &bytes)?;
-        let res = self
-            .upload_local_file_as(server_id, &tmp_file, remote_dir, &safe_name, &safe_name, overwrite)
-            .await;
-        let _ = std::fs::remove_file(&tmp_file);
-        res
+    pub async fn download_remote_to_local(&self, server_id: &str, remote_path: &str, local_dir: &str, overwrite: bool) -> AppResult<TransferInfo> {
+        let opts = TransferOptions {
+            conflict_policy: if overwrite { ConflictPolicy::Overwrite } else { ConflictPolicy::Ask },
+            ..Default::default()
+        };
+        self.download_remote_with_opts(server_id, remote_path, local_dir, opts).await
     }
 
-    pub async fn download_remote_to_local(
+    pub(crate) fn prepare_remote_download(
         &self,
         server_id: &str,
         remote_path: &str,
         local_dir: &str,
-        overwrite: bool,
-    ) -> AppResult<TransferInfo> {
-        let start_epoch = self.current_epoch();
-        let rpath = validate_remote_commander_path(remote_path)?;
-        let ldir = validate_local_disk_path(local_dir)?;
+        opts: &TransferOptions,
+    ) -> AppResult<(String, PathBuf, TransferInfo, TransferProtocol, oneshot::Receiver<CancelReason>)> {
+        self.precheck_server_access(server_id, false)?;
+        let rpath = normalize_sftp_input_path(remote_path)?;
+        let ldir = validate_local_transfer_path(local_dir)?;
         ensure_allowed_local_commander_path(&ldir)?;
         if !ldir.is_dir() {
             return Err(AppError::bad_request("notADirectory", "Target local directory does not exist."));
         }
-        let raw_name = Path::new(&rpath).file_name().and_then(|s| s.to_str()).unwrap_or("download.bin");
+        let raw_name = rpath.rsplit('/').next().unwrap_or("download.bin");
         let safe_name = validate_local_entry_name(raw_name)?;
-        let final_path = ldir.join(&safe_name);
-        ensure_allowed_local_commander_path(&final_path)?;
-        if let Ok(meta) = std::fs::symlink_metadata(&final_path) {
-            if !overwrite {
-                return Err(AppError::conflict("fileExists", "Local destination file already exists."));
-            }
-            if meta.is_dir() && !is_local_link_or_reparse(&meta) {
-                return Err(AppError::conflict("fileExists", "Cannot overwrite an existing local directory."));
-            }
-        }
-        let (binding, expected_hk, lease) = self.resolve_verified(server_id, false).await?;
-
+        let preview_dest = ldir.join(&safe_name);
+        ensure_allowed_local_commander_path(&preview_dest)?;
+        let proto = self.effective_protocol(server_id, opts.protocol_override);
         let transfer_id = Uuid::new_v4().to_string();
-        let info = TransferInfo {
-            transfer_id: transfer_id.clone(),
+        let info = TransferInfo::new_queued(
+            transfer_id,
+            server_id,
+            "download",
+            rpath.clone(),
+            preview_dest.to_string_lossy().into_owned(),
+            0,
+            proto.effective_label(),
+        );
+        let retry_spec = Some(TransferRetrySpec {
             server_id: server_id.into(),
             direction: "download".into(),
-            source_path: rpath.clone(),
-            dest_path: final_path.to_string_lossy().into_owned(),
-            bytes_transferred: 0,
-            total_bytes: 0,
-            status: "running".into(),
-            sha256: None,
-            error: None,
+            local_path: ldir.to_string_lossy().into_owned(),
+            remote_path: rpath.clone(),
+            protocol: proto,
+            conflict_policy: opts.conflict_policy,
+            preserve_timestamps: opts.preserve_timestamps,
+            is_bytes_upload: false,
+        });
+        let cancel_rx = self.queue.enqueue(info.clone(), retry_spec)?;
+        Ok((rpath, ldir, info, proto, cancel_rx))
+    }
+
+    pub async fn download_remote_with_opts(
+        &self,
+        server_id: &str,
+        remote_path: &str,
+        local_dir: &str,
+        opts: TransferOptions,
+    ) -> AppResult<TransferInfo> {
+        let (rpath, ldir, info, proto, cancel_rx) = self.prepare_remote_download(server_id, remote_path, local_dir, &opts)?;
+        self.run_queued_download(server_id, &rpath, &ldir, info, proto, opts, cancel_rx).await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn run_queued_download(
+        &self,
+        server_id: &str,
+        rpath: &str,
+        ldir: &Path,
+        info: TransferInfo,
+        proto: TransferProtocol,
+        opts: TransferOptions,
+        cancel_rx: oneshot::Receiver<CancelReason>,
+    ) -> AppResult<TransferInfo> {
+        let transfer_id = info.transfer_id.clone();
+        let start_epoch = self.current_epoch();
+        let mut guard = TransferSlotGuard::new(self.queue.clone(), transfer_id.clone(), None);
+        if let Err(e) = self.queue.acquire_slot(&transfer_id, server_id).await {
+            let st = if e.code == "sessionInterrupted" { "interrupted" } else { "cancelled" };
+            let _ = self.queue.finish(&transfer_id, st, FinishUpdate { error_code: Some(e.code.clone()), error: Some(e.message.clone()), ..Default::default() });
+            guard.disarm();
+            return Err(e);
+        }
+        if let Err(e) = self.verify_still_permitted(server_id, start_epoch, false) {
+            let _ = self.queue.finish(&transfer_id, "interrupted", FinishUpdate { error_code: Some(e.code.clone()), error: Some(e.message.clone()), ..Default::default() });
+            guard.disarm();
+            return Err(e);
+        }
+        let res = match self.resolve_verified(server_id, false).await {
+            Ok((binding, expected_hk, lease, auth_mode)) => match proto {
+                TransferProtocol::AutoSftp | TransferProtocol::SftpOnly => {
+                    match SftpClient::connect(&self.data_dir, &binding, &expected_hk, lease, auth_mode).await {
+                        Ok(client) => {
+                            run_sftp_download(client, rpath, ldir, &opts, &self.queue.limiter, cancel_rx, |tick| {
+                                self.queue.update_progress(
+                                    &transfer_id, tick.bytes, tick.total, tick.status,
+                                    Some(tick.files_completed), Some(tick.files_total), tick.partial_path,
+                                );
+                            })
+                            .await
+                        }
+                        Err(e) => Err(e),
+                    }
+                }
+                TransferProtocol::ModernScp | TransferProtocol::LegacyScp => {
+                    let legacy = proto == TransferProtocol::LegacyScp;
+                    let sq = rpath.replace('\'', "'\\''");
+                    let recursive = run_ssh(&binding, Some(&lease.path), &format!("if [ -d '{sq}' ]; then printf DIR; fi"), None, Duration::from_secs(8), 64)
+                        .await
+                        .is_ok_and(|o| o.host_key.as_deref() == Some(expected_hk.as_str()) && o.stdout.trim() == "DIR");
+                    let kbps = self.queue.limiter.limit_kbps();
+                    run_scp_download(
+                        &self.data_dir, &binding, &expected_hk, &lease, auth_mode, rpath, ldir,
+                        legacy, recursive, &opts, kbps, cancel_rx,
+                    )
+                    .await
+                }
+            },
+            Err(e) => Err(e),
         };
-        let cancel_rx = self.register(info, start_epoch, false)?;
-        let tmp_path = ldir.join(format!(".sshbay-dl-{}.tmp", Uuid::new_v4()));
-        let res = stream_download(
-            &binding,
-            &expected_hk,
-            &lease,
-            &rpath,
-            &tmp_path,
-            &final_path,
-            overwrite,
-            cancel_rx,
-            |bytes, total, status| self.update_bytes(&transfer_id, bytes, total, status),
-        )
-        .await;
+        guard.disarm();
         match res {
-            Ok((bytes, sha)) => Ok(self
-                .finish(&transfer_id, "completed", bytes, Some(sha), None)
-                .unwrap_or(TransferInfo {
-                    transfer_id,
-                    server_id: server_id.into(),
-                    direction: "download".into(),
-                    source_path: rpath,
-                    dest_path: final_path.to_string_lossy().into_owned(),
-                    bytes_transferred: bytes,
-                    total_bytes: bytes,
-                    status: "completed".into(),
-                    sha256: None,
-                    error: None,
-                })),
+            Ok(out) => Ok(self
+                .queue
+                .finish(
+                    &transfer_id,
+                    "completed",
+                    FinishUpdate {
+                        bytes: Some(out.bytes),
+                        total: Some(out.total),
+                        sha256: out.sha256,
+                        dest_override: Some(out.dest_path),
+                        files_completed: Some(out.files_completed),
+                        files_total: Some(out.files_total),
+                        symlinks_skipped: Some(out.symlinks_skipped),
+                        files_skipped: Some(out.files_skipped),
+                        ..Default::default()
+                    },
+                )
+                .unwrap_or(info)),
             Err(e) => {
-                let _ = std::fs::remove_file(&tmp_path);
-                let status = if e.code == "transferCancelled" { "cancelled" } else { "failed" };
-                let _ = self.finish(&transfer_id, status, 0, None, Some(e.message.clone()));
+                let st = if e.code == "transferCancelled" { "cancelled" } else if e.code == "sessionInterrupted" { "interrupted" } else { "failed" };
+                let _ = self.queue.finish(&transfer_id, st, FinishUpdate { error_code: Some(e.code.clone()), error: Some(e.message.clone()), ..Default::default() });
                 Err(e)
             }
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn transfer_manager_cleans_stale_stage_and_cancels_by_server_and_all() {
-        let dir = tempfile::tempdir().unwrap();
-        let stage = dir.path().join("upload-stage");
-        std::fs::create_dir_all(&stage).unwrap();
-        let orphan = stage.join("orphan.tmp");
-        std::fs::write(&orphan, b"stale").unwrap();
-
-        let store = Arc::new(Store::open(dir.path().join("control.sqlite3")).unwrap());
-        let p1 = store.add_server("S1", "s1").unwrap();
-        let p2 = store.add_server("S2", "s2").unwrap();
-        let (tx, _rx) = broadcast::channel(32);
-        let obs = Arc::new(ObservationManager::new(dir.path().to_path_buf(), store.clone(), tx.clone()));
-        let tm = TransferManager::new(dir.path().to_path_buf(), store, obs, tx);
-        assert!(!orphan.exists());
-
-        let ep = tm.current_epoch();
-        let rx1 = tm.register(TransferInfo {
-            transfer_id: "t1".into(), server_id: p1.id.clone(), direction: "upload".into(),
-            source_path: "a".into(), dest_path: "b".into(), bytes_transferred: 0, total_bytes: 100,
-            status: "running".into(), sha256: None, error: None,
-        }, ep, false).unwrap();
-        let _rx2 = tm.register(TransferInfo {
-            transfer_id: "t2".into(), server_id: p2.id.clone(), direction: "download".into(),
-            source_path: "c".into(), dest_path: "d".into(), bytes_transferred: 0, total_bytes: 200,
-            status: "running".into(), sha256: None, error: None,
-        }, ep, false).unwrap();
-        assert_eq!(tm.list().len(), 2);
-        tm.cancel_for_server(&p1.id);
-        assert_eq!(tm.list().len(), 1);
-        assert!(rx1.blocking_recv().is_ok());
-        tm.cancel_all();
-        assert!(tm.list().is_empty());
-        // Stale teardown epoch must refuse registration.
-        assert_eq!(
-            tm.register(TransferInfo {
-                transfer_id: "t3".into(), server_id: p2.id, direction: "download".into(),
-                source_path: "c".into(), dest_path: "d".into(), bytes_transferred: 0, total_bytes: 10,
-                status: "running".into(), sha256: None, error: None,
-            }, ep.wrapping_add(1), false).unwrap_err().code,
-            "sessionInterrupted"
-        );
     }
 }

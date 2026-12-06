@@ -4,6 +4,8 @@ import { api, errMsg } from "./app-actions";
 import * as appOps from "./app-ops";
 import { loadAssetsStateOp, loadSchemaBackupsOp } from "./asset-ops";
 import { renderSidebar, renderTopbar, type ThemePref, type ViewId } from "./chrome";
+import { commanderApi } from "./commander-api";
+import type { TransferProtocolChoice } from "./commander-types";
 import { setTimezonePref } from "./dom";
 import { hydrateCustomLocalesFromMap, setLocale } from "./i18n";
 import { parseThemePref } from "./layout-prefs";
@@ -12,11 +14,13 @@ import type { CommandSnippet, LiveServerSnapshot, ServerProfile } from "./types"
 import type { UiExtensionHost } from "./ui-extensions";
 import type { RouterContext } from "./view-context";
 import { openHelpModal } from "./views/help-panel";
+import { hydrateTransfersList, mountTransferDock } from "./views/transfer-dock";
 
 export interface ChromeRenderHost {
   ctx: RouterContext;
   sidebar: HTMLElement;
   topbar: HTMLElement;
+  dockSlot?: HTMLElement;
   snap: LiveServerSnapshot | null;
   runtimeMode: "desktop" | "browser";
   resolvedTheme: "dark" | "light";
@@ -86,6 +90,39 @@ export function renderAppChrome(host: ChromeRenderHost): void {
   };
   renderSidebar(host.sidebar, chromeState, chromeCb);
   renderTopbar(host.topbar, chromeState, chromeCb);
+  if (host.dockSlot) {
+    renderAppTransferDock(host.dockSlot, ctx, host.onFlash);
+  }
+}
+
+export function renderAppTransferDock(
+  dockSlot: HTMLElement,
+  ctx: RouterContext,
+  onFlash: (tone: "ok" | "err" | "warn", text: string, err?: unknown) => void,
+): void {
+  mountTransferDock(dockSlot, ctx, {
+    onChanged: () => renderAppTransferDock(dockSlot, ctx, onFlash),
+    onFlash,
+  });
+}
+
+export function buildTerminalTransferHooks(
+  ctx: RouterContext,
+  onOpenInCommander: (serverId: string, remoteDir: string) => void,
+) {
+  const findSnap = (sid: string) =>
+    ctx.detail?.snapshot.profile.id === sid ? ctx.detail.snapshot : ctx.fleet.find((s) => s.profile.id === sid);
+  return {
+    canUpload: (sid: string) => {
+      const snap = findSnap(sid);
+      return Boolean(snap && snap.connection.state === "connected" && snap.profile.access.interactiveShell);
+    },
+    hasShellPermission: (sid: string) => Boolean(findSnap(sid)?.profile.access.interactiveShell),
+    getDefaultRemoteDir: (sid: string) => findSnap(sid)?.profile.sshOptions?.defaultRemoteDir,
+    getServerProtocol: (sid: string): TransferProtocolChoice | undefined =>
+      ctx.serverTransferProtocols[sid] as TransferProtocolChoice | undefined,
+    onOpenInCommander,
+  };
 }
 
 export async function loadAppSettings(ctx: RouterContext): Promise<void> {
@@ -125,7 +162,7 @@ export async function loadAppWorkspacePrefs(
   ctx: RouterContext,
   onSnippets: (snippets: CommandSnippet[]) => void,
 ): Promise<void> {
-  const [snips, thresh, tags, tuns, ids, authModes, transferProtos] = await Promise.allSettled([
+  const [snips, thresh, tags, tuns, ids, authModes, transferProtos, transfers, trSettings] = await Promise.allSettled([
     api.listSnippets(),
     api.getThresholds(),
     api.listTags(),
@@ -133,6 +170,8 @@ export async function loadAppWorkspacePrefs(
     api.listIdentityProfiles(),
     api.getServerAuthModes(),
     api.getServerTransferProtocols(),
+    commanderApi.listTransfers(),
+    commanderApi.getTransferSettings(),
     loadRdpStateOp(ctx),
     loadAssetsStateOp(ctx),
   ]);
@@ -146,6 +185,12 @@ export async function loadAppWorkspacePrefs(
   }
   if (transferProtos.status === "fulfilled" && transferProtos.value && typeof transferProtos.value === "object") {
     ctx.serverTransferProtocols = transferProtos.value;
+  }
+  if (transfers.status === "fulfilled" && Array.isArray(transfers.value)) {
+    hydrateTransfersList(ctx, transfers.value);
+  }
+  if (trSettings.status === "fulfilled" && trSettings.value && typeof trSettings.value === "object") {
+    ctx.commanderState.transferSettings = trSettings.value;
   }
 }
 

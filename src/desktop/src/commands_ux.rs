@@ -25,6 +25,8 @@ pub async fn dispatch_ux(state: Arc<AppState>, cmd: &str, args: Value) -> Option
         "generate_local_ssh_key" => Some(handle_generate_local_ssh_key(args).await),
         "prepare_ssh_key_authorization" => Some(handle_prepare_ssh_key_authorization(args)),
         "authorize_ssh_key_in_terminal" => Some(handle_authorize_ssh_key_in_terminal(&state, args).await),
+        "launch_console_scp_transfer" => Some(handle_launch_console_scp(&state, args).await),
+        "confirm_close_with_active_transfers" => Some(handle_confirm_close_transfers(&state)),
         _ => None,
     }
 }
@@ -153,6 +155,49 @@ async fn handle_authorize_ssh_key_in_terminal(state: &AppState, args: Value) -> 
     )
     .await?;
     Ok(serde_json::to_value(res).unwrap_or(Value::Null))
+}
+
+async fn handle_launch_console_scp(state: &AppState, args: Value) -> AppResult<Value> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Input {
+        server_id: String,
+        direction: String,
+        local_path: String,
+        remote_path: String,
+        protocol: Option<String>,
+    }
+    let input: Input = parse_args(args)?;
+    let proto = match input.protocol.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(raw) => crate::transfer_types::TransferProtocol::parse(raw)?,
+        None => {
+            let pref = crate::ssh_auth::get_server_transfer_protocol(state.store.db_path(), &input.server_id).unwrap_or_default();
+            crate::transfer_types::TransferProtocol::from_pref(pref)
+        }
+    };
+    let res = crate::scp_provider::launch_console_scp_transfer(
+        &state.data_dir,
+        &state.store,
+        &input.server_id,
+        &input.direction,
+        &input.local_path,
+        &input.remote_path,
+        proto,
+    )
+    .await?;
+    Ok(serde_json::to_value(res).unwrap_or(Value::Null))
+}
+
+fn handle_confirm_close_transfers(state: &AppState) -> AppResult<Value> {
+    state.transfers.confirm_close();
+    state.transfers.cancel_all();
+    if let Some(app) = state.app_handle.get() {
+        use tauri::Manager;
+        if let Some(win) = app.get_webview_window("main") {
+            let _ = win.close();
+        }
+    }
+    Ok(json!({ "closing": true }))
 }
 
 fn parse_args<T: for<'de> Deserialize<'de>>(args: Value) -> AppResult<T> {

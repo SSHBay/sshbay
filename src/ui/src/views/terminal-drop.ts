@@ -1,14 +1,21 @@
-/** OS-11 Terminal Drag-and-Drop File Upload into Remote Directory with global drop navigation guard. */
+/**
+ * OS-11 / WP-03A Terminal Drag-and-Drop controller, streaming OSC 7 CWD parser,
+ * native Tauri v2 Explorer drop registration (`dnd-bridge.ts`), and global drop navigation guard.
+ */
 
-import { errMsg } from "../app-actions";
-import { commanderApi, fileToBase64 } from "../commander-api";
-import { formatShortBytes } from "../commander-types";
-import { el, icon, showManagedModal } from "../dom";
-import { t } from "../i18n";
+import type { TransferProtocolChoice } from "../commander-types";
+import { registerDropZone } from "../dnd-bridge";
 import type { TerminalSessionInfo } from "../types";
+import { openTerminalDropUploadModalView } from "./terminal-drop-modal";
 
 const lastTargetDirByServer = new Map<string, string>();
+const osc7DirBySession = new Map<string, string>();
+const osc7TailBySession = new Map<string, string>();
+const osc7DecoderBySession = new Map<string, TextDecoder>();
 let dropGuardInstalled = false;
+
+const UNSAFE_OSC7_CHARS = /[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/;
+const OSC7_RE = /\x1b\]7;file:\/\/[^/\x07\x1b]{0,256}(\/[^\x07\x1b]{0,2048})(?:\x07|\x1b\\)/g;
 
 /** Prevents accidental full-webview file navigation when files are dragged/dropped outside drop targets. */
 export function installGlobalDropGuard(): void {
@@ -22,26 +29,106 @@ export function installGlobalDropGuard(): void {
   });
 }
 
-function defaultRemoteDir(info: TerminalSessionInfo): string {
+function decodeBase64Stream(sessionId: string, base64: string): string {
+  try {
+    const bin = atob(base64);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    let dec = osc7DecoderBySession.get(sessionId);
+    if (!dec) {
+      dec = new TextDecoder("utf-8", { fatal: false });
+      osc7DecoderBySession.set(sessionId, dec);
+    }
+    return dec.decode(bytes, { stream: true });
+  } catch {
+    return "";
+  }
+}
+
+function extractTrailingOsc7Prefix(unprocessed: string): string {
+  const escIdx = unprocessed.lastIndexOf("\x1b");
+  if (escIdx < 0) return "";
+  const cand = unprocessed.slice(escIdx);
+  if (cand.length > 2048) return "";
+  if (cand === "\x1b" || cand === "\x1b]" || cand === "\x1b]7" || cand.startsWith("\x1b]7;")) {
+    return cand;
+  }
+  return "";
+}
+
+/**
+ * Passively scans terminal output for OSC 7 (`ESC ] 7 ; file://<host><path> BEL|ST`) working directory
+ * announcements across split UTF-8 and escape-sequence chunks. Rejects `..`, C0/C1, and bidi controls.
+ */
+export function recordTerminalOutputOsc7(sessionId: string, base64: string): void {
+  const chunk = decodeBase64Stream(sessionId, base64);
+  if (!chunk) return;
+  const combined = (osc7TailBySession.get(sessionId) ?? "") + chunk;
+  OSC7_RE.lastIndex = 0;
+  let match: RegExpExecArray | null = null;
+  let latest: string | null = null;
+  let lastEnd = 0;
+  while ((match = OSC7_RE.exec(combined)) !== null) {
+    lastEnd = OSC7_RE.lastIndex;
+    const rawPath = match[1];
+    if (!rawPath || rawPath.length > 2048) continue;
+    try {
+      const decoded = decodeURIComponent(rawPath);
+      const segs = decoded.split("/");
+      if (
+        decoded.startsWith("/") &&
+        !UNSAFE_OSC7_CHARS.test(decoded) &&
+        !segs.some((s) => s === ".." || s === ".")
+      ) {
+        latest = decoded.length > 1 ? decoded.replace(/\/+$/, "") : "/";
+      }
+    } catch {
+      /* ignore malformed percent encoding */
+    }
+  }
+  if (latest) {
+    osc7DirBySession.set(sessionId, latest);
+  }
+  const trailing = extractTrailingOsc7Prefix(combined.slice(lastEnd));
+  if (trailing) {
+    osc7TailBySession.set(sessionId, trailing);
+  } else {
+    osc7TailBySession.delete(sessionId);
+  }
+}
+
+export function getTerminalOsc7Dir(sessionId: string): string | undefined {
+  return osc7DirBySession.get(sessionId);
+}
+
+export function clearTerminalOsc7(sessionId: string): void {
+  osc7DirBySession.delete(sessionId);
+  osc7TailBySession.delete(sessionId);
+  osc7DecoderBySession.delete(sessionId);
+}
+
+function defaultRemoteDir(info: TerminalSessionInfo, configuredDefault?: string | null): string {
+  // Prioritize live OSC 7 terminal CWD over static configuredDefault, while honoring explicit prior choice.
   const prev = lastTargetDirByServer.get(info.serverId);
   if (prev) return prev;
+  const osc = getTerminalOsc7Dir(info.sessionId);
+  if (osc) return osc;
+  const cfg = configuredDefault?.trim();
+  if (cfg && (cfg.startsWith("/") || /^[A-Za-z]:[\\/]/.test(cfg))) return cfg;
   const acct = info.account.trim();
   if (!acct || acct === "root") return "/root";
   return `/home/${acct}`;
 }
 
-function resolveRemoteDirInput(raw: string, info: TerminalSessionInfo): string {
-  const trimmed = raw.trim();
-  const home = !info.account || info.account === "root" ? "/root" : `/home/${info.account}`;
-  if (trimmed === "~") return home;
-  if (trimmed.startsWith("~/")) return `${home}/${trimmed.slice(2)}`;
-  return trimmed;
-}
-
 export interface TerminalDropOptions {
   isProd: (serverId: string) => boolean;
   canUpload: (serverId: string) => boolean;
-  isLinux?: (serverId: string) => boolean;
+  hasShellPermission?: (serverId: string) => boolean;
+  isDesktop?: () => boolean;
+  getDefaultRemoteDir?: (serverId: string) => string | null | undefined;
+  getServerProtocol?: (serverId: string) => TransferProtocolChoice | undefined;
+  onAuthorizeKey?: (session: TerminalSessionInfo) => void;
+  onOpenInCommander?: (serverId: string, remoteDir: string) => void;
   onFlash: (tone: "ok" | "err" | "warn", text: string, err?: unknown) => void;
 }
 
@@ -49,7 +136,48 @@ export function attachTerminalFileDrop(
   shell: HTMLElement,
   info: TerminalSessionInfo,
   opts: TerminalDropOptions,
-): void {
+): () => void {
+  const zoneId = `terminal-${info.sessionId}`;
+  shell.setAttribute("data-drop-zone", zoneId);
+
+  const openModal = (payload: { files?: File[]; localPaths?: string[] }) => {
+    const bgConnected = opts.canUpload(info.serverId);
+    const hasShell = opts.hasShellPermission ? opts.hasShellPermission(info.serverId) : bgConnected;
+    const allowInteractiveFlow = Boolean(info.interactiveAuth && hasShell);
+    if (!bgConnected && !allowInteractiveFlow) {
+      opts.onFlash(
+        "err",
+        "Interactive shell access and an active server connection are required to upload dropped files.",
+        { code: "shellDenied" },
+      );
+      return;
+    }
+    openTerminalDropUploadModalView({
+      info,
+      files: payload.files,
+      localPaths: payload.localPaths,
+      initialRemoteDir: defaultRemoteDir(info, opts.getDefaultRemoteDir?.(info.serverId)),
+      initialProtocol: opts.getServerProtocol?.(info.serverId),
+      isProd: opts.isProd(info.serverId),
+      isDesktop: opts.isDesktop ? opts.isDesktop() : true,
+      isBackgroundConnected: bgConnected,
+      onRememberDir: (sid, dir) => lastTargetDirByServer.set(sid, dir),
+      onFlash: opts.onFlash,
+      onAuthorizeKey: opts.onAuthorizeKey,
+      onOpenInCommander: opts.onOpenInCommander,
+    });
+  };
+
+  const disposeNative = registerDropZone(zoneId, {
+    onHoverChange: (active) => {
+      shell.classList.toggle("cmd-drop-target", active);
+    },
+    onDrop: ({ paths }) => {
+      shell.classList.remove("cmd-drop-target");
+      if (paths.length > 0) openModal({ localPaths: paths });
+    },
+  });
+
   shell.addEventListener("dragover", (ev) => {
     if (!ev.dataTransfer?.types?.includes("Files")) return;
     ev.preventDefault();
@@ -66,109 +194,8 @@ export function attachTerminalFileDrop(
     ev.preventDefault();
     ev.stopPropagation();
     shell.classList.remove("cmd-drop-target");
-    if (opts.isLinux && !opts.isLinux(info.serverId)) {
-      opts.onFlash("err", t("err.platform.why"), { code: "unsupportedPlatform" });
-      return;
-    }
-    if (!opts.canUpload(info.serverId)) {
-      opts.onFlash("err", "Interactive shell access and an active server connection are required to upload dropped files.", { code: "shellDenied" });
-      return;
-    }
-    openTerminalDropUploadModal(info, Array.from(files), opts.isProd(info.serverId), opts.onFlash);
+    openModal({ files: Array.from(files) });
   });
-}
 
-export function openTerminalDropUploadModal(
-  info: TerminalSessionInfo,
-  files: File[],
-  isProd: boolean,
-  onFlash: (tone: "ok" | "err" | "warn", text: string, err?: unknown) => void,
-): void {
-  let closeModal = () => {};
-  const dirIn = el("input", {
-    className: "input",
-    value: defaultRemoteDir(info),
-    "aria-label": t("term.dropTargetDir"),
-    placeholder: "/home/ops",
-    required: true,
-  });
-  const overwriteCb = el("input", { type: "checkbox", checked: false });
-  const errBox = el("div", { className: "banner err", role: "alert", hidden: true });
-  const uploadBtn = el(
-    "button",
-    { type: "submit", className: isProd ? "btn danger sm" : "btn primary sm" },
-    isProd ? t("term.dropUploadProdBtn") : t("term.dropUploadBtn"),
-  );
-
-  const fileList = files
-    .slice(0, 12)
-    .map((f) => `${f.name} (${formatShortBytes(f.size)})`)
-    .join("\n") + (files.length > 12 ? `\n... +${files.length - 12} more` : "");
-
-  const form = el(
-    "form",
-    {
-      onSubmit: async (ev: Event) => {
-        ev.preventDefault();
-        const destDir = resolveRemoteDirInput(dirIn.value, info);
-        if (!destDir.startsWith("/")) {
-          errBox.textContent = "Enter an absolute Unix target directory starting with '/' or '~'.";
-          errBox.hidden = false;
-          return;
-        }
-        uploadBtn.disabled = true;
-        errBox.hidden = true;
-        lastTargetDirByServer.set(info.serverId, destDir);
-        let uploaded = 0;
-        let lastSha = "";
-        try {
-          for (const file of files) {
-            const b64 = await fileToBase64(file);
-            const tr = await commanderApi.uploadBytes(info.serverId, destDir, file.name, b64, overwriteCb.checked);
-            uploaded += 1;
-            lastSha = tr.sha256?.slice(0, 12) ?? "verified";
-          }
-          closeModal();
-          onFlash("ok", `Uploaded ${uploaded} file(s) to ${destDir} (SHA-256 ${lastSha}).`);
-        } catch (err) {
-          errBox.textContent = errMsg(err);
-          errBox.hidden = false;
-          onFlash("err", errMsg(err), err);
-        } finally {
-          uploadBtn.disabled = false;
-        }
-      },
-    },
-    el(
-      "div",
-      { className: "modal-body" },
-      isProd ? el("div", { className: "banner warn", role: "alert" }, t("term.dropProdWarn")) : null,
-      el("p", { className: "muted" }, `Host: ${info.displayName} (${info.account}@${info.endpoint})`),
-      el("pre", { className: "command-box" }, fileList),
-      el("label", { className: "field" }, t("term.dropTargetDir"), dirIn),
-      el("label", { className: "check-item" }, overwriteCb, t("term.dropOverwrite")),
-      errBox,
-    ),
-    el(
-      "div",
-      { className: "modal-foot" },
-      el("button", { type: "button", className: "btn sm", onClick: () => closeModal() }, t("common.cancel")),
-      uploadBtn,
-    ),
-  );
-
-  const dialog = el(
-    "dialog",
-    { className: "modal", "aria-label": t("term.dropTitle") },
-    el(
-      "div",
-      { className: "modal-head" },
-      el("h3", null, `${t("term.dropTitle")} (${files.length})`),
-      el("button", { type: "button", className: "icon-btn", "aria-label": t("common.close"), onClick: () => closeModal() }, icon("close", 16)),
-    ),
-    form,
-  );
-  closeModal = showManagedModal(dialog);
-  dirIn.focus();
-  dirIn.select();
+  return disposeNative;
 }

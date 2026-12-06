@@ -129,3 +129,64 @@ progress.slot-progress:indeterminate {
   padding: 10px 12px; border-radius: 8px; border: 1px solid var(--border);
   background: var(--bg-elevated); color: var(--ink); display: flex; flex-direction: column; gap: 8px;
 }
+
+/* WP-03A: Persistent collapsible Transfer Dock */
+.transfer-dock {
+  border-top: 1px solid var(--border);
+  background: var(--bg-elevated);
+  padding: 8px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.transfer-dock-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.transfer-dock-cap-lbl {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--ink-secondary);
+}
+.transfer-dock-select {
+  min-height: 26px;
+  padding: 2px 8px;
+  font-size: 12px;
+}
+.transfer-dock-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 180px;
+  overflow-y: auto;
+}
+.transfer-dock-row {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 6px 10px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--surface);
+}
+.transfer-dock-row-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.transfer-dock-name {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ink);
+}
+.transfer-dock-err {
+  font-size: 12px;
+  color: var(--err);
+}

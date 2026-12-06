@@ -1,7 +1,15 @@
 import type { CommanderEntry, CommanderPaneState, CommanderTab, PaneMode, PaneSide } from "../commander-types";
 import { activeTab, formatShortBytes } from "../commander-types";
+import { registerDropZone } from "../dnd-bridge";
 import { el, formatTimestamp, icon, statusPill } from "../dom";
 import { t } from "../i18n";
+
+const paneDropDisposers = new Map<PaneSide, () => void>();
+
+export function disposeCommanderDropZones(): void {
+  for (const fn of paneDropDisposers.values()) fn();
+  paneDropDisposers.clear();
+}
 
 export interface PaneCallbacks {
   onFocusSide: (side: PaneSide) => void;
@@ -20,6 +28,7 @@ export interface PaneCallbacks {
   onOpenHotlist: (side: PaneSide) => void;
   onDropInternal: (fromSide: PaneSide, toSide: PaneSide, paths: string[]) => void;
   onDropExternalFiles: (toSide: PaneSide, files: FileList) => void;
+  onDropNativePaths?: (toSide: PaneSide, paths: string[]) => void;
 }
 
 export function visibleEntries(tab: CommanderTab): CommanderEntry[] {
@@ -39,6 +48,18 @@ export function visibleEntries(tab: CommanderTab): CommanderEntry[] {
 function buildBreadcrumbs(mode: PaneMode, path: string): { label: string; path: string }[] {
   if (!path) return [];
   if (mode === "remote") {
+    const winRemote = /^\/([A-Za-z]:)(?:\/(.*))?$/.exec(path);
+    if (winRemote) {
+      const driveRoot = `/${winRemote[1]}/`;
+      const rest = (winRemote[2] ?? "").split("/").filter(Boolean);
+      const out = [{ label: winRemote[1]!, path: driveRoot }];
+      let acc = driveRoot.slice(0, -1);
+      for (const part of rest) {
+        acc += `/${part}`;
+        out.push({ label: part, path: acc });
+      }
+      return out;
+    }
     const parts = path.split("/").filter(Boolean);
     const out = [{ label: "/", path: "/" }];
     let acc = "";
@@ -47,6 +68,19 @@ function buildBreadcrumbs(mode: PaneMode, path: string): { label: string; path: 
       out.push({ label: part, path: acc });
     }
     return out;
+  }
+  if (/^\\\\wsl\.localhost\\/i.test(path)) {
+    const parts = path.replace(/^\\\\/, "").split(/[\\/]+/).filter(Boolean);
+    if (parts.length >= 2) {
+      const root = `\\\\${parts[0]}\\${parts[1]}`;
+      const out = [{ label: root, path: root }];
+      let acc = root;
+      for (const part of parts.slice(2)) {
+        acc += `\\${part}`;
+        out.push({ label: part, path: acc });
+      }
+      return out;
+    }
   }
   if (/^[A-Za-z]:/.test(path)) {
     const drive = path.slice(0, 2) + "\\";
@@ -302,12 +336,14 @@ export function renderCommanderPane(
     },
   });
 
+  const zoneId = `commander-${side}`;
   const paneSection = el(
     "section",
     {
       className: isActive ? "card cmd-pane cmd-pane-active" : "card cmd-pane",
       "data-pane-side": side,
       "data-pane-mode": tab.mode,
+      "data-drop-zone": zoneId,
       onClick: () => cb.onFocusSide(side),
       onDragover: (ev: DragEvent) => {
         ev.preventDefault();
@@ -349,6 +385,20 @@ export function renderCommanderPane(
     tab.truncated ? el("div", { className: "banner warn", role: "note" }, t("files.truncated")) : null,
     tableHost,
     footHost,
+  );
+
+  paneDropDisposers.get(side)?.();
+  paneDropDisposers.set(
+    side,
+    registerDropZone(zoneId, {
+      onHoverChange: (active) => {
+        paneSection.classList.toggle("cmd-drop-target", active);
+      },
+      onDrop: ({ paths }) => {
+        paneSection.classList.remove("cmd-drop-target");
+        if (paths.length > 0) cb.onDropNativePaths?.(side, paths);
+      },
+    }),
   );
 
   return paneSection;

@@ -1,6 +1,7 @@
 /** Pure RPC error-code -> actionable "Why?" / "What to do" rule catalog (`UX-08` / `UX-09`). */
 
 import { APT_BLOCKER_RULES } from "./error-rules-apt";
+import { TRANSFER_RULES } from "./error-rules-transfer";
 import { type GuidanceRule, WP1B_RULES } from "./error-rules-wp1b";
 import { t } from "./i18n";
 import { RpcError } from "./ipc";
@@ -153,6 +154,7 @@ const RULES: readonly GuidanceRule[] = [
   },
   ...WP1B_RULES,
   ...APT_BLOCKER_RULES,
+  ...TRANSFER_RULES,
 ];
 
 export function extractErrorCode(err: unknown): string | undefined {

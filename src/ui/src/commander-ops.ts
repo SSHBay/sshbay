@@ -12,6 +12,7 @@ import {
   type TransferInfo,
 } from "./commander-types";
 import { RpcError } from "./ipc";
+import { t } from "./i18n";
 import {
   openDeleteConfirmModal,
   openHotlistModal,
@@ -66,7 +67,7 @@ export async function loadTab(host: CommanderHost, side: PaneSide, pathOverride?
         tab.entries = [];
         return;
       }
-      const listed = await commanderApi.listRemote(host.serverId, targetPath || "/etc");
+      const listed = await commanderApi.listRemote(host.serverId, targetPath || "~");
       tab.path = listed.path;
       tab.parent = listed.parent;
       tab.homeDir = listed.homeDir ?? tab.homeDir;
@@ -95,7 +96,7 @@ export async function initCommanderIfNeeded(host: CommanderHost): Promise<void> 
   const needLeft = !activeTab(host.state.left).path;
   if (host.connected) {
     host.state.initializedServerId = host.serverId;
-    const startDir = host.defaultRemoteDir?.trim() || "/etc";
+    const startDir = host.defaultRemoteDir?.trim() || "~";
     await Promise.all([
       needLeft ? loadTab(host, "left") : Promise.resolve(),
       loadTab(host, "right", startDir),
@@ -229,29 +230,27 @@ export async function transferEntriesOp(
   for (const item of items) {
     try {
       if (srcTab.mode === "local" && dstTab.mode === "remote") {
-        if (item.kind === "dir") {
-          host.flash("warn", `Skipped folder "${item.name}" (upload regular files or create the remote folder first).`);
-          continue;
-        }
         const tr = await runWithOverwritePrompt(
           (ow) => commanderApi.upload(host.serverId, item.path, dstTab.path, ow),
           item.name, dstTab.path, true, host.isProd,
         );
         if (!tr) continue;
-        if (move) await commanderApi.localDelete(item.path);
+        const skipped = (tr.symlinksSkipped ?? 0) + (tr.filesSkipped ?? 0);
+        const completeAll = tr.status === "completed" && skipped === 0 && (tr.filesTotal == null || tr.filesCompleted === tr.filesTotal);
+        if (move && completeAll) await commanderApi.localDelete(item.path);
+        else if (move && skipped > 0) host.flash("warn", t("cmd.moveSkippedKept", { name: item.name, skipped: String(skipped) }));
         doneCount += 1;
         host.flash("ok", `Uploaded ${item.name} (SHA-256 ${tr.sha256?.slice(0, 12) ?? "verified"}).`);
       } else if (srcTab.mode === "remote" && dstTab.mode === "local") {
-        if (item.kind === "dir") {
-          host.flash("warn", `Skipped folder "${item.name}" (download regular files directly).`);
-          continue;
-        }
         const tr = await runWithOverwritePrompt(
           (ow) => commanderApi.download(host.serverId, item.path, dstTab.path, ow),
           item.name, dstTab.path, false, host.isProd,
         );
         if (!tr) continue;
-        if (move) await commanderApi.remoteDelete(host.serverId, item.path);
+        const skipped = (tr.symlinksSkipped ?? 0) + (tr.filesSkipped ?? 0);
+        const completeAll = tr.status === "completed" && skipped === 0 && (tr.filesTotal == null || tr.filesCompleted === tr.filesTotal);
+        if (move && completeAll) await commanderApi.remoteDelete(host.serverId, item.path);
+        else if (move && skipped > 0) host.flash("warn", t("cmd.moveSkippedKept", { name: item.name, skipped: String(skipped) }));
         doneCount += 1;
         host.flash("ok", `Downloaded ${item.name} to ${dstTab.path} (SHA-256 ${tr.sha256?.slice(0, 12) ?? "verified"}).`);
       } else if (srcTab.mode === "remote" && dstTab.mode === "remote") {
@@ -309,6 +308,42 @@ export async function dropExternalFilesOp(host: CommanderHost, toSide: PaneSide,
     }
   }
   if (uploaded > 0) await loadTab(host, toSide);
+}
+
+export async function dropNativePathsOp(host: CommanderHost, toSide: PaneSide, paths: string[]): Promise<void> {
+  const dstTab = activeTab(getPane(host.state, toSide));
+  if (!dstTab.path) {
+    host.flash("warn", "Open a destination directory in this pane first.");
+    return;
+  }
+  if (dstTab.mode === "remote" && !requireRemoteWrite(host)) return;
+  let done = 0;
+  for (const rawPath of paths) {
+    const clean = rawPath.replace(/[\\/]+$/, "");
+    const idx = Math.max(clean.lastIndexOf("/"), clean.lastIndexOf("\\"));
+    const itemName = idx >= 0 ? clean.slice(idx + 1) || clean : clean;
+    try {
+      if (dstTab.mode === "remote") {
+        const tr = await runWithOverwritePrompt(
+          (ow) => commanderApi.upload(host.serverId, rawPath, dstTab.path, ow),
+          itemName, dstTab.path, true, host.isProd,
+        );
+        if (!tr) continue;
+        done += 1;
+        host.flash("ok", `Uploaded ${itemName} via drag-and-drop (SHA-256 ${tr.sha256?.slice(0, 12) ?? "verified"}).`);
+      } else {
+        const res = await runWithOverwritePrompt(
+          (ow) => commanderApi.localCopy(rawPath, dstTab.path, ow),
+          itemName, dstTab.path, false, host.isProd,
+        );
+        if (!res) continue;
+        done += 1;
+      }
+    } catch (err) {
+      host.flash("err", errMsg(err), err);
+    }
+  }
+  if (done > 0) await loadTab(host, toSide);
 }
 
 export function mkdirOp(host: CommanderHost, side: PaneSide): void {
@@ -413,16 +448,34 @@ export function switchModeOp(host: CommanderHost, side: PaneSide, mode: PaneMode
   const tab = activeTab(getPane(host.state, side));
   if (tab.mode === mode) return;
   tab.mode = mode;
-  tab.path = mode === "remote" ? "/etc" : "";
+  tab.path = mode === "remote" ? "~" : "";
   tab.entries = [];
   tab.selected = [];
   void loadTab(host, side);
 }
 
+const progressListeners = new Set<(ev: TransferInfo) => void>();
+
+export function subscribeTransferProgress(fn: (ev: TransferInfo) => void): () => void {
+  progressListeners.add(fn);
+  return () => { progressListeners.delete(fn); };
+}
+
+export function isActiveTransferStatus(status: string): boolean {
+  return status === "queued" || status === "running" || status === "verifying";
+}
+
 export function handleTransferProgress(state: CommanderState, ev: TransferInfo): void {
-  if (ev.status === "completed" || ev.status === "cancelled" || ev.status === "failed") {
-    delete state.transfers[ev.transferId];
-  } else {
-    state.transfers[ev.transferId] = ev;
+  state.transfers[ev.transferId] = ev;
+  const keys = Object.keys(state.transfers);
+  if (keys.length > 50) {
+    for (const id of keys) {
+      if (Object.keys(state.transfers).length <= 50) break;
+      const item = state.transfers[id];
+      if (item && !isActiveTransferStatus(item.status) && id !== ev.transferId) {
+        delete state.transfers[id];
+      }
+    }
   }
+  for (const fn of progressListeners) fn(ev);
 }

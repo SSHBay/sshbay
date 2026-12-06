@@ -268,7 +268,7 @@ where
     Ok((received, local_sha))
 }
 
-fn finalize_download_file(tmp_path: &Path, final_path: &Path, overwrite: bool) -> AppResult<()> {
+pub(crate) fn finalize_download_file(tmp_path: &Path, final_path: &Path, overwrite: bool) -> AppResult<()> {
     if overwrite {
         if let Ok(meta) = std::fs::symlink_metadata(final_path) {
             if meta.is_dir() && !crate::commander_local_guard::is_local_link_or_reparse(&meta) {

@@ -203,7 +203,11 @@ impl AppState {
         self.terminals.close_all();
         self.rdp.stop_all(reason);
         self.tunnels.stop_all();
-        self.transfers.cancel_all();
+        if reason == "power-locked" || reason == "system-suspend" {
+            self.transfers.interrupt_all_for_lock();
+        } else {
+            self.transfers.cancel_all();
+        }
         self.log_streams.stop_all();
         self.observations.disconnect_all();
         self.actions.cancel_all_reconcilers();

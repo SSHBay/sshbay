@@ -89,6 +89,67 @@ pub struct TransferInfo {
     pub sha256: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_code: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub protocol_used: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speed_bytes_per_sec: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub eta_seconds: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub files_completed: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub files_total: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub symlinks_skipped: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub files_skipped: Option<u64>,
+    #[serde(default)]
+    pub resumable: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub partial_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finished_at: Option<String>,
+}
+
+impl TransferInfo {
+    pub fn new_queued(
+        transfer_id: String,
+        server_id: &str,
+        direction: &str,
+        source_path: String,
+        dest_path: String,
+        total_bytes: u64,
+        protocol_used: &str,
+    ) -> Self {
+        Self {
+            transfer_id,
+            server_id: server_id.into(),
+            direction: direction.into(),
+            source_path,
+            dest_path,
+            bytes_transferred: 0,
+            total_bytes,
+            status: "queued".into(),
+            sha256: None,
+            error: None,
+            error_code: None,
+            protocol_used: Some(protocol_used.into()),
+            speed_bytes_per_sec: None,
+            eta_seconds: None,
+            files_completed: Some(0),
+            files_total: Some(1),
+            symlinks_skipped: None,
+            files_skipped: None,
+            resumable: false,
+            partial_path: None,
+            started_at: None,
+            finished_at: None,
+        }
+    }
 }
 
 pub fn format_hex_dump(bytes: &[u8]) -> String {
@@ -275,10 +336,21 @@ pub fn validate_local_disk_path(raw: &str) -> AppResult<PathBuf> {
         use std::path::Prefix;
         match p.components().next() {
             Some(Component::Prefix(pref)) if matches!(pref.kind(), Prefix::Disk(_)) => {}
+            Some(Component::Prefix(pref)) => match pref.kind() {
+                Prefix::UNC(server, share)
+                    if server.to_string_lossy().eq_ignore_ascii_case("wsl.localhost")
+                        && is_valid_wsl_distro(&share.to_string_lossy()) => {}
+                _ => {
+                    return Err(AppError::bad_request(
+                        "invalidPath",
+                        "Only local drive paths and \\\\wsl.localhost\\<distro> paths are allowed (SMB/UNC, verbatim, and device paths are blocked).",
+                    ));
+                }
+            },
             _ => {
                 return Err(AppError::bad_request(
                     "invalidPath",
-                    "Only local drive paths are allowed (UNC, verbatim, and device paths are blocked).",
+                    "Only local drive paths and \\\\wsl.localhost\\<distro> paths are allowed (SMB/UNC, verbatim, and device paths are blocked).",
                 ));
             }
         }
@@ -309,8 +381,36 @@ pub fn validate_local_disk_path(raw: &str) -> AppResult<PathBuf> {
     Ok(p)
 }
 
+#[cfg(windows)]
+pub fn is_valid_wsl_distro(distro: &str) -> bool {
+    !distro.is_empty()
+        && distro.len() <= 64
+        && distro != "."
+        && distro != ".."
+        && distro
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+}
+
 pub fn validate_local_transfer_path(raw: &str) -> AppResult<PathBuf> {
     validate_local_disk_path(raw)
+}
+
+/// Re-resolves a live session's binding for a platform-agnostic SSH transfer call (SFTP/SCP).
+pub async fn verified_fresh_transfer_binding(
+    observations: &ObservationManager,
+    server_id: &str,
+) -> AppResult<(SshAliasBinding, VerifiedTarget)> {
+    let (binding, target, _) = observations.verified_binding(server_id)?;
+    let fresh = resolve_binding(&binding).await?;
+    if fresh.account != target.account || fresh.endpoint() != target.endpoint {
+        return Err(AppError::conflict(
+            "configurationDrift",
+            "OpenSSH alias configuration changed.",
+        ));
+    }
+    crate::asset_query::require_ssh_transfer_server(observations.store.db_path(), server_id, "SSH file transfer")?;
+    Ok((fresh, target))
 }
 
 /// Re-resolves a live session's binding for a Linux-only remote call. The platform is checked

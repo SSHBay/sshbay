@@ -457,7 +457,10 @@ async fn scenario_14_host_key_clone_id_windows_probe_posix_dir_and_15_linux_only
     assert_eq!(state.actions.run_local_probe(&win_srv.id, "http://127.0.0.1:8080/health").await.unwrap_err().code, "unsupportedPlatform");
     assert_eq!(files::list_remote_dir(&state.data_dir, &state.store, &state.observations, &win_srv.id, "/etc").await.unwrap_err().code, "unsupportedPlatform");
     assert_eq!(files::preview_remote_file(&state.data_dir, &state.store, &state.observations, &win_srv.id, "/etc/hostname").await.unwrap_err().code, "unsupportedPlatform");
-    assert_eq!(commander_remote::list_remote(&state.data_dir, &state.store, &state.observations, &win_srv.id, "/etc").await.unwrap_err().code, "unsupportedPlatform");
+    // ADR-010 / WP-03A: Commander SFTP supports Linux, Windows OpenSSH, and macOS (never Linux-only),
+    // while still failing closed on conflicting assets (`os_source == "conflicting"`).
+    assert_eq!(commander_remote::list_remote(&state.data_dir, &state.store, &state.observations, &win_srv.id, "/C:/Users").await.unwrap_err().code, "serverNotConnected");
+    assert_eq!(commander_remote::list_remote(&state.data_dir, &state.store, &state.observations, &lin_node.id, "/etc").await.unwrap_err().code, "assetIdentityConflict");
     assert_eq!(diagnostics::collect_host_diagnostics(&state.data_dir, &state.store, &state.observations, &win_srv.id).await.unwrap_err().code, "unsupportedPlatform");
     assert_eq!(processes::inspect_process(&state.data_dir, &state.store, &state.observations, &win_srv.id, 1).await.unwrap_err().code, "unsupportedPlatform");
     assert_eq!(system_inspect::inspect_schedule_and_firewall(&state.data_dir, &state.store, &state.observations, &win_srv.id).await.unwrap_err().code, "unsupportedPlatform");

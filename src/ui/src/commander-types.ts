@@ -58,6 +58,31 @@ export interface CommanderFileStat {
   sha256: string | null;
 }
 
+export type TransferProtocolChoice = "autoSftp" | "sftpOnly" | "modernScp" | "legacyScp";
+export type ConflictPolicyChoice = "ask" | "overwrite" | "skip" | "rename";
+
+export interface TransferCallOptions {
+  protocolOverride?: TransferProtocolChoice | string;
+  conflictPolicy?: ConflictPolicyChoice;
+  resume?: boolean;
+  preserveTimestamps?: boolean;
+}
+
+export interface TransferSettings {
+  maxConcurrent: number;
+  maxPerHost: number;
+  bandwidthLimitKbps: number;
+  preserveTimestamps: boolean;
+}
+
+export interface ConsoleScpLaunchResult {
+  launched: boolean;
+  externalConsole: boolean;
+  pid?: number | null;
+  protocolUsed: string;
+  notice: string;
+}
+
 export interface TransferInfo {
   transferId: string;
   serverId: string;
@@ -66,9 +91,21 @@ export interface TransferInfo {
   destPath: string;
   bytesTransferred: number;
   totalBytes: number;
-  status: "running" | "verifying" | "completed" | "cancelled" | "failed" | string;
+  status: "queued" | "running" | "verifying" | "completed" | "cancelled" | "failed" | "interrupted" | string;
   sha256?: string | null;
   error?: string | null;
+  errorCode?: string | null;
+  protocolUsed?: string | null;
+  speedBytesPerSec?: number | null;
+  etaSeconds?: number | null;
+  filesCompleted?: number | null;
+  filesTotal?: number | null;
+  symlinksSkipped?: number | null;
+  filesSkipped?: number | null;
+  resumable?: boolean;
+  partialPath?: string | null;
+  startedAt?: string | null;
+  finishedAt?: string | null;
 }
 
 export interface HotlistBookmark {
@@ -111,6 +148,8 @@ export interface CommanderState {
   right: CommanderPaneState;
   inlinePreview: CommanderFilePreview | null;
   transfers: Record<string, TransferInfo>;
+  dockCollapsed: boolean;
+  transferSettings: TransferSettings;
   hotlist: HotlistBookmark[];
 }
 
@@ -173,7 +212,7 @@ export function createTab(mode: PaneMode, path: string): CommanderTab {
 
 export function createInitialCommanderState(): CommanderState {
   const leftTab = createTab("local", "");
-  const rightTab = createTab("remote", "/etc");
+  const rightTab = createTab("remote", "~");
   return {
     initializedServerId: null,
     activeSide: "right",
@@ -181,6 +220,13 @@ export function createInitialCommanderState(): CommanderState {
     right: { tabs: [rightTab], activeTabId: rightTab.id },
     inlinePreview: null,
     transfers: {},
+    dockCollapsed: false,
+    transferSettings: {
+      maxConcurrent: 4,
+      maxPerHost: 2,
+      bandwidthLimitKbps: 0,
+      preserveTimestamps: false,
+    },
     hotlist: loadHotlist(),
   };
 }
