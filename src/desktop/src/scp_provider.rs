@@ -25,7 +25,6 @@ use crate::ssh::{
 use crate::ssh_auth::SshAuthMode;
 use crate::ssh_discovery::expand_ssh_path;
 use crate::ssh_error_classify::classify_ssh_stderr;
-use crate::ssh_hostkey::collect_revoked_fingerprints;
 use crate::ssh_proxyjump::build_hardened_proxy_command;
 use crate::ssh_trust_store::all_known_hosts_for_binding;
 use crate::transfer_types::{
@@ -244,7 +243,9 @@ fn verify_scp_exit_and_host_key(
     exit_code: i32,
     stderr_str: &str,
 ) -> AppResult<()> {
-    let revoked = collect_revoked_fingerprints(&all_known_hosts_for_binding(data_dir, binding));
+    let (_, revoked) = crate::ssh_trust_resolve::collect_validated_revoked(
+        &all_known_hosts_for_binding(data_dir, binding),
+    )?;
     if let Some(fp) = verified_fingerprint_from_stderr(stderr_str) {
         if revoked.contains(&fp) {
             return Err(AppError::forbidden("hostKeyRevoked", "The remote SSH host key is marked @revoked."));

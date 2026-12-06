@@ -11,7 +11,7 @@ use crate::ssh::{
 };
 use crate::ssh_auth::SshAuthMode;
 use crate::ssh_error_classify::classify_ssh_stderr;
-use crate::ssh_hostkey::{client_debug_before_auth, collect_revoked_fingerprints};
+use crate::ssh_hostkey::client_debug_before_auth;
 use crate::ssh_trust_store::all_known_hosts_for_binding;
 use std::collections::HashSet;
 use std::path::Path;
@@ -116,7 +116,7 @@ impl SftpClient {
         });
 
         let all_kh = all_known_hosts_for_binding(data_dir, binding);
-        let revoked_fps = collect_revoked_fingerprints(&all_kh);
+        let (_, revoked_fps) = crate::ssh_trust_resolve::collect_validated_revoked(&all_kh)?;
         let mut session = SftpSession::new(stdin, stdout);
         if let Err(hs_err) = session.handshake().await {
             let _ = child.kill().await;
