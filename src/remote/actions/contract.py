@@ -24,8 +24,13 @@ def valid_targets(kind: str, targets: list[str]) -> bool:
 
 
 class Rejected(Exception):
-    def __init__(self, code: str):
+    def __init__(self, code: str, detail: str | None = None):
         self.code = code
+        if isinstance(detail, str):
+            clean = "".join(" " if (ord(ch) < 32 or ord(ch) == 127) else ch for ch in detail).strip()
+            self.detail = clean[:240] if clean else None
+        else:
+            self.detail = None
         super().__init__(code)
 
 
@@ -35,6 +40,8 @@ FAILURE_CODES = {"unexpectedFailure", "approvalExpired", "invalidRequest", "evid
                  "aptSandboxDisabled", "unsafeArchiveCache", "aptConfigurationChanged", "triggerStateChanged",
                  "aptHooksChanged", "unqualifiedAptConfiguration", "unqualifiedDpkgConfiguration", "packageManagerBusy",
                  "packageUnavailable", "packageStateInvalid", "heldPackage", "noEligibleUpdate", "unqualifiedPackage",
+                 "packageAlreadyCurrent", "packagePhased", "packageRequiresRemoval", "packagePinnedBlocked",
+                 "packageDependencyConflict",
                  "unqualifiedTransaction", "unqualifiedOrigin", "archivePolicyChanged", "repositoryPolicyChanged",
                  "unqualifiedPackageScripts", "unqualifiedFileTrigger", "pendingTriggers", "invalidTriggerState",
                  "installedControlsChanged", "installedPayloadChanged", "unqualifiedAutoMarks", "ubuntuProfileExpired",
@@ -72,9 +79,9 @@ def failure_detail(error: Exception, stage: str, effect_possible: bool) -> str:
                       "code": code, "effectPossible": effect_possible}).decode("ascii")
 
 
-def require(condition: bool, code: str = "invalidRequest") -> None:
+def require(condition: bool, code: str = "invalidRequest", detail: str | None = None) -> None:
     if not condition:
-        raise Rejected(code)
+        raise Rejected(code, detail)
 
 
 def _pairs(items: list) -> dict:

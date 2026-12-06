@@ -110,27 +110,7 @@ pub async fn dispatch_command_with_origin(
                 None
             };
             if let Some(ref c) = caps {
-                let allowed: HashSet<&str> = c.allowed_services.iter().map(String::as_str).collect();
-                if let Some(ref mut w) = snap.workloads {
-                    for item in &mut w.items {
-                        if item.kind == "systemd" && item.owner == "Systemd" && allowed.contains(item.id.as_str()) {
-                            item.guided_restart = true;
-                            item.detail = "Allowlisted systemd service. Preview verifies unit identity and root policy.".into();
-                        }
-                    }
-                }
-                if c.package_update {
-                    if let Some(ref mut u) = snap.updates {
-                        for pkg in &mut u.items {
-                            if matches!(pkg.category.as_str(), "security" | "ubuntu" | "vendor")
-                                && pkg.candidate.is_some()
-                            {
-                                pkg.eligible = true;
-                                pkg.reason = "Preview verifies exact version-pinned upgrade, holds and dpkg state.".into();
-                            }
-                        }
-                    }
-                }
+                crate::updates_qualify::qualify_snapshot_with_capabilities(&mut snap, c);
             }
             let operations = state.actions.list_operations(&input.server_id)?;
             Ok(json!({

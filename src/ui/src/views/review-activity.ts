@@ -1,6 +1,13 @@
 import { el, formatTimestamp, showManagedModal, statusPill } from "../dom";
+import { resolveGuidanceByCode } from "../error-rules";
+import { extractBlockerCode } from "../error-rules-apt";
 import { t } from "../i18n";
 import type { ChangeOperation, ChangePlan } from "../types";
+
+export interface ReviewBlockerActions {
+  onRefreshUpdates?: () => void;
+  onOpenTerminal?: () => void;
+}
 
 export function renderReviewView(
   plan: ChangePlan | null,
@@ -8,6 +15,7 @@ export function renderReviewView(
   onDiscard: (plan: ChangePlan) => void,
   onApprove: (plan: ChangePlan) => void,
   isProd = false,
+  blockerActions?: ReviewBlockerActions,
 ): HTMLElement {
   if (!plan) {
     return el(
@@ -73,12 +81,65 @@ export function renderReviewView(
         )
       : null;
 
+  const blockerCode = plan.blockers.length > 0 ? extractBlockerCode(plan.blockers) : undefined;
+  const blockerGuidance = blockerCode ? resolveGuidanceByCode(blockerCode) : null;
+  const isAptPlan = plan.kind === "packageUpdate" || plan.kind === "aptRefresh";
+  const detailLines = plan.blockers.slice(1).filter((line) => line.trim().length > 0);
+  const blockerActionButtons: HTMLElement[] = [];
+  if (isAptPlan && blockerActions) {
+    const orderedKinds = blockerGuidance?.actions.length
+      ? blockerGuidance.actions.map((a) => a.kind)
+      : (["open-updates", "open-terminal"] as const);
+    orderedKinds.forEach((kind, idx) => {
+      if (kind === "open-updates" && blockerActions.onRefreshUpdates) {
+        blockerActionButtons.push(
+          el(
+            "button",
+            {
+              type: "button",
+              className: idx === 0 ? "btn sm primary" : "btn sm",
+              disabled: busy,
+              onClick: blockerActions.onRefreshUpdates,
+            },
+            t("review.refreshUpdates"),
+          ),
+        );
+      } else if (kind === "open-terminal" && blockerActions.onOpenTerminal) {
+        blockerActionButtons.push(
+          el(
+            "button",
+            {
+              type: "button",
+              className: idx === 0 ? "btn sm primary" : "btn sm",
+              disabled: busy,
+              onClick: blockerActions.onOpenTerminal,
+            },
+            t("review.openTerminal"),
+          ),
+        );
+      }
+    });
+  }
   const blockersBox =
     plan.blockers.length > 0
       ? el(
           "div",
-          { className: "banner err", role: "alert" },
-          el("div", null, el("strong", null, "Blocked: "), plan.blockers.join(" · ")),
+          {
+            className: "banner err banner-guided",
+            role: "alert",
+            ...(blockerCode ? { "data-blocker-code": blockerCode } : {}),
+          },
+          el("div", null, el("strong", null, "Blocked: "), plan.blockers[0] ?? ""),
+          ...detailLines.map((line) => el("div", { className: "muted" }, line)),
+          blockerGuidance
+            ? el(
+                "div",
+                { className: "banner-guidance" },
+                el("div", null, el("strong", null, `${t("err.whyLabel")} `), blockerGuidance.why),
+                el("div", null, el("strong", null, `${t("err.whatLabel")} `), blockerGuidance.whatToDo),
+              )
+            : null,
+          blockerActionButtons.length > 0 ? el("div", { className: "row-actions" }, ...blockerActionButtons) : null,
         )
       : null;
 

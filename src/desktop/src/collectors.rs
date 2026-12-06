@@ -79,6 +79,10 @@ pub struct WorkloadsSample {
     pub items: Vec<WorkloadItem>,
 }
 
+fn default_eligibility_state() -> String {
+    "installable".into()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PackageItem {
@@ -88,6 +92,8 @@ pub struct PackageItem {
     pub category: String,
     pub origin: String,
     pub eligible: bool,
+    #[serde(default = "default_eligibility_state")]
+    pub eligibility_state: String,
     pub reason: String,
 }
 
@@ -325,6 +331,9 @@ pub async fn collect_updates(binding: &SshAliasBinding, pinned_kh: Option<&Path>
             ) else {
                 continue;
             };
+            let raw_elig = item.get("eligibility").and_then(Value::as_str);
+            let eligibility_state = crate::updates_qualify::normalize_eligibility_state(category, raw_elig);
+            let reason = crate::updates_qualify::default_package_reason(&eligibility_state);
             items.push(PackageItem {
                 name: name.into(),
                 installed: installed.into(),
@@ -332,11 +341,8 @@ pub async fn collect_updates(binding: &SshAliasBinding, pinned_kh: Option<&Path>
                 category: category.into(),
                 origin: item.get("origin").and_then(Value::as_str).unwrap_or("Unknown").into(),
                 eligible: false,
-                reason: if category == "held" {
-                    "Package is on hold and excluded from guided upgrades.".into()
-                } else {
-                    "Read-only observation. Enable guided actions and helper to review updates.".into()
-                },
+                eligibility_state,
+                reason,
             });
         }
     }

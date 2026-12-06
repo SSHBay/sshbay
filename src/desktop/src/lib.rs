@@ -93,6 +93,7 @@ pub mod system_inspect_script;
 pub mod terminal;
 pub mod terminal_spawn;
 pub mod tunnels;
+pub mod updates_qualify;
 pub mod updater;
 pub mod web_command_policy;
 pub mod web_http;

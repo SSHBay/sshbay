@@ -324,7 +324,12 @@ export function buildOverviewFindings(detail: ServerDetailPayload, thresholds: A
       ],
     });
   }
-  const securityCount = snapshot.updates?.items.filter((p) => p.category === "security").length ?? 0;
+  const securityCount =
+    snapshot.updates?.items.filter((p) => {
+      if (p.category !== "security") return false;
+      if (p.eligible) return true;
+      return !snapshot.profile.access.guidedActions && (p.eligibilityState === undefined || p.eligibilityState === "installable");
+    }).length ?? 0;
   if (securityCount > 0) {
     out.push({
       id: "security-updates",

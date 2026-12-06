@@ -12,6 +12,135 @@ MAX_SOURCES_FILES = 64
 MAX_DPKG_STATUS = 32 * 1024 * 1024
 
 
+def _is_phasing_deferred(cache, pkg) -> bool:
+    depcache = getattr(cache, "_depcache", None)
+    phasing_fn = getattr(depcache, "phasing_applied", None) if depcache is not None else None
+    if not callable(phasing_fn):
+        return False
+    try:
+        return bool(phasing_fn(pkg._pkg))
+    except (AttributeError, TypeError, SystemError):
+        return False
+
+
+def solve_package_upgrades(cache, pkg_mod, targets: list[str], held_set: set[str]) -> list[dict]:
+    """Solve all requested Ubuntu targets together inside one ActionGroup + ProblemResolver pass."""
+    for name in targets:
+        require(name in cache, "packageUnavailable", f"Package unavailable in APT cache: {name}.")
+        pkg = cache[name]
+        if pkg.name != name:
+            raise Rejected(
+                "packageUnavailable",
+                f"Use canonical package name {pkg.name} instead of {name}.",
+            )
+        require(
+            pkg.installed is not None and pkg.candidate is not None,
+            "packageUnavailable",
+            f"Package unavailable in APT cache: {name}.",
+        )
+        require(
+            pkg._pkg.current_state == pkg_mod.CURSTATE_INSTALLED,
+            "packageStateInvalid",
+            f"Package dpkg state is not cleanly installed: {name}.",
+        )
+        require(
+            name not in held_set and pkg._pkg.selected_state != pkg_mod.SELSTATE_HOLD,
+            "heldPackage",
+            f"Package is on APT hold: {name}.",
+        )
+        if pkg.installed.version == pkg.candidate.version:
+            raise Rejected(
+                "packageAlreadyCurrent",
+                f"Already at candidate version ({pkg.installed.version}): {name}. Refresh update inventory.",
+            )
+        if _is_phasing_deferred(cache, pkg):
+            raise Rejected(
+                "packagePhased",
+                f"Deferred by Ubuntu phased rollout policy: {name}.",
+            )
+        if not pkg.is_upgradable:
+            raise Rejected(
+                "packagePinnedBlocked",
+                f"Blocked by APT pin priority or release policy: {name}.",
+            )
+
+    depcache = getattr(cache, "_depcache", None)
+    actiongroup_fn = getattr(cache, "actiongroup", None)
+    resolver_cls = getattr(pkg_mod, "ProblemResolver", None)
+    try:
+        if depcache is not None and callable(actiongroup_fn) and resolver_cls is not None:
+            with actiongroup_fn():
+                resolver = resolver_cls(depcache)
+                for name in targets:
+                    raw_pkg = cache[name]._pkg
+                    from_user = not bool(getattr(cache[name], "is_auto_installed", False))
+                    depcache.mark_install(raw_pkg, False, from_user)
+                    resolver.clear(raw_pkg)
+                    resolver.protect(raw_pkg)
+                for hname in held_set:
+                    if hname in cache:
+                        resolver.protect(cache[hname]._pkg)
+                for name in targets:
+                    raw_pkg = cache[name]._pkg
+                    from_user = not bool(getattr(cache[name], "is_auto_installed", False))
+                    depcache.mark_install(raw_pkg, True, from_user)
+                if depcache.broken_count > 0:
+                    resolver.resolve(True)
+        else:
+            for name in targets:
+                cache[name].mark_upgrade()
+    except SystemError as error:
+        raise Rejected(
+            "packageDependencyConflict",
+            "Unsatisfied or conflicting dependencies prevent a clean --no-remove transaction.",
+        ) from error
+
+    changes = list(cache.get_changes())
+    removed = sorted(changed.name for changed in changes if changed.marked_delete)
+    if removed:
+        sample = ", ".join(removed[:6]) + ("..." if len(removed) > 6 else "")
+        raise Rejected(
+            "packageRequiresRemoval",
+            f"Upgrade requires removing package(s) ({sample}); guided policy enforces --no-remove.",
+        )
+    if cache.broken_count != 0:
+        raise Rejected(
+            "packageDependencyConflict",
+            "Unsatisfied or conflicting dependencies prevent a clean --no-remove transaction.",
+        )
+
+    rows = []
+    upgraded_names: set[str] = set()
+    for changed in changes:
+        if changed.marked_downgrade:
+            raise Rejected("unqualifiedTransaction", f"Upgrade would downgrade package: {changed.name}.")
+        if changed._pkg.selected_state == pkg_mod.SELSTATE_HOLD or changed.name in held_set:
+            raise Rejected("heldPackage", f"Transaction touches held package: {changed.name}.")
+        if changed.marked_upgrade:
+            upgraded_names.add(changed.name)
+            effect = "upgrade"
+        elif changed.marked_install:
+            effect = "add"
+        else:
+            effect = "unsupported"
+        rows.append({
+            "name": changed.name,
+            "installedVersion": changed.installed.version if changed.installed else None,
+            "candidateVersion": changed.candidate.version if changed.candidate else None,
+            "held": False,
+            "effect": effect,
+        })
+
+    kept_back = [name for name in targets if name not in upgraded_names]
+    if kept_back:
+        sample = ", ".join(kept_back[:6]) + ("..." if len(kept_back) > 6 else "")
+        raise Rejected(
+            "packageDependencyConflict",
+            f"Kept back by held or conflicting dependencies: {sample}.",
+        )
+    return rows
+
+
 class ProductionAptBackend:
     def __init__(self, host):
         import apt
@@ -82,32 +211,7 @@ class ProductionAptBackend:
             cache = self._open_readonly_cache()
             holds = self.holds(cache)
             held_set = set(holds)
-            for name in targets:
-                require(name in cache, "packageUnavailable")
-                pkg = cache[name]
-                require(pkg.installed is not None and pkg.candidate is not None, "packageUnavailable")
-                require(pkg._pkg.current_state == self.pkg.CURSTATE_INSTALLED, "packageStateInvalid")
-                require(name not in held_set and pkg._pkg.selected_state != self.pkg.SELSTATE_HOLD, "heldPackage")
-                require(pkg.is_upgradable and pkg.installed.version != pkg.candidate.version, "noEligibleUpdate")
-            for name in targets:
-                cache[name].mark_upgrade()
-            require(cache.broken_count == 0, "unqualifiedTransaction")
-            rows = []
-            for changed in cache.get_changes():
-                if changed.marked_delete:
-                    raise Rejected("unqualifiedTransaction")
-                if changed.marked_downgrade:
-                    raise Rejected("unqualifiedTransaction")
-                if changed._pkg.selected_state == self.pkg.SELSTATE_HOLD or changed.name in held_set:
-                    raise Rejected("heldPackage")
-                effect = "upgrade" if changed.marked_upgrade else ("add" if changed.marked_install else "unsupported")
-                rows.append({
-                    "name": changed.name,
-                    "installedVersion": changed.installed.version if changed.installed else None,
-                    "candidateVersion": changed.candidate.version if changed.candidate else None,
-                    "held": False,
-                    "effect": effect,
-                })
+            rows = solve_package_upgrades(cache, self.pkg, targets, held_set)
             validated = validate_production_transaction(rows, targets, self.apt_policy)
             return {
                 "aptSourcesSha256": self.sources_hash(),
