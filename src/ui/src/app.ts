@@ -1,7 +1,7 @@
 import "./styles.css";
 import "./styles-wave2.css";
 import { api, errMsg } from "./app-actions";
-import { loadAppSettings, loadAppWorkspacePrefs, renderAppChrome, shouldSkipBackgroundRender } from "./app-chrome-host";
+import { buildTerminalTransferHooks, loadAppSettings, loadAppWorkspacePrefs, renderAppChrome, renderAppTransferDock, shouldSkipBackgroundRender } from "./app-chrome-host";
 import { handleBackendEvent, openPaletteFromBridge, type EventBridge } from "./app-events";
 import { hydrateAppTerminals, loadFleetData, loadServerDetail, type LoaderHost } from "./app-loaders";
 import * as appOps from "./app-ops";
@@ -9,14 +9,7 @@ import * as appOpsExtra from "./app-ops-extra";
 import { checkUpdateOp, exportSnippetsCatalogOp, importSnippetsCatalogOp } from "./app-tools";
 import type { ThemePref, ViewId } from "./chrome";
 import { initCommanderIfNeeded, loadTab } from "./commander-ops";
-import {
-  detachPaneOp,
-  dockDetachedPaneOp,
-  findDetachedPane,
-  focusDetachedPaneOp,
-  loadDetachedPanesOp,
-  renderDetachedPlaceholder,
-} from "./detached-pane";
+import { detachPaneOp, dockDetachedPaneOp, findDetachedPane, focusDetachedPaneOp, loadDetachedPanesOp, renderDetachedPlaceholder } from "./detached-pane";
 import { captureFocusedLandmarkId, clearPendingFocus, consumePendingFocus, restoreOrConsumeFocus } from "./diagnostic-cards";
 import { mountAppNotice } from "./diagnostic-nav";
 import { initDndBridge } from "./dnd-bridge";
@@ -29,15 +22,8 @@ import { hydrateLayoutPrefs, loadStoredThemePref, loadStoredTimezonePref } from 
 import { installShortcutManager } from "./shortcuts";
 import type { CommandSnippet, LiveServerSnapshot } from "./types";
 import { makeExtensionHost, UiExtensionRegistry, type UiExtension, type UiExtensionHost } from "./ui-extensions";
-import {
-  createInitialContext,
-  loadProExtras,
-  loadTunnelPresets,
-  renderActiveView,
-  resetServerContext,
-  type RouterActions,
-  type RouterContext,
-} from "./view-router";
+import { createInitialContext, loadProExtras, loadTunnelPresets, renderActiveView, resetServerContext, type RouterActions, type RouterContext } from "./view-router";
+import { disposeCommanderDropZones } from "./views/commander-pane";
 import { TerminalController } from "./views/terminal";
 
 export class App {
@@ -56,6 +42,7 @@ export class App {
   private readonly root: HTMLElement;
   private readonly sidebar = el("aside", { className: "sidebar" });
   private readonly topbar = el("header", { className: "topbar" });
+  private readonly dockSlot = el("div", null);
   private readonly noticeSlot = el("div", null);
   private readonly contentSlot = el("div", null);
   private readonly terminalCtrl: TerminalController;
@@ -89,12 +76,10 @@ export class App {
       onAuthorizeKey: (sess) => appOpsExtra.openAuthorizeKeyOp(this.ctx, sess, { flash: (t, m, e) => this.flash(t, m, e), loadFleet: () => this.loadFleet(), loadDetail: (id) => this.loadDetail(id) }),
       onDetach: () => { if (this.ctx.serverId) void detachPaneOp(this.detachHost(), "terminal", this.ctx.serverId); },
       onFlash: (t, m, e) => this.flash(t, m, e),
-      canUpload: (sid) => {
-        const snap = this.ctx.detail?.snapshot.profile.id === sid
-          ? this.ctx.detail.snapshot
-          : this.ctx.fleet.find((s) => s.profile.id === sid);
-        return Boolean(snap && snap.connection.state === "connected" && snap.profile.access.interactiveShell);
-      },
+      ...buildTerminalTransferHooks(this.ctx, (sid, dir) => {
+        this.navigate("files", sid);
+        void this.openRemoteDir(sid, dir);
+      }),
     });
   }
 
@@ -124,7 +109,7 @@ export class App {
     this.terminalCtrl.element().hidden = true;
     this.root.replaceChildren(
       el("a", { href: "#main", className: "skip-link" }, "Skip to content"),
-      el("div", { className: "shell" }, this.sidebar, el("div", { className: "workspace" }, this.topbar, mainScroll)),
+      el("div", { className: "shell" }, this.sidebar, el("div", { className: "workspace" }, this.topbar, mainScroll, this.dockSlot)),
     );
 
     subscribeEvents((event, payload) => this.onEvent(event, payload));
@@ -206,6 +191,7 @@ export class App {
       loadSettings: () => this.loadSettings(),
       reloadSnippets: () => this.reloadSnippets(),
       hydrateTerminals: () => this.hydrateTerminals(),
+      renderTransferDock: () => renderAppTransferDock(this.dockSlot, this.ctx, (t, m, e) => this.flash(t, m, e)),
       extHost: () => this.makeExtHost(),
     };
   }
@@ -303,6 +289,7 @@ export class App {
 
   private navigate(view: ViewId, serverId?: string): void {
     clearPendingFocus();
+    if (this.ctx.view === "files" && view !== "files") disposeCommanderDropZones();
     if (serverId !== undefined && serverId !== this.ctx.serverId) resetServerContext(this.ctx, serverId);
     this.ctx.view = view;
     this.notice = null;
@@ -379,6 +366,7 @@ export class App {
       ctx: this.ctx,
       sidebar: this.sidebar,
       topbar: this.topbar,
+      dockSlot: this.dockSlot,
       snap,
       runtimeMode: this.runtimeMode,
       resolvedTheme: this.resolvedTheme(),

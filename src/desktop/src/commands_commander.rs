@@ -207,12 +207,28 @@ pub async fn dispatch_commander(state: Arc<AppState>, cmd: &str, args: Value) ->
         "commander_upload" => {
             #[derive(Deserialize)]
             #[serde(rename_all = "camelCase")]
-            struct Input { server_id: String, local_path: String, remote_dir: String, #[serde(default)] overwrite: bool }
+            struct Input {
+                server_id: String,
+                local_path: String,
+                remote_dir: String,
+                #[serde(default)]
+                overwrite: bool,
+                protocol_override: Option<String>,
+                conflict_policy: Option<String>,
+                #[serde(default)]
+                resume: bool,
+                #[serde(default)]
+                preserve_timestamps: bool,
+            }
             let input: Input = match parse(args) { Ok(v) => v, Err(e) => return Some(Err(e)) };
+            let opts = match build_transfer_opts(input.overwrite, input.protocol_override.as_deref(), input.conflict_policy.as_deref(), input.resume, input.preserve_timestamps) {
+                Ok(v) => v,
+                Err(e) => return Some(Err(e)),
+            };
             Some(
                 state
                     .transfers
-                    .upload_local_file(&input.server_id, &input.local_path, &input.remote_dir, input.overwrite)
+                    .upload_local_with_opts(&input.server_id, &input.local_path, &input.remote_dir, opts)
                     .await
                     .map(|v| serde_json::to_value(v).unwrap_or(Value::Null)),
             )
@@ -220,12 +236,28 @@ pub async fn dispatch_commander(state: Arc<AppState>, cmd: &str, args: Value) ->
         "commander_download" => {
             #[derive(Deserialize)]
             #[serde(rename_all = "camelCase")]
-            struct Input { server_id: String, remote_path: String, local_dir: String, #[serde(default)] overwrite: bool }
+            struct Input {
+                server_id: String,
+                remote_path: String,
+                local_dir: String,
+                #[serde(default)]
+                overwrite: bool,
+                protocol_override: Option<String>,
+                conflict_policy: Option<String>,
+                #[serde(default)]
+                resume: bool,
+                #[serde(default)]
+                preserve_timestamps: bool,
+            }
             let input: Input = match parse(args) { Ok(v) => v, Err(e) => return Some(Err(e)) };
+            let opts = match build_transfer_opts(input.overwrite, input.protocol_override.as_deref(), input.conflict_policy.as_deref(), input.resume, input.preserve_timestamps) {
+                Ok(v) => v,
+                Err(e) => return Some(Err(e)),
+            };
             Some(
                 state
                     .transfers
-                    .download_remote_to_local(&input.server_id, &input.remote_path, &input.local_dir, input.overwrite)
+                    .download_remote_with_opts(&input.server_id, &input.remote_path, &input.local_dir, opts)
                     .await
                     .map(|v| serde_json::to_value(v).unwrap_or(Value::Null)),
             )
@@ -253,8 +285,102 @@ pub async fn dispatch_commander(state: Arc<AppState>, cmd: &str, args: Value) ->
         "commander_list_transfers" => {
             Some(Ok(serde_json::to_value(state.transfers.list()).unwrap_or(Value::Array(vec![]))))
         }
+        "enqueue_transfer" => Some(handle_enqueue_transfer(state, args)),
+        "retry_transfer" => Some(handle_retry_transfer(state, args).await),
+        "abort_partial_transfer" => Some(handle_abort_partial(state, args).await),
+        "clear_finished_transfers" => Some(Ok(json!({ "cleared": state.transfers.clear_finished() }))),
+        "get_transfer_settings" => Some(Ok(serde_json::to_value(state.transfers.get_settings()).unwrap_or(Value::Null))),
+        "set_transfer_settings" => Some(handle_set_transfer_settings(state, args)),
         _ => None,
     }
+}
+
+fn build_transfer_opts(
+    overwrite: bool,
+    protocol_override: Option<&str>,
+    conflict_policy: Option<&str>,
+    resume: bool,
+    preserve_timestamps: bool,
+) -> AppResult<crate::transfer_types::TransferOptions> {
+    let proto = match protocol_override.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(raw) => Some(crate::transfer_types::TransferProtocol::parse(raw)?),
+        None => None,
+    };
+    let conflict = crate::transfer_types::ConflictPolicy::from_flags(overwrite, conflict_policy)?;
+    Ok(crate::transfer_types::TransferOptions {
+        protocol_override: proto,
+        conflict_policy: conflict,
+        resume,
+        preserve_timestamps,
+    })
+}
+
+fn handle_enqueue_transfer(state: Arc<AppState>, args: Value) -> AppResult<Value> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Input {
+        server_id: String,
+        direction: String,
+        local_path: String,
+        remote_path: String,
+        #[serde(default)]
+        overwrite: bool,
+        protocol_override: Option<String>,
+        conflict_policy: Option<String>,
+        #[serde(default)]
+        resume: bool,
+        #[serde(default)]
+        preserve_timestamps: bool,
+    }
+    let input: Input = parse(args)?;
+    let opts = build_transfer_opts(
+        input.overwrite,
+        input.protocol_override.as_deref(),
+        input.conflict_policy.as_deref(),
+        input.resume,
+        input.preserve_timestamps,
+    )?;
+    let transfer_id = state.transfers.enqueue_background_transfer(
+        input.server_id,
+        &input.direction,
+        &input.local_path,
+        &input.remote_path,
+        opts,
+    )?;
+    Ok(json!({ "queued": true, "transferId": transfer_id }))
+}
+
+async fn handle_retry_transfer(state: Arc<AppState>, args: Value) -> AppResult<Value> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Input {
+        transfer_id: String,
+        #[serde(default)]
+        resume: bool,
+        protocol_override: Option<String>,
+    }
+    let input: Input = parse(args)?;
+    let proto = match input.protocol_override.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(raw) => Some(crate::transfer_types::TransferProtocol::parse(raw)?),
+        None => None,
+    };
+    let info = state.transfers.retry_transfer(&input.transfer_id, input.resume, proto).await?;
+    Ok(serde_json::to_value(info).unwrap_or(Value::Null))
+}
+
+async fn handle_abort_partial(state: Arc<AppState>, args: Value) -> AppResult<Value> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Input { transfer_id: String }
+    let input: Input = parse(args)?;
+    let aborted = state.transfers.abort_partial_transfer(&input.transfer_id).await?;
+    Ok(json!({ "aborted": aborted }))
+}
+
+fn handle_set_transfer_settings(state: Arc<AppState>, args: Value) -> AppResult<Value> {
+    let settings: crate::transfer_types::TransferSettings = parse(args)?;
+    let saved = state.transfers.set_settings(settings)?;
+    Ok(serde_json::to_value(saved).unwrap_or(Value::Null))
 }
 
 fn parse<T: serde::de::DeserializeOwned>(args: Value) -> AppResult<T> {

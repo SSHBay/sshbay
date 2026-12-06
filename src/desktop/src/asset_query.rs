@@ -54,6 +54,34 @@ pub fn require_linux_server(db_path: &Path, server_id: &str, feature: &str) -> A
     Ok(())
 }
 
+/// Allows SFTP/SCP file operations on any non-conflicting SSH asset (Linux, minimal Python-less Linux,
+/// Windows OpenSSH Server, macOS, or BSD/other), failing closed only when asset identity is conflicting.
+pub fn require_ssh_transfer_server(db_path: &Path, server_id: &str, feature: &str) -> AppResult<String> {
+    let conn = open_hardened_connection_v4(db_path)?;
+    let exists: Option<i32> = conn
+        .query_row("SELECT 1 FROM servers WHERE id = ?1", params![server_id], |r| r.get(0))
+        .optional()?;
+    if exists.is_none() {
+        return Err(AppError::not_found("serverNotFound", "Server profile not found."));
+    }
+    let (fam, src): (String, String) = conn
+        .query_row(
+            "SELECT a.os_family, a.os_source FROM asset_transports t JOIN managed_assets a ON a.id = t.asset_id
+             WHERE t.ssh_server_id = ?1 AND t.transport_kind = 'ssh'",
+            params![server_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?
+        .unwrap_or_else(|| ("unknown".into(), "unverified".into()));
+    if src == "conflicting" {
+        return Err(AppError::conflict(
+            "assetIdentityConflict",
+            format!("{feature} is blocked while this asset has conflicting host or OS identities. Resolve it in Unified Assets first."),
+        ));
+    }
+    Ok(fam)
+}
+
 /// Blocks launching a direct loopback RDP profile whose SSH bastion was detached until edited.
 pub fn check_rdp_launch_allowed(db_path: &Path, rdp_profile_id: &str) -> AppResult<()> {
     let conn = open_hardened_connection_v4(db_path)?;

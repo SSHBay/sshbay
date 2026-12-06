@@ -5,7 +5,9 @@ import {
   closeTabOp,
   deleteOp,
   dropExternalFilesOp,
+  dropNativePathsOp,
   getPane,
+  isActiveTransferStatus,
   loadTab,
   mkdirOp,
   openHotlistOp,
@@ -100,28 +102,33 @@ function handleCommanderGridKeydown(host: CommanderHost, ev: KeyboardEvent): voi
 }
 
 export function renderCommanderView(host: CommanderHost, extraActions?: HTMLElement | null): HTMLElement {
-  const activeTransfers = Object.values(host.state.transfers);
+  const activeTransfers = Object.values(host.state.transfers).filter((tr) => isActiveTransferStatus(tr.status));
   const transferBanner = activeTransfers.length > 0
     ? el(
         "section",
         { className: "card", style: "padding:12px 14px;" },
         ...activeTransfers.map((tr) => {
           const pct = tr.totalBytes > 0 ? Math.min(100, Math.round((tr.bytesTransferred / tr.totalBytes) * 100)) : 0;
+          const dirLabel = tr.direction === "upload" ? t("transfer.dirUpload") : t("transfer.dirDownload");
           return el(
             "div",
             { style: "display:flex;flex-direction:column;gap:6px;" },
             el(
               "div",
               { className: "card-head" },
-              el("strong", null, `${tr.direction === "upload" ? "Uploading" : "Downloading"} ${tr.sourcePath} -> ${tr.destPath}`),
+              el("strong", null, `${dirLabel}: ${tr.sourcePath} -> ${tr.destPath}`),
               el(
                 "div",
                 { className: "row-actions" },
-                statusPill("accent", tr.status === "verifying" ? "Verifying SHA-256..." : `${pct}% · ${formatShortBytes(tr.bytesTransferred)} / ${formatShortBytes(tr.totalBytes)}`),
+                statusPill("accent", tr.status === "verifying" ? t("transfer.statusVerifying") : `${pct}% · ${formatShortBytes(tr.bytesTransferred)} / ${formatShortBytes(tr.totalBytes)}`),
                 el("button", { type: "button", className: "btn danger sm", onClick: () => { void commanderApi.cancelTransfer(tr.transferId); } }, t("common.cancel")),
               ),
             ),
-            el("div", { className: "bar-track" }, el("div", { className: "bar-fill", style: `width:${pct}%` })),
+            el(
+              "div",
+              { className: "bar-track", role: "progressbar", "aria-label": `${dirLabel} ${tr.sourcePath}`, "aria-valuemin": "0", "aria-valuemax": "100", "aria-valuenow": String(pct) },
+              el("div", { className: "bar-fill", style: `width:${pct}%` }),
+            ),
           );
         }),
       )
@@ -171,6 +178,9 @@ export function renderCommanderView(host: CommanderHost, extraActions?: HTMLElem
     },
     onDropExternalFiles: (toSide: "left" | "right", files: FileList) => {
       void dropExternalFilesOp(host, toSide, files);
+    },
+    onDropNativePaths: (toSide: "left" | "right", paths: string[]) => {
+      void dropNativePathsOp(host, toSide, paths);
     },
   };
 

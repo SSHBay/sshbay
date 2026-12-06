@@ -1,9 +1,10 @@
 import "@xterm/xterm/css/xterm.css";
+import type { TransferProtocolChoice } from "../commander-types";
 import { el, icon, isProductionTag } from "../dom";
 import { t } from "../i18n";
 import type { CommandSnippet, LiveServerSnapshot, TerminalSessionInfo } from "../types";
 import { renderInlineHelp } from "./help-panel";
-import { installGlobalDropGuard } from "./terminal-drop";
+import { clearTerminalOsc7, installGlobalDropGuard, recordTerminalOutputOsc7 } from "./terminal-drop";
 import { createMountedTerminal, writeRawBase64, type MountedTerminal } from "./terminal-pane";
 import { renderTerminalSnippets, type SnippetDraftState } from "./terminal-snippets";
 import {
@@ -27,6 +28,10 @@ export interface TerminalControllerCallbacks {
   onEnableShell: () => Promise<void>;
   onOpenAccess: () => void;
   onAuthorizeKey?: (session: TerminalSessionInfo) => void;
+  onOpenInCommander?: (serverId: string, remoteDir: string) => void;
+  getDefaultRemoteDir?: (serverId: string) => string | null | undefined;
+  getServerProtocol?: (serverId: string) => TransferProtocolChoice | undefined;
+  hasShellPermission?: (serverId: string) => boolean;
   isDesktop?: () => boolean;
   onDetach?: () => void;
   onFlash?: (tone: "ok" | "err" | "warn", text: string, err?: unknown) => void;
@@ -108,6 +113,12 @@ export class TerminalController {
     const { entry, doFit } = createMountedTerminal(info, {
       isProd: (sid) => isProductionTag(this.serverTags[sid]),
       canUpload: (sid) => (this.cb.canUpload ? this.cb.canUpload(sid) : true),
+      hasShellPermission: this.cb.hasShellPermission,
+      isDesktop: this.cb.isDesktop,
+      getDefaultRemoteDir: this.cb.getDefaultRemoteDir,
+      getServerProtocol: this.cb.getServerProtocol,
+      onAuthorizeKey: this.cb.onAuthorizeKey,
+      onOpenInCommander: this.cb.onOpenInCommander,
       initialFontSize: this.fontSize,
       onFontSizeChange: (sz) => { this.fontSize = sz; this.cb.onFontSizeChange?.(sz); },
       onFlash: (tone, msg, err) => { this.cb.onFlash?.(tone, msg, err); },
@@ -154,7 +165,10 @@ export class TerminalController {
     const chunks = this.replayGate.finish(sessionId, base64, seq);
     const entry = this.mounted.get(sessionId);
     if (!entry) return;
-    for (const chunk of chunks) writeRawBase64(entry, chunk);
+    for (const chunk of chunks) {
+      recordTerminalOutputOsc7(sessionId, chunk);
+      writeRawBase64(entry, chunk);
+    }
   }
 
   writeBase64(sessionId: string, base64: string, seq?: number): void {
@@ -172,6 +186,7 @@ export class TerminalController {
       return;
     }
     if (!this.replayGate.acceptLive(sessionId, base64, seq)) return;
+    recordTerminalOutputOsc7(sessionId, base64);
     writeRawBase64(entry, base64);
   }
 
@@ -207,6 +222,8 @@ export class TerminalController {
     if (entry.fullscreen) {
       this.container.insertBefore(this.searchStrip.element, this.stageSlot);
     }
+    entry.disposeDrop();
+    clearTerminalOsc7(sessionId);
     entry.observer.disconnect();
     entry.term.dispose();
     entry.shell.remove();

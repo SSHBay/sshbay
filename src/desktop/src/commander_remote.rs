@@ -187,9 +187,17 @@ async fn exec_remote_op(
     Ok(root)
 }
 
+fn use_sftp_for_server(store: &Store, server_id: &str) -> bool {
+    crate::ssh_auth::get_server_transfer_protocol(store.db_path(), server_id).unwrap_or_default()
+        != crate::ssh_auth::TransferProtocolPref::LegacyScp
+}
+
 pub async fn list_remote(
     data_dir: &Path, store: &Store, observations: &ObservationManager, server_id: &str, raw_path: &str,
 ) -> AppResult<CommanderRemoteDirListing> {
+    if use_sftp_for_server(store, server_id) {
+        return crate::sftp_commander::sftp_list_remote(data_dir, store, observations, server_id, raw_path).await;
+    }
     let path = validate_remote_commander_path(raw_path)?;
     let root = exec_remote_op(data_dir, store, observations, server_id, false, json!({ "op": "list", "path": path }), 15, 512 * 1024).await?;
     let mut entries = Vec::new();
@@ -228,6 +236,9 @@ pub async fn list_remote(
 pub async fn preview_remote(
     data_dir: &Path, store: &Store, observations: &ObservationManager, server_id: &str, raw_path: &str,
 ) -> AppResult<CommanderFilePreview> {
+    if use_sftp_for_server(store, server_id) {
+        return crate::sftp_commander::sftp_preview_remote(data_dir, store, observations, server_id, raw_path).await;
+    }
     let path = validate_remote_commander_path(raw_path)?;
     let root = exec_remote_op(data_dir, store, observations, server_id, false, json!({ "op": "preview", "path": path }), 15, 384 * 1024).await?;
     let b64 = root.get("b64").and_then(Value::as_str).unwrap_or("");
@@ -247,6 +258,9 @@ pub async fn preview_remote(
 pub async fn stat_remote(
     data_dir: &Path, store: &Store, observations: &ObservationManager, server_id: &str, raw_path: &str, include_sha256: bool,
 ) -> AppResult<CommanderFileStat> {
+    if use_sftp_for_server(store, server_id) {
+        return crate::sftp_commander::sftp_stat_remote(data_dir, store, observations, server_id, raw_path, include_sha256).await;
+    }
     let path = validate_remote_commander_path(raw_path)?;
     let root = exec_remote_op(data_dir, store, observations, server_id, false, json!({ "op": "stat", "path": path, "sha256": include_sha256 }), 25, 128 * 1024).await?;
     let modified_at = root.get("mtime").and_then(Value::as_i64)
@@ -269,6 +283,9 @@ pub async fn stat_remote(
 pub async fn remote_mkdir(
     data_dir: &Path, store: &Store, observations: &ObservationManager, server_id: &str, parent: &str, name: &str,
 ) -> AppResult<String> {
+    if use_sftp_for_server(store, server_id) {
+        return crate::sftp_commander::sftp_mkdir(data_dir, store, observations, server_id, parent, name).await;
+    }
     let p = validate_remote_commander_path(parent)?;
     let n = validate_remote_segment(name)?;
     let root = exec_remote_op(data_dir, store, observations, server_id, true, json!({ "op": "mkdir", "parent": p, "name": n }), 12, 64 * 1024).await?;
@@ -278,6 +295,9 @@ pub async fn remote_mkdir(
 pub async fn remote_rename(
     data_dir: &Path, store: &Store, observations: &ObservationManager, server_id: &str, path: &str, new_name: &str,
 ) -> AppResult<String> {
+    if use_sftp_for_server(store, server_id) {
+        return crate::sftp_commander::sftp_rename(data_dir, store, observations, server_id, path, new_name).await;
+    }
     let p = validate_remote_commander_path(path)?;
     ensure_safe_remote_delete_path(&p, None)?;
     let n = validate_remote_segment(new_name)?;
@@ -288,6 +308,9 @@ pub async fn remote_rename(
 pub async fn remote_copy(
     data_dir: &Path, store: &Store, observations: &ObservationManager, server_id: &str, src: &str, dest_dir: &str, overwrite: bool,
 ) -> AppResult<String> {
+    if use_sftp_for_server(store, server_id) {
+        return crate::sftp_commander::sftp_copy(data_dir, store, observations, server_id, src, dest_dir, overwrite).await;
+    }
     let (s, d, _) = validate_remote_copy_move_paths(src, dest_dir, None)?;
     let root = exec_remote_op(data_dir, store, observations, server_id, true, json!({ "op": "copy", "src": s, "destDir": d, "overwrite": overwrite }), 45, 64 * 1024).await?;
     Ok(root.get("path").and_then(Value::as_str).unwrap_or("").into())
@@ -296,6 +319,9 @@ pub async fn remote_copy(
 pub async fn remote_move(
     data_dir: &Path, store: &Store, observations: &ObservationManager, server_id: &str, src: &str, dest_dir: &str, overwrite: bool,
 ) -> AppResult<String> {
+    if use_sftp_for_server(store, server_id) {
+        return crate::sftp_commander::sftp_move(data_dir, store, observations, server_id, src, dest_dir, overwrite).await;
+    }
     let (s, d, _) = validate_remote_copy_move_paths(src, dest_dir, None)?;
     ensure_safe_remote_delete_path(&s, None)?;
     let root = exec_remote_op(data_dir, store, observations, server_id, true, json!({ "op": "move", "src": s, "destDir": d, "overwrite": overwrite }), 45, 64 * 1024).await?;
@@ -305,6 +331,9 @@ pub async fn remote_move(
 pub async fn remote_delete(
     data_dir: &Path, store: &Store, observations: &ObservationManager, server_id: &str, path: &str,
 ) -> AppResult<()> {
+    if use_sftp_for_server(store, server_id) {
+        return crate::sftp_commander::sftp_delete(data_dir, store, observations, server_id, path).await;
+    }
     let p = validate_remote_commander_path(path)?;
     ensure_safe_remote_delete_path(&p, None)?;
     let _ = exec_remote_op(data_dir, store, observations, server_id, true, json!({ "op": "delete", "path": p }), 20, 64 * 1024).await?;
@@ -314,6 +343,9 @@ pub async fn remote_delete(
 pub async fn remote_chmod(
     data_dir: &Path, store: &Store, observations: &ObservationManager, server_id: &str, path: &str, mode_octal: &str,
 ) -> AppResult<Value> {
+    if use_sftp_for_server(store, server_id) {
+        return crate::sftp_commander::sftp_chmod(data_dir, store, observations, server_id, path, mode_octal).await;
+    }
     let p = validate_remote_commander_path(path)?;
     ensure_safe_remote_delete_path(&p, None)?;
     let mode = parse_chmod_octal(mode_octal)?;

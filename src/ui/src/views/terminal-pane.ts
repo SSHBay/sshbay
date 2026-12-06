@@ -1,5 +1,6 @@
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
+import type { TransferProtocolChoice } from "../commander-types";
 import { el, statusPill } from "../dom";
 import { t } from "../i18n";
 import type { TerminalSessionInfo } from "../types";
@@ -17,11 +18,18 @@ export interface MountedTerminal {
   fullscreen: boolean;
   exited: boolean;
   fsBtn: HTMLButtonElement;
+  disposeDrop: () => void;
 }
 
 export interface MountTerminalHooks {
   isProd: (serverId: string) => boolean;
   canUpload: (serverId: string) => boolean;
+  hasShellPermission?: (serverId: string) => boolean;
+  isDesktop?: () => boolean;
+  getDefaultRemoteDir?: (serverId: string) => string | null | undefined;
+  getServerProtocol?: (serverId: string) => TransferProtocolChoice | undefined;
+  onAuthorizeKey?: (session: TerminalSessionInfo) => void;
+  onOpenInCommander?: (serverId: string, remoteDir: string) => void;
   initialFontSize?: number;
   onFontSizeChange?: (size: number) => void;
   onFlash: (tone: "ok" | "err" | "warn", text: string, err?: unknown) => void;
@@ -125,9 +133,15 @@ export function createMountedTerminal(
   );
 
   const shell = el("div", { className: isProd ? "terminal-shell env-prod" : "terminal-shell" }, termBar, viewport);
-  attachTerminalFileDrop(shell, info, {
+  const disposeDrop = attachTerminalFileDrop(shell, info, {
     isProd: hooks.isProd,
     canUpload: hooks.canUpload,
+    hasShellPermission: hooks.hasShellPermission,
+    isDesktop: hooks.isDesktop,
+    getDefaultRemoteDir: hooks.getDefaultRemoteDir,
+    getServerProtocol: hooks.getServerProtocol,
+    onAuthorizeKey: hooks.onAuthorizeKey,
+    onOpenInCommander: hooks.onOpenInCommander,
     onFlash: hooks.onFlash,
   });
 
@@ -148,7 +162,7 @@ export function createMountedTerminal(
   observer.observe(viewport);
   shell.addEventListener("pointerdown", () => hooks.onPointerFocusPane(info.sessionId));
 
-  const entry: MountedTerminal = { info, term, fit, shell, viewport, observer, fontSize, fullscreen: false, exited: false, fsBtn };
+  const entry: MountedTerminal = { info, term, fit, shell, viewport, observer, fontSize, fullscreen: false, exited: false, fsBtn, disposeDrop };
   entryRef = entry;
 
   const setFullscreen = (next: boolean) => {

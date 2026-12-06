@@ -118,6 +118,7 @@ export function subscribeEvents(handler: EventHandler): () => void {
       "pro:desktop-notification",
       "app-update-progress",
       "transfer-progress",
+      "transfers-close-requested",
       "detached-panes-changed",
       "log-stream-data",
       "log-stream-closed",

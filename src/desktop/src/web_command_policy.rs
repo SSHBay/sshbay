@@ -25,6 +25,8 @@ const DESKTOP_ONLY_COMMANDS: &[&str] = &[
     "restore_schema_backup", "delete_schema_backup", "confirm_recovery_exit",
     "probe_ssh_host_key", "pin_ssh_host_key", "rotate_ssh_host_key",
     "generate_local_ssh_key", "prepare_ssh_key_authorization", "authorize_ssh_key_in_terminal",
+    "enqueue_transfer", "retry_transfer", "abort_partial_transfer",
+    "launch_console_scp_transfer", "confirm_close_with_active_transfers",
 ];
 
 /// Core commands that browser Web Access may invoke.
@@ -43,6 +45,7 @@ const WEB_ALLOWED_COMMANDS: &[&str] = &[
     "commander_remote_mkdir", "commander_remote_rename", "commander_remote_copy",
     "commander_remote_move", "commander_remote_delete", "commander_remote_chmod",
     "commander_upload_bytes", "commander_cancel_transfer", "commander_list_transfers",
+    "clear_finished_transfers", "get_transfer_settings", "set_transfer_settings",
     // commands_extra.rs
     "list_tunnels", "start_tunnel", "stop_tunnel", "get_host_diagnostics", "list_remote_dir",
     "preview_remote_file", "list_snippets", "get_metric_history", "list_tunnel_presets",

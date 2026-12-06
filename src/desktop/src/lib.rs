@@ -23,6 +23,7 @@ pub mod commander_remote;
 pub mod commander_remote_script;
 pub mod commander_stream;
 pub mod commander_transfer;
+mod commander_transfer_ops;
 pub mod commander_types;
 pub mod commands;
 pub mod commands_assets;
@@ -58,7 +59,18 @@ pub mod rdp_file;
 mod rdp_launch;
 pub mod rdp_store;
 pub mod rdp_types;
+pub mod scp_console;
+pub mod scp_provider;
+pub mod scp_quarantine;
 pub mod server_atomic;
+pub mod sftp_client;
+pub mod sftp_commander;
+pub mod sftp_path;
+pub mod sftp_session;
+pub mod sftp_stream;
+pub mod sftp_transfer;
+pub mod sftp_transfer_dir;
+pub mod sftp_wire;
 pub mod snippets;
 pub mod ssh;
 pub mod ssh_auth;
@@ -92,6 +104,8 @@ pub mod system_inspect;
 pub mod system_inspect_script;
 pub mod terminal;
 pub mod terminal_spawn;
+pub mod transfer_queue;
+pub mod transfer_types;
 pub mod tunnels;
 pub mod updates_qualify;
 pub mod updater;
@@ -232,7 +246,17 @@ pub fn run_with_context(
             Ok(())
         })
         .on_window_event(|window, event| {
-            if let tauri::WindowEvent::Destroyed = event {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                if window.label() == "main" {
+                    let state = window.state::<Arc<AppState>>();
+                    let active = state.transfers.active_or_queued_count();
+                    if active > 0 && !state.transfers.is_close_confirmed() {
+                        use tauri::Emitter;
+                        api.prevent_close();
+                        let _ = window.emit("transfers-close-requested", serde_json::json!({ "activeCount": active }));
+                    }
+                }
+            } else if let tauri::WindowEvent::Destroyed = event {
                 let state = window.state::<Arc<AppState>>();
                 if window.label() == "main" {
                     if let Some(app) = state.app_handle.get() {

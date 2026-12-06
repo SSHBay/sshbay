@@ -264,8 +264,8 @@ export function renderActivityView(operations: ChangeOperation[]): HTMLElement {
     const label =
       op.kind === "rdpSession" && op.status === "running"
         ? "Active"
-        : op.kind === "rdpSession" && op.status === "succeeded"
-          ? "Completed"
+        : (op.kind === "rdpSession" || op.kind === "fileTransfer") && op.status === "succeeded"
+          ? t("transfer.statusCompleted")
           : op.status === "succeeded"
             ? "Verified"
             : op.status === "outcomeUnknown"
@@ -274,13 +274,15 @@ export function renderActivityView(operations: ChangeOperation[]): HTMLElement {
     const title =
       op.kind === "rdpSession"
         ? `RDP session: ${op.targets[0] ?? "remote host"}`
-        : op.kind === "aptRefresh"
-          ? "Refresh package lists"
-          : op.kind === "serviceRestart"
-            ? `Restart ${op.targets[0] ?? "service"}`
-            : op.kind === "configureSshdPqKex"
-              ? t("kex.planTitle")
-              : `Update ${op.targets.length} package${op.targets.length === 1 ? "" : "s"}`;
+        : op.kind === "fileTransfer"
+          ? t("transfer.activityTitle", { target: op.targets[0] ?? "remote file" })
+          : op.kind === "aptRefresh"
+            ? "Refresh package lists"
+            : op.kind === "serviceRestart"
+              ? `Restart ${op.targets[0] ?? "service"}`
+              : op.kind === "configureSshdPqKex"
+                ? t("kex.planTitle")
+                : `Update ${op.targets.length} package${op.targets.length === 1 ? "" : "s"}`;
     const latest = op.events[op.events.length - 1];
     return el(
       "div",

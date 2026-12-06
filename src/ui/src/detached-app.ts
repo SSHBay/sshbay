@@ -1,7 +1,7 @@
 import { api, errMsg } from "./app-actions";
 import { openAuthorizeKeyOp, openTerminalWithTrustOp } from "./app-ops-extra";
 import { handleTransferProgress, initCommanderIfNeeded, type CommanderHost } from "./commander-ops";
-import { createInitialCommanderState, type TransferInfo } from "./commander-types";
+import { createInitialCommanderState, type TransferInfo, type TransferProtocolChoice } from "./commander-types";
 import { parseDetachedParams, type DetachedWindowParams } from "./detached-pane";
 import { initDndBridge } from "./dnd-bridge";
 import { brandMark, el, isProductionTag, setTimezonePref, statusPill } from "./dom";
@@ -63,6 +63,7 @@ export async function startDetachedApp(root: HTMLElement): Promise<void> {
 
   let detail: ServerDetailPayload | null = null;
   let serverTags: Record<string, string> = {};
+  let serverTransferProtocols: Record<string, string> = {};
   let tunnels: TunnelInfo[] = [];
   let presets: TunnelPreset[] = [];
   let rdpProfiles: RdpProfile[] = [];
@@ -141,6 +142,10 @@ export async function startDetachedApp(root: HTMLElement): Promise<void> {
       ),
     onFlash: flash,
     canUpload: () => Boolean(detail && detail.snapshot.connection.state === "connected" && detail.snapshot.profile.access.interactiveShell),
+    hasShellPermission: () => Boolean(detail?.snapshot.profile.access.interactiveShell),
+    getDefaultRemoteDir: () => detail?.snapshot.profile.sshOptions?.defaultRemoteDir,
+    getServerProtocol: (sid): TransferProtocolChoice | undefined => serverTransferProtocols[sid] as TransferProtocolChoice | undefined,
+    onOpenInCommander: () => { void api.dockToolPane(params.label).catch(() => {}); },
   });
 
   const bodyWrap = el("main", { className: "detached-body", id: "main" }, noticeSlot, bodySlot, params.pane === "terminal" ? termCtrl.element() : null);
@@ -332,13 +337,15 @@ export async function startDetachedApp(root: HTMLElement): Promise<void> {
   };
 
   const loadAll = async () => {
-    const [d, tags, ui] = await Promise.allSettled([
+    const [d, tags, ui, protos] = await Promise.allSettled([
       api.getServerDetail(params.serverId),
       api.listTags(),
       api.getUiPrefs(),
+      api.getServerTransferProtocols(),
     ]);
     if (d.status === "fulfilled") detail = d.value;
     if (tags.status === "fulfilled") serverTags = tags.value;
+    if (protos.status === "fulfilled") serverTransferProtocols = protos.value;
     if (ui.status === "fulfilled") {
       setTimezonePref(ui.value.timezone);
       if (ui.value.locale) setLocale(ui.value.locale);

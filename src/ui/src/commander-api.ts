@@ -3,8 +3,11 @@ import type {
   CommanderFilePreview,
   CommanderFileStat,
   CommanderRemoteDirListing,
+  ConsoleScpLaunchResult,
   LocalDirListing,
+  TransferCallOptions,
   TransferInfo,
+  TransferSettings,
 } from "./commander-types";
 import type { RemoteDirListing, RemoteFilePreview } from "./types";
 
@@ -68,16 +71,80 @@ export const commanderApi = {
   remoteChmod: (serverId: string, path: string, modeOctal: string) =>
     call<{ ok: boolean; mode: string; modeOctal: string }>("commander_remote_chmod", { serverId, path, modeOctal }),
 
-  upload: (serverId: string, localPath: string, remoteDir: string, overwrite = false) =>
-    call<TransferInfo>("commander_upload", { serverId, localPath, remoteDir, overwrite }),
-  download: (serverId: string, remotePath: string, localDir: string, overwrite = false) =>
-    call<TransferInfo>("commander_download", { serverId, remotePath, localDir, overwrite }),
+  upload: (
+    serverId: string,
+    localPath: string,
+    remoteDir: string,
+    overwrite = false,
+    opts?: TransferCallOptions,
+  ) =>
+    call<TransferInfo>("commander_upload", {
+      serverId,
+      localPath,
+      remoteDir,
+      overwrite,
+      ...(opts?.protocolOverride ? { protocolOverride: opts.protocolOverride } : {}),
+      ...(opts?.conflictPolicy ? { conflictPolicy: opts.conflictPolicy } : {}),
+      ...(opts?.resume ? { resume: true } : {}),
+      ...(opts?.preserveTimestamps ? { preserveTimestamps: true } : {}),
+    }),
+  download: (
+    serverId: string,
+    remotePath: string,
+    localDir: string,
+    overwrite = false,
+    opts?: TransferCallOptions,
+  ) =>
+    call<TransferInfo>("commander_download", {
+      serverId,
+      remotePath,
+      localDir,
+      overwrite,
+      ...(opts?.protocolOverride ? { protocolOverride: opts.protocolOverride } : {}),
+      ...(opts?.conflictPolicy ? { conflictPolicy: opts.conflictPolicy } : {}),
+      ...(opts?.resume ? { resume: true } : {}),
+      ...(opts?.preserveTimestamps ? { preserveTimestamps: true } : {}),
+    }),
   uploadBytes: (serverId: string, remoteDir: string, fileName: string, dataBase64: string, overwrite = false) =>
     call<TransferInfo>("commander_upload_bytes", { serverId, remoteDir, fileName, dataBase64, overwrite }),
   cancelTransfer: (transferId: string) =>
     call<{ cancelled: boolean }>("commander_cancel_transfer", { transferId }),
   listTransfers: () =>
     call<TransferInfo[]>("commander_list_transfers"),
+  enqueueTransfer: (args: {
+    serverId: string;
+    direction: "upload" | "download";
+    localPath: string;
+    remotePath: string;
+    overwrite?: boolean;
+    protocolOverride?: string;
+    conflictPolicy?: string;
+    resume?: boolean;
+    preserveTimestamps?: boolean;
+  }) => call<{ queued: boolean }>("enqueue_transfer", args),
+  retryTransfer: (transferId: string, resume = false, protocolOverride?: string) =>
+    call<TransferInfo>("retry_transfer", {
+      transferId,
+      resume,
+      ...(protocolOverride ? { protocolOverride } : {}),
+    }),
+  abortPartialTransfer: (transferId: string) =>
+    call<{ aborted: boolean }>("abort_partial_transfer", { transferId }),
+  clearFinishedTransfers: () =>
+    call<{ cleared: number }>("clear_finished_transfers"),
+  getTransferSettings: () =>
+    call<TransferSettings>("get_transfer_settings"),
+  setTransferSettings: (settings: TransferSettings) =>
+    call<TransferSettings>("set_transfer_settings", { ...settings }),
+  launchConsoleScpTransfer: (args: {
+    serverId: string;
+    direction: "upload" | "download";
+    localPath: string;
+    remotePath: string;
+    protocol?: string;
+  }) => call<ConsoleScpLaunchResult>("launch_console_scp_transfer", args),
+  confirmCloseWithActiveTransfers: () =>
+    call<{ closing: boolean }>("confirm_close_with_active_transfers"),
 };
 
 function toClientHex(text: string): string {
