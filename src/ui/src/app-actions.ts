@@ -1,3 +1,4 @@
+import { uxApi } from "./app-actions-ux";
 import { SERVER_NAV, type ViewId } from "./chrome";
 import type { DetachedPaneInfo, DetachedPaneKind } from "./detached-pane";
 import { call } from "./ipc";
@@ -90,8 +91,12 @@ export const api = {
   listFleet: () => call<LiveServerSnapshot[]>("list_fleet"),
   listSshAliases: () => call<string[]>("list_ssh_aliases"),
   discoverSshHosts: () => call<DiscoveredSshHost[]>("discover_ssh_hosts"),
-  testSshConnection: (alias: string, direct?: DirectSshConfig | null) =>
-    call<SshConnectionDiagnostic>("test_ssh_connection", { alias, ...(direct ? { direct } : {}) }),
+  testSshConnection: (alias: string, direct?: DirectSshConfig | null, authMode?: SshAuthMode) =>
+    call<SshConnectionDiagnostic>("test_ssh_connection", {
+      alias,
+      ...(direct ? { direct } : {}),
+      ...(authMode ? { authMode } : {}),
+    }),
   addServer: (
     displayName: string,
     alias: string,
@@ -326,6 +331,7 @@ export const api = {
   proTestWebhook: (id: string) => call<ProWebhook>("pro_test_webhook", { id }),
   proExportAudit: (format: "json" | "csv", serverId?: string) =>
     call<AuditExportResult>("pro_export_audit", { format, serverId: serverId ?? null }),
+  ...uxApi,
 };
 
 export function buildPaletteItems(

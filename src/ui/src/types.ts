@@ -1,4 +1,4 @@
-import type { ServerSshOptions, SshdKexPosture } from "./types-wave3";
+import type { ServerSshOptions, SshAuthMode, SshdKexPosture, TransferProtocolPref } from "./types-wave3";
 
 export interface ServerAccess {
   view: boolean;
@@ -32,6 +32,8 @@ export interface ServerProfile {
   direct?: DirectSshConfig | null;
   notes?: string | null;
   sshOptions?: ServerSshOptions;
+  authMode?: SshAuthMode;
+  transferProtocol?: TransferProtocolPref;
 }
 
 export interface DiscoveredSshHost {
@@ -54,6 +56,8 @@ export interface ServerImportDraft {
   interactiveShell?: boolean;
   notes?: string | null;
   sshOptions?: ServerSshOptions;
+  authMode?: SshAuthMode;
+  transferProtocol?: TransferProtocolPref;
 }
 
 export interface ImportServersResult {
@@ -290,6 +294,7 @@ export interface TerminalSessionInfo {
   account: string;
   endpoint: string;
   closeOnExit?: "always" | "cleanOnly" | "keep" | string;
+  interactiveAuth?: boolean;
 }
 
 export interface HealthEndpoint {

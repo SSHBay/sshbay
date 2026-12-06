@@ -42,7 +42,7 @@ export function parseSshCommand(raw: string): { ok: true; value: ParsedSshComman
       if (!u.hostname) return { ok: false, error: "URL is missing a hostname." };
       const port = u.port ? Number(u.port) : 22;
       if (!Number.isInteger(port) || port < 1 || port > 65535) return { ok: false, error: "Invalid SSH port." };
-      const user = u.username || "ubuntu";
+      const user = u.username.trim();
       return {
         ok: true,
         value: {
@@ -146,7 +146,7 @@ export function parseSshCommand(raw: string): { ok: true; value: ParsedSshComman
       kind: "direct",
       displayName: humanizeAlias(cleanHost),
       alias: slugifyHandle(port === 22 ? cleanHost : `${cleanHost}-${port}`),
-      direct: { host: cleanHost, user: (user || "ubuntu").trim(), port, identityFile, ...(proxyJump ? { proxyJump } : {}) },
+      direct: { host: cleanHost, user: (user ?? "").trim(), port, identityFile, ...(proxyJump ? { proxyJump } : {}) },
     },
   };
 }
@@ -224,10 +224,14 @@ export function parseServerImportText(raw: string): { items: ServerImportDraft[]
 
     const displayName = (norm.displayname ?? norm.name ?? norm.title ?? norm.label ?? humanizeAlias(aliasRaw || host)).slice(0, 80);
     if (isDirect) {
+      if (!user) {
+        errors.push(`Row ${i + 1}: missing 'user' for direct host '${host}'.`);
+        continue;
+      }
       items.push({
         displayName,
         alias: uniqueAlias,
-        direct: { host, user: user || "ubuntu", port, identityFile: identityFile || null, ...(proxyJump ? { proxyJump } : {}) },
+        direct: { host, user, port, identityFile: identityFile || null, ...(proxyJump ? { proxyJump } : {}) },
         ...(tag ? { tag } : {}),
       });
     } else {

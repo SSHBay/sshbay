@@ -202,6 +202,7 @@ mod tests {
                 jump_hops: vec![],
                 identity_override: None,
                 user_override: None,
+                host_key_alias: None,
             },
             target: VerifiedTarget { host_key: "SHA256:k".into(), machine_id: "m".into(), account: "ops".into(), endpoint: "10.0.0.1:22".into() },
             connection: ConnectionState::default(),

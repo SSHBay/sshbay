@@ -45,7 +45,7 @@ export function append(parent: Node, children: Child[]): void {
   }
 }
 
-const ICONS: Record<string, string> = {
+const ICONS = {
   server: "M3 5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5Zm0 10a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4Zm4-8h.01M7 17h.01M11 7h6M11 17h6",
   overview: "M3 12h4l3-7 4 14 3-7h4",
   workloads: "M12 3 3 7.5 12 12l9-4.5L12 3ZM3 12l9 4.5 9-4.5M3 16.5 12 21l9-4.5",
@@ -75,7 +75,8 @@ const ICONS: Record<string, string> = {
   layers: "M12 3 3 7.5 12 12l9-4.5L12 3ZM3 12l9 4.5 9-4.5M3 16.5 12 21l9-4.5",
   bell: "M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9ZM13.73 21a2 2 0 0 1-3.46 0",
   chart: "M4 19h16M7 16V9M12 16V5M17 16v-4",
-};
+  key: "M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4",
+} as const satisfies Record<string, string>;
 
 export type IconName = keyof typeof ICONS;
 

@@ -1,5 +1,12 @@
 import { el, icon, showManagedModal } from "../dom";
-import type { DirectSshConfig, IdentityProfile, ServerProfile, ServerSshOptions } from "../types";
+import type {
+  DirectSshConfig,
+  IdentityProfile,
+  ServerProfile,
+  ServerSshOptions,
+  SshAuthMode,
+  TransferProtocolPref,
+} from "../types";
 import { createSshExtraControls } from "./add-server-ssh-extra";
 
 export function openEditProfileDialog(
@@ -11,8 +18,12 @@ export function openEditProfileDialog(
     direct: DirectSshConfig | null,
     notes: string,
     sshOptions: ServerSshOptions,
+    authMode: SshAuthMode,
+    transferProtocol: TransferProtocolPref,
   ) => Promise<void>,
   identities: IdentityProfile[] = [],
+  initialAuthMode: SshAuthMode = "auto",
+  initialTransferProtocol: TransferProtocolPref = "autoSftp",
 ): void {
   const nameIn = el("input", { className: "input", required: true, maxLength: 80, value: existing.displayName }) as HTMLInputElement;
   const aliasIn = el("input", { className: "input", required: true, maxLength: 63, value: existing.alias }) as HTMLInputElement;
@@ -24,6 +35,8 @@ export function openEditProfileDialog(
   const extras = createSshExtraControls({
     initialNotes: existing.notes,
     initialSshOptions: existing.sshOptions,
+    initialAuthMode,
+    initialTransferProtocol,
     identities,
     keyInput: keyIn,
     userInput: userIn,
@@ -56,7 +69,15 @@ export function openEditProfileDialog(
             nextDirect = { host: hostIn.value.trim(), user: userIn.value.trim(), port, identityFile: keyIn.value.trim() || null, proxyJump: jumpIn.value.trim() || null };
           }
           const extraVals = extras.getValues();
-          await onSave(nameIn.value.trim(), aliasIn.value.trim(), nextDirect, extraVals.notes, extraVals.sshOptions);
+          await onSave(
+            nameIn.value.trim(),
+            aliasIn.value.trim(),
+            nextDirect,
+            extraVals.notes,
+            extraVals.sshOptions,
+            extraVals.authMode,
+            extraVals.transferProtocol,
+          );
           closeDialog();
         } catch (err) {
           errBox.textContent = err instanceof Error ? err.message : String(err);

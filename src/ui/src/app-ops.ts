@@ -1,6 +1,7 @@
 import { api, errMsg } from "./app-actions";
 import * as appOpsExtra from "./app-ops-extra";
 import type { ViewId } from "./chrome";
+import { extractErrorCode } from "./error-rules";
 import { loadRdpStateOp } from "./rdp-ops";
 import { humanizeAlias, type AddServerTab } from "./server-import";
 import type {
@@ -15,6 +16,7 @@ import type {
 import { resetServerContext, type RouterContext } from "./view-router";
 import { createInitialContainerState } from "./views/containers-panel";
 import { openAddServerDialog } from "./views/add-server-modal";
+import { openHostKeyVerificationModal } from "./views/host-key-modal";
 
 export interface OpsHost {
   ctx: RouterContext;
@@ -46,6 +48,7 @@ export async function openAddServerModal(host: OpsHost, initialTab: AddServerTab
   openAddServerDialog(discovered, aliases, initialTab, {
     fleet: host.ctx.fleet,
     identities,
+    runtimeMode: host.ctx.runtimeMode,
     onAddOne: async (draft) => {
       const saved = await api.addServer(
         draft.displayName,
@@ -56,7 +59,24 @@ export async function openAddServerModal(host: OpsHost, initialTab: AddServerTab
         draft.notes,
         draft.sshOptions,
       );
-      host.flash("ok", `Added ${saved.displayName} (${saved.direct ? `${saved.direct.user}@${saved.direct.host}:${saved.direct.port}` : saved.alias}).`);
+      let prefErr: string | null = null;
+      try {
+        if (draft.authMode && draft.authMode !== "auto") {
+          await api.setServerAuthMode(saved.id, draft.authMode);
+          host.ctx.serverAuthModes[saved.id] = draft.authMode;
+        }
+        if (draft.transferProtocol && draft.transferProtocol !== "autoSftp") {
+          await api.setServerTransferProtocol(saved.id, draft.transferProtocol);
+          host.ctx.serverTransferProtocols[saved.id] = draft.transferProtocol;
+        }
+      } catch (err) {
+        prefErr = errMsg(err);
+      }
+      if (prefErr) {
+        host.flash("warn", `Added ${saved.displayName}, but saving auth/transfer preferences failed: ${prefErr}`);
+      } else {
+        host.flash("ok", `Added ${saved.displayName} (${saved.direct ? `${saved.direct.user}@${saved.direct.host}:${saved.direct.port}` : saved.alias}).`);
+      }
       await host.loadFleet();
       host.navigate("overview", saved.id);
     },
@@ -146,8 +166,23 @@ export async function connectServerOp(host: OpsHost, p: ServerProfile): Promise<
       }
     }
   } catch (err) {
+    const code = extractErrorCode(err);
     host.flash("err", errMsg(err), err);
     await host.loadFleet();
+    if (host.ctx.runtimeMode === "desktop" && (code === "hostKeyMissing" || code === "hostKeyMismatch")) {
+      const latest = host.ctx.fleet.find((s) => s.profile.id === p.id)?.profile ?? p;
+      openHostKeyVerificationModal({
+        displayName: latest.displayName,
+        serverProfile: latest,
+        onFlash: host.flash,
+        onResolved: () => {
+          void host.loadFleet().then(() => {
+            const refreshed = host.ctx.fleet.find((s) => s.profile.id === p.id)?.profile ?? latest;
+            void connectServerOp(host, refreshed);
+          });
+        },
+      });
+    }
   } finally {
     host.ctx.busy = false;
     host.renderHeaderAndChrome();

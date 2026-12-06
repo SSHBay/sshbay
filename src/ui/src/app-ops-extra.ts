@@ -1,9 +1,19 @@
 import { api, errMsg } from "./app-actions";
 import type { ViewId } from "./chrome";
+import { extractErrorCode } from "./error-rules";
+import { openAuthorizeKeyModal } from "./views/authorize-key-modal";
 import type { ContainerPanelCallbacks, ContainerSubTab } from "./views/containers-panel";
+import { openHostKeyVerificationModal } from "./views/host-key-modal";
 import { createInitialLiveLogState, type LiveLogCallbacks } from "./views/live-logs-panel";
 import type { ProcessPanelCallbacks, ProcessPanelState } from "./views/processes-panel";
-import type { LogStreamInfo, TerminalSessionInfo } from "./types";
+import type {
+  LiveServerSnapshot,
+  LogStreamInfo,
+  ServerDetailPayload,
+  ServerProfile,
+  SshAuthMode,
+  TerminalSessionInfo,
+} from "./types";
 import type { RouterContext } from "./view-router";
 
 export interface ExtraOpsHost {
@@ -286,4 +296,85 @@ export function buildLiveLogCallbacks(
     onDismiss: () => { host.ctx.liveLogState = createInitialLiveLogState(); host.renderBody(); },
     onDetach,
   };
+}
+
+export interface TerminalTrustContext {
+  runtimeMode: "desktop" | "browser";
+  fleet: LiveServerSnapshot[];
+  detail?: ServerDetailPayload | null;
+  serverAuthModes?: Record<string, SshAuthMode>;
+}
+
+export async function openTerminalWithTrustOp(
+  ctx: TerminalTrustContext,
+  profile: ServerProfile,
+  cols: number,
+  rows: number,
+  hooks: {
+    flash: (tone: "ok" | "err" | "warn", text: string, err?: unknown) => void;
+    loadFleet: () => Promise<void>;
+    attachTerminal: (info: TerminalSessionInfo) => void;
+  },
+): Promise<TerminalSessionInfo | null> {
+  try {
+    return await api.openTerminal(profile, cols, rows);
+  } catch (err) {
+    const code = extractErrorCode(err);
+    hooks.flash("err", errMsg(err), err);
+    if (ctx.runtimeMode === "desktop" && (code === "hostKeyMissing" || code === "hostKeyMismatch")) {
+      openHostKeyVerificationModal({
+        displayName: profile.displayName,
+        serverProfile: profile,
+        onFlash: hooks.flash,
+        onResolved: () => {
+          void hooks.loadFleet().then(async () => {
+            const refreshed =
+              ctx.fleet.find((s) => s.profile.id === profile.id)?.profile ??
+              (ctx.detail?.snapshot.profile.id === profile.id ? ctx.detail.snapshot.profile : null) ??
+              profile;
+            try {
+              const info = await api.openTerminal(refreshed, cols, rows);
+              hooks.attachTerminal(info);
+            } catch (err2) {
+              hooks.flash("err", errMsg(err2), err2);
+            }
+          });
+        },
+      });
+    }
+    return null;
+  }
+}
+
+export function openAuthorizeKeyOp(
+  ctx: TerminalTrustContext,
+  session: TerminalSessionInfo,
+  hooks: {
+    flash: (tone: "ok" | "err" | "warn", text: string, err?: unknown) => void;
+    loadFleet: () => Promise<void>;
+    loadDetail: (id: string) => Promise<void>;
+  },
+): void {
+  const profile =
+    (ctx.detail?.snapshot.profile.id === session.serverId ? ctx.detail.snapshot.profile : null) ??
+    ctx.fleet.find((s) => s.profile.id === session.serverId)?.profile ??
+    null;
+  if (!profile) return;
+  openAuthorizeKeyModal({
+    profile,
+    session,
+    onFlash: hooks.flash,
+    onAuthorized: ({ verified }) => {
+      if (!verified) return;
+      if (ctx.serverAuthModes) {
+        const curMode = ctx.serverAuthModes[profile.id] ?? "auto";
+        if (curMode === "password" || curMode === "keyboardInteractive") {
+          ctx.serverAuthModes[profile.id] = "auto";
+        }
+      }
+      // Backend authorize_ssh_key_in_terminal attaches direct identity_file + auto authMode
+      // atomically without resetting access_shell or closing the active terminal (`H-2`).
+      void Promise.all([hooks.loadFleet(), hooks.loadDetail(profile.id)]);
+    },
+  });
 }

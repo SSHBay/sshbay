@@ -68,6 +68,8 @@ export interface SshConnectionDiagnostic {
   detectedOsFamily?: string | null;
   detail: string;
   remediation: string | null;
+  remediationCommand?: string | null;
+  errorCode?: string | null;
   kex?: SshKexDiagnostic;
 }
 

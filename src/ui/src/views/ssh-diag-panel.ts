@@ -8,7 +8,8 @@ import {
 import { el, icon, statusPill } from "../dom";
 import { extractErrorCode, resolveGuidanceByCode } from "../error-rules";
 import { t } from "../i18n";
-import type { DirectSshConfig, SshConnectionDiagnostic, SshKexDiagnostic } from "../types";
+import type { DirectSshConfig, ServerProfile, SshAuthMode, SshConnectionDiagnostic, SshKexDiagnostic } from "../types";
+import { openHostKeyVerificationModal } from "./host-key-modal";
 
 const SSH_DIAG_SLOTS = (): DiagnosticSlotSpec[] => [
   { id: "handshake", label: t("diag.slotHandshake"), pendingHint: t("sshTest.running") },
@@ -90,10 +91,19 @@ export function renderSshDiagPendingSlots(): NamedSlotController {
   return createNamedSlotGroup(SSH_DIAG_SLOTS());
 }
 
+export interface SshDiagActionContext {
+  alias?: string | null;
+  direct?: DirectSshConfig | null;
+  serverProfile?: ServerProfile | null;
+  runtimeMode?: "desktop" | "browser";
+  onRetryTest?: () => void;
+}
+
 export function populateSshDiagSlots(
   slots: NamedSlotController,
   res: SshConnectionDiagnostic,
   onJump?: (target: DiagnosticJumpTarget) => void,
+  actionCtx?: SshDiagActionContext,
 ): void {
   const tone = res.reachable ? "ok" : "warn";
   const agentLabel = res.agentAvailable
@@ -108,14 +118,15 @@ export function populateSshDiagSlots(
       : res.detectedOsFamily && res.detectedOsFamily !== "unknown"
         ? res.detectedOsFamily
         : t("common.unknown"));
-  const copyLabel = el("span", null, "Copy command");
-  const copyBtn = res.remediation
+  const cmdText = res.remediationCommand?.trim() || null;
+  const copyLabel = el("span", null, t("diag.copyCmd"));
+  const copyBtn = cmdText
     ? el(
         "button",
         {
           type: "button",
           className: "btn sm",
-          onClick: () => { void copyTextSafe(res.remediation!).then((ok) => { if (ok) copyLabel.textContent = "Copied"; }); },
+          onClick: () => { void copyTextSafe(cmdText).then((ok) => { if (ok) copyLabel.textContent = t("diag.copied"); }); },
         },
         icon("copy", 13),
         copyLabel,
@@ -130,31 +141,64 @@ export function populateSshDiagSlots(
       el(
         "div",
         { className: "card-head" },
-        el("strong", null, res.reachable ? `Verified OpenSSH handshake (${res.latencyMs ?? "?"} ms)` : "OpenSSH check failed"),
+        el("strong", null, res.reachable ? t("diag.handshakeOk", { ms: String(res.latencyMs ?? "?") }) : t("diag.handshakeFail")),
         res.reachable ? statusPill(res.ubuntuSupported ? "ok" : "muted", osLabel) : null,
       ),
       el("div", null, res.detail),
-      res.remediation ? el("pre", { className: "command-box" }, res.remediation) : null,
+      res.remediation ? el("div", { className: "muted" }, res.remediation) : null,
+      cmdText ? el("pre", { className: "command-box" }, cmdText) : null,
       copyBtn ? el("div", { className: "row-actions" }, copyBtn) : null,
     ),
   );
 
+  const codeGuidance = res.errorCode ? resolveGuidanceByCode(res.errorCode) : null;
   const trustGuidance =
-    res.knownHostsStatus !== "pinned"
+    codeGuidance
       ? el(
           "div",
           { className: "finding-guidance" },
-          el("div", null, el("strong", null, `${t("err.whyLabel")} `), t("err.hostKey.why")),
-          el("div", null, el("strong", null, `${t("err.whatLabel")} `), t("err.hostKey.what")),
+          el("div", null, el("strong", null, `${t("err.whyLabel")} `), codeGuidance.why),
+          el("div", null, el("strong", null, `${t("err.whatLabel")} `), codeGuidance.whatToDo),
         )
-      : !res.reachable
+      : res.knownHostsStatus !== "pinned"
         ? el(
             "div",
             { className: "finding-guidance" },
-            el("div", null, el("strong", null, `${t("err.whyLabel")} `), t("err.sshAuth.why")),
-            el("div", null, el("strong", null, `${t("err.whatLabel")} `), t("err.sshAuth.what")),
+            el("div", null, el("strong", null, `${t("err.whyLabel")} `), t("err.hostKey.why")),
+            el("div", null, el("strong", null, `${t("err.whatLabel")} `), t("err.hostKey.what")),
           )
-        : null;
+        : !res.reachable
+          ? el(
+              "div",
+              { className: "finding-guidance" },
+              el("div", null, el("strong", null, `${t("err.whyLabel")} `), t("err.sshAuth.why")),
+              el("div", null, el("strong", null, `${t("err.whatLabel")} `), t("err.sshAuth.what")),
+            )
+          : null;
+
+  const isMissingKey = res.knownHostsStatus === "missing" || res.errorCode === "hostKeyMissing";
+  const isMismatchKey = res.knownHostsStatus === "mismatch" || res.errorCode === "hostKeyMismatch";
+  const allowDesktopTrustBtn =
+    actionCtx?.runtimeMode === "desktop" && (isMissingKey || isMismatchKey);
+  const trustActionBtn = allowDesktopTrustBtn
+    ? el(
+        "button",
+        {
+          type: "button",
+          className: isMismatchKey ? "btn danger sm" : "btn primary sm",
+          onClick: () =>
+            openHostKeyVerificationModal({
+              displayName: actionCtx.serverProfile?.displayName,
+              serverProfile: actionCtx.serverProfile ?? null,
+              alias: actionCtx.alias ?? null,
+              direct: actionCtx.direct ?? null,
+              onResolved: () => actionCtx.onRetryTest?.(),
+            }),
+        },
+        icon("key", 13),
+        isMismatchKey ? t("hk.rotateBtn") : t("hk.verifyBtn"),
+      )
+    : null;
 
   slots.resolveSlot(
     "trust-agent",
@@ -164,15 +208,21 @@ export function populateSshDiagSlots(
       el(
         "div",
         { className: "row-actions" },
-        statusPill(res.knownHostsStatus === "pinned" ? "ok" : "warn", `known_hosts: ${res.knownHostsStatus}`),
+        statusPill(
+          res.knownHostsStatus === "pinned" ? "ok" : res.knownHostsStatus === "revoked" ? "err" : "warn",
+          `known_hosts: ${res.knownHostsStatus}`,
+        ),
         statusPill(res.agentAvailable ? "accent" : "muted", agentLabel),
       ),
       trustGuidance,
-      onJump && (!res.reachable || res.knownHostsStatus !== "pinned")
+      trustActionBtn || (onJump && (!res.reachable || res.knownHostsStatus !== "pinned"))
         ? el(
             "div",
-            { className: "row-actions" },
-            el("button", { type: "button", className: "btn sm", onClick: () => onJump({ kind: "help", topic: "fleet" }) }, t("err.act.sshGuide")),
+            { className: "row-actions", style: "flex-wrap:wrap;" },
+            trustActionBtn,
+            onJump && (!res.reachable || res.knownHostsStatus !== "pinned")
+              ? el("button", { type: "button", className: "btn sm", onClick: () => onJump({ kind: "help", topic: "fleet" }) }, t("err.act.sshGuide"))
+              : null,
           )
         : null,
     ),
@@ -184,27 +234,40 @@ export function populateSshDiagSlots(
 export function renderSshDiagBanner(
   res: SshConnectionDiagnostic,
   onJump?: (target: DiagnosticJumpTarget) => void,
+  actionCtx?: SshDiagActionContext,
 ): HTMLElement {
   const slots = renderSshDiagPendingSlots();
-  populateSshDiagSlots(slots, res, onJump);
+  populateSshDiagSlots(slots, res, onJump, actionCtx);
   return slots.element;
 }
 
 export function createConnectionTester(
-  getTarget: () => { alias: string; direct?: DirectSshConfig | null },
+  getTarget: () => {
+    alias: string;
+    direct?: DirectSshConfig | null;
+    authMode?: SshAuthMode;
+    serverProfile?: ServerProfile | null;
+    runtimeMode?: "desktop" | "browser";
+  },
   buttonLabel = "Test SSH & agent",
   onJump?: (target: DiagnosticJumpTarget) => void,
 ): { button: HTMLButtonElement; resultHost: HTMLElement } {
   const resultHost = el("div", null);
   const button = el("button", { type: "button", className: "btn sm" }, icon("overview", 14), buttonLabel);
-  button.addEventListener("click", async () => {
+  const runTest = async (): Promise<void> => {
     const spec = getTarget();
     button.disabled = true;
     const slots = renderSshDiagPendingSlots();
     resultHost.replaceChildren(slots.element);
     try {
-      const diag = await api.testSshConnection(spec.alias, spec.direct);
-      populateSshDiagSlots(slots, diag, onJump);
+      const diag = await api.testSshConnection(spec.alias, spec.direct, spec.authMode);
+      populateSshDiagSlots(slots, diag, onJump, {
+        alias: spec.alias,
+        direct: spec.direct,
+        serverProfile: spec.serverProfile ?? null,
+        runtimeMode: spec.runtimeMode,
+        onRetryTest: () => { void runTest(); },
+      });
     } catch (err) {
       const code = extractErrorCode(err);
       const g = resolveGuidanceByCode(code);
@@ -214,6 +277,7 @@ export function createConnectionTester(
     } finally {
       button.disabled = false;
     }
-  });
+  };
+  button.addEventListener("click", () => { void runTest(); });
   return { button, resultHost };
 }

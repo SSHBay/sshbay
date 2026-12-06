@@ -23,6 +23,8 @@ const DESKTOP_ONLY_COMMANDS: &[&str] = &[
     "send_wake_on_lan", "discover_putty_sessions", "scan_local_ssh_keys", "set_web_access",
     "rotate_web_access_token", "open_web_access_in_browser", "open_external_link",
     "restore_schema_backup", "delete_schema_backup", "confirm_recovery_exit",
+    "probe_ssh_host_key", "pin_ssh_host_key", "rotate_ssh_host_key",
+    "generate_local_ssh_key", "prepare_ssh_key_authorization", "authorize_ssh_key_in_terminal",
 ];
 
 /// Core commands that browser Web Access may invoke.

@@ -18,6 +18,7 @@ import { createConnectionTester } from "./ssh-diag-panel";
 export interface AddServerCallbacks {
   fleet?: LiveServerSnapshot[];
   identities?: IdentityProfile[];
+  runtimeMode?: "desktop" | "browser";
   onAddOne: (draft: ServerImportDraft) => Promise<void>;
   onImportBatch: (items: ServerImportDraft[]) => Promise<ImportServersResult>;
   onSaveRdp?: (input: RdpProfileInput) => Promise<void>;
@@ -77,7 +78,7 @@ export function openAddServerDialog(
   const dName = el("input", { className: "input", required: true, maxLength: 80, placeholder: "e.g. Production EU" }) as HTMLInputElement;
   const dHandle = el("input", { className: "input", required: true, maxLength: 63, placeholder: "e.g. prod-eu" }) as HTMLInputElement;
   const dHost = el("input", { className: "input", required: true, maxLength: 253, placeholder: "e.g. 203.0.113.10 or vps.example.com" }) as HTMLInputElement;
-  const dUser = el("input", { className: "input", required: true, maxLength: 64, placeholder: "e.g. ops", value: "ubuntu" }) as HTMLInputElement;
+  const dUser = el("input", { className: "input", required: true, maxLength: 64, placeholder: "e.g. root, ubuntu, ops" }) as HTMLInputElement;
   const dPort = el("input", { className: "input", type: "number", min: 1, max: 65535, required: true, value: "22" }) as HTMLInputElement;
   const dKey = el("input", { className: "input", maxLength: 260, placeholder: "Optional, e.g. ~/.ssh/id_ed25519" }) as HTMLInputElement;
   const dJump = el("input", { className: "input", maxLength: 253, placeholder: "Optional, e.g. bastion or ops@jump:22" }) as HTMLInputElement;
@@ -94,10 +95,10 @@ export function openAddServerDialog(
   });
   dUser.addEventListener("input", updatePinPreview);
   dPort.addEventListener("input", updatePinPreview);
-  const pinPreview = el("code", null, "ssh ubuntu@<host>");
+  const pinPreview = el("code", null, "ssh <user>@<host>");
   function updatePinPreview(): void {
     const h = dHost.value.trim() || "<host>";
-    const u = dUser.value.trim() || "ubuntu";
+    const u = dUser.value.trim() || "<user>";
     const p = Number(dPort.value) || 22;
     pinPreview.textContent = p === 22 ? `ssh ${u}@${h}` : `ssh -p ${p} ${u}@${h}`;
   }
@@ -210,9 +211,11 @@ export function openAddServerDialog(
     const diag = createConnectionTester(() => ({
       alias: dHandle.value.trim() || "direct-probe",
       direct: {
-        host: dHost.value.trim(), user: dUser.value.trim() || "ubuntu", port: Number(dPort.value) || 22,
+        host: dHost.value.trim(), user: dUser.value.trim(), port: Number(dPort.value) || 22,
         identityFile: dKey.value.trim() || null, proxyJump: dJump.value.trim() || null,
       },
+      authMode: directExtras.getValues().authMode,
+      runtimeMode: cb.runtimeMode,
     }));
 
     const submitBtn = el("button", { type: "submit", className: "btn primary" }, "Add server") as HTMLButtonElement;
@@ -240,6 +243,8 @@ export function openAddServerDialog(
               interactiveShell: allowShell.checked,
               notes: extra.notes || null,
               sshOptions: extra.sshOptions,
+              authMode: extra.authMode,
+              transferProtocol: extra.transferProtocol,
             });
             closeDialog();
           } catch (err) {
@@ -290,7 +295,11 @@ export function openAddServerDialog(
           }, el("option", { value: "" }, "Pick an alias..."), ...aliases.map((a) => el("option", { value: a }, a))))
       : null;
 
-    const diag = createConnectionTester(() => ({ alias: aAlias.value.trim() }));
+    const diag = createConnectionTester(() => ({
+      alias: aAlias.value.trim(),
+      authMode: aliasExtras.getValues().authMode,
+      runtimeMode: cb.runtimeMode,
+    }));
     const saveBtn = el("button", { type: "submit", className: "btn primary" }, "Add server") as HTMLButtonElement;
     const form = el(
       "form",
@@ -310,6 +319,8 @@ export function openAddServerDialog(
               interactiveShell: allowShell.checked,
               notes: extra.notes || null,
               sshOptions: extra.sshOptions,
+              authMode: extra.authMode,
+              transferProtocol: extra.transferProtocol,
             });
             closeDialog();
           } catch (err) {

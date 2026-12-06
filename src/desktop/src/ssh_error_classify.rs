@@ -132,6 +132,22 @@ fn safe_target_hint(target_hint: Option<&str>) -> Option<&str> {
     target_hint.map(str::trim).filter(|s| is_safe_cli_target_hint(s))
 }
 
+fn format_ssh_remediation(t: &str, verbose: bool) -> String {
+    let prefix = if verbose { "ssh -v" } else { "ssh" };
+    let split = if let Some((head, port_s)) = t.rsplit_once("]:") {
+        port_s.parse::<u16>().ok().filter(|p| *p != 22 && *p > 0).map(|p| (format!("{head}]"), p))
+    } else if t.matches(':').count() == 1 {
+        t.rsplit_once(':')
+            .and_then(|(head, port_s)| port_s.parse::<u16>().ok().filter(|p| *p != 22 && *p > 0).map(|p| (head.to_string(), p)))
+    } else {
+        None
+    };
+    match split {
+        Some((host, port)) => format!("{prefix} -p {port} {host}"),
+        None => format!("{prefix} {t}"),
+    }
+}
+
 pub fn classify_ssh_stderr(
     stderr: &str,
     exit_code: i32,
@@ -184,7 +200,7 @@ pub fn classify_ssh_stderr(
             summary: "Host key not yet verified".into(),
             detail: "This server's SSH host key is not pinned in known_hosts or SSHBay's trust store yet.".into(),
             remediation: "Verify the server's SHA-256 fingerprint using SSHBay's host verification dialog before connecting.".into(),
-            remediation_command: clean_target.map(|t| format!("ssh {t}")),
+            remediation_command: clean_target.map(|t| format_ssh_remediation(t, false)),
             auth_methods: methods,
         };
     }
@@ -302,7 +318,10 @@ pub fn classify_ssh_stderr(
         };
     }
 
-    if accepts_interactive && (lower.contains("permission denied") || lower.contains("no more authentication methods")) {
+    if accepts_interactive
+        && (auth_mode.allows_interactive_tty() || !accepts_publickey)
+        && (lower.contains("permission denied") || lower.contains("no more authentication methods"))
+    {
         let key_note = if accepts_publickey {
             "The server accepts password or keyboard-interactive login (as well as SSH keys), which cannot run in background batch mode."
         } else {
@@ -359,7 +378,7 @@ pub fn classify_ssh_stderr(
             format!("OpenSSH exited with code {exit_code}: {redacted_excerpt}")
         },
         remediation: "Inspect the SSH host, port, username, and ssh-agent status, or run Connection Diagnostics for details.".into(),
-        remediation_command: clean_target.map(|t| format!("ssh -v {t}")),
+        remediation_command: clean_target.map(|t| format_ssh_remediation(t, true)),
         auth_methods: methods,
     }
 }

@@ -91,10 +91,31 @@ pub fn check_regular_file(path: &Path) -> AppResult<()> {
 
 /// Writes a file atomically in the same directory using a unique temp file + rename.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> AppResult<()> {
+    write_atomic_inner(path, bytes, true)
+}
+
+/// Writes a user-owned file (e.g. `~/.ssh/known_hosts`) atomically with a private file ACL
+/// while creating the parent directory privately only if missing (without mutating an existing
+/// parent directory's ACL, while still rejecting reparse points/symlinks).
+pub fn write_atomic_preserving_parent_acl(path: &Path, bytes: &[u8]) -> AppResult<()> {
+    write_atomic_inner(path, bytes, false)
+}
+
+fn write_atomic_inner(path: &Path, bytes: &[u8], enforce_parent_acl: bool) -> AppResult<()> {
     let parent = path
         .parent()
         .ok_or_else(|| AppError::internal("Target file has no parent directory."))?;
-    ensure_private_dir(parent)?;
+    if enforce_parent_acl || !parent.exists() {
+        ensure_private_dir(parent)?;
+    } else {
+        let meta = fs::symlink_metadata(parent)?;
+        if !meta.is_dir() || is_reparse_point(&meta) {
+            return Err(AppError::forbidden(
+                "unsafeDataDir",
+                "Target directory must be a regular non-reparse directory.",
+            ));
+        }
+    }
     check_regular_file(path)?;
     let tmp = parent.join(format!(
         ".{}.{}.tmp",

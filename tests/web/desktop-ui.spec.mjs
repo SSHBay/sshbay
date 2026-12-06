@@ -982,6 +982,7 @@ test("interactive shell onboarding supports Add Server opt-in checkbox and one-c
   await addDialog.getByLabel("Server name").fill("Wsl Dev");
   await addDialog.getByLabel("Profile handle").fill("wsl-dev");
   await addDialog.getByLabel("Host or IP").fill("127.0.0.1");
+  await addDialog.getByLabel("SSH user").fill("ubuntu");
   await addDialog.getByLabel("Port").fill("2222");
   await addDialog.getByRole("button", { name: "Add server" }).click();
   await expect(addDialog).toBeHidden();

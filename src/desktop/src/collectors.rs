@@ -120,13 +120,23 @@ async fn run_collector(
 ) -> AppResult<(LinuxIdentity, Value)> {
     let cmd = wrap_python(script);
     let out = run_ssh(binding, pinned_kh, &cmd, None, Duration::from_secs(24), 524_288).await?;
+    if out.exit_code == 255 {
+        let classified = crate::ssh_error_classify::classify_ssh_stderr(
+            &out.stderr,
+            out.exit_code,
+            crate::ssh_auth::SshAuthMode::Auto,
+            binding.proxy_jump.is_some(),
+            None,
+        );
+        return Err(AppError::unavailable(classified.code, classified.detail));
+    }
+    if out.exit_code != 0 {
+        let diag = classify_ssh_failure(out.exit_code, &out.stderr);
+        return Err(AppError::unavailable(diag.0, diag.1));
+    }
     let host_key = out.host_key.ok_or_else(|| {
         AppError::unavailable("hostIdentityUnavailable", "Could not verify the SSH host key fingerprint.")
     })?;
-    if out.exit_code != 0 {
-        let diag = classify_ssh_failure(&out.stderr);
-        return Err(AppError::unavailable(diag.0, diag.1));
-    }
     let received_at = Utc::now();
     let root: Value = serde_json::from_str(out.stdout.trim())
         .map_err(|_| AppError::unavailable("invalidObservation", "Collector returned invalid JSON."))?;
@@ -134,13 +144,24 @@ async fn run_collector(
     Ok((identity, root))
 }
 
-fn classify_ssh_failure(stderr: &str) -> (&'static str, &'static str) {
+fn classify_ssh_failure(exit_code: i32, stderr: &str) -> (&'static str, &'static str) {
     let lower = stderr.to_ascii_lowercase();
     if lower.contains("host key verification failed") || lower.contains("remote host identification has changed") {
         return ("hostTrustRequired", "The SSH host key is unknown or changed. Verify it via native OpenSSH.");
     }
     if lower.contains("permission denied") || lower.contains("publickey") {
         return ("nativeAuthenticationRequired", "SSH public-key authentication failed. Unlock your SSH key.");
+    }
+    if exit_code == 127
+        || ((lower.contains("/usr/bin/python3") || lower.contains("python3:"))
+            && (lower.contains("not found") || lower.contains("no such file")))
+        || ((lower.contains("/usr/bin/timeout") || lower.contains("timeout:"))
+            && (lower.contains("not found") || lower.contains("no such file")))
+    {
+        return (
+            "pythonUnavailable",
+            "Remote Linux host does not have /usr/bin/python3 or /usr/bin/timeout installed.",
+        );
     }
     ("nativeReadFailed", "Native SSH read failed. Verify host connectivity and ~/.ssh/config.")
 }
@@ -375,7 +396,7 @@ pub async fn collect_workload_logs(
         return Err(AppError::conflict("remoteIdentityChanged", "SSH host key verification mismatch."));
     }
     if out.exit_code == 255 {
-        let diag = classify_ssh_failure(&out.stderr);
+        let diag = classify_ssh_failure(out.exit_code, &out.stderr);
         return Err(AppError::unavailable(diag.0, diag.1));
     }
     let mut lines: Vec<String> = out

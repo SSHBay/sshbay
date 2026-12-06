@@ -38,9 +38,11 @@ import type {
   ServerImportDraft,
   ServerProfile,
   SshAgentInspectResult,
+  SshAuthMode,
   SystemScheduleFirewallReport,
   TerminalSessionInfo,
   TimezonePref,
+  TransferProtocolPref,
   TunnelInfo,
   TunnelPreset,
   WebAccessStatus,
@@ -100,6 +102,9 @@ export interface RouterContext {
   filesLoading: boolean;
   commanderState: CommanderState;
   serverTags: Record<string, string>;
+  serverAuthModes: Record<string, SshAuthMode>;
+  serverTransferProtocols: Record<string, TransferProtocolPref>;
+  runtimeMode: "desktop" | "browser";
   thresholds: AlertThresholds;
   webAccess: WebAccessStatus | null;
   retention: RetentionStatus | null;
@@ -218,6 +223,9 @@ export function createInitialContext(theme: ThemePref, timezone: TimezonePref = 
     filesLoading: false,
     commanderState: createInitialCommanderState(),
     serverTags: {},
+    serverAuthModes: {},
+    serverTransferProtocols: {},
+    runtimeMode: "desktop",
     thresholds: { ...DEFAULT_THRESHOLDS },
     webAccess: null,
     retention: null,

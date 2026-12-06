@@ -207,6 +207,8 @@ pub fn export_workspace_backup_selective(
 
     if sections.servers || sections.tunnel_presets || sections.checks_and_recovery {
         let tags = prefs.list_tags()?;
+        let auth_modes = crate::ssh_auth::load_server_auth_modes(db_path).unwrap_or_default();
+        let transfer_protos = crate::ssh_auth::load_server_transfer_protocols(db_path).unwrap_or_default();
         let presets = if sections.tunnel_presets { prefs.list_tunnel_presets(None)? } else { Vec::new() };
         let server_entries: Vec<Value> = servers
             .iter()
@@ -237,6 +239,8 @@ pub fn export_workspace_backup_selective(
                     "access": s.access,
                     "notes": s.notes,
                     "tag": tags.get(&s.id).cloned().unwrap_or_default(),
+                    "authMode": auth_modes.get(&s.id).copied().unwrap_or_default(),
+                    "transferProtocol": transfer_protos.get(&s.id).copied().unwrap_or_default(),
                     "sshOptions": {
                         "closeOnExit": s.ssh_options.close_on_exit,
                         "keepaliveInterval": s.ssh_options.keepalive_interval,

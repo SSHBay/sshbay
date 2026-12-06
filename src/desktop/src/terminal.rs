@@ -3,8 +3,12 @@
 
 use crate::error::{AppError, AppResult};
 use crate::observations::ObservationManager;
-use crate::ssh::{acquire_pinned_known_hosts, resolve_binding, ssh_executable, PinnedKnownHostsLease};
-use crate::ssh_auth::SshAuthMode;
+use crate::ssh::{
+    acquire_pinned_known_hosts, resolve_binding, resolve_profile_with_identity, ssh_executable,
+    PinnedKnownHostsLease,
+};
+use crate::ssh_auth::get_server_auth_mode;
+use crate::ssh_trust_store::acquire_known_endpoint_lease;
 use crate::storage::Store;
 pub use crate::terminal_spawn::build_default_dir_command_for_os;
 use crate::terminal_spawn::{build_terminal_ssh_command, push_replay_bytes, TerminalCommandSpec};
@@ -33,6 +37,8 @@ pub struct TerminalSessionInfo {
     pub account: String,
     pub endpoint: String,
     pub close_on_exit: String,
+    #[serde(default)]
+    pub interactive_auth: bool,
 }
 
 struct ActiveTerminal {
@@ -118,12 +124,25 @@ impl TerminalManager {
         if self.sessions.lock().unwrap().len() >= MAX_TERMINALS {
             return Err(AppError::conflict("terminalQuota", "Maximum concurrent terminal sessions reached."));
         }
-        let (binding, target, _) = self.observations.verified_binding(server_id)?;
-        let fresh = resolve_binding(&binding).await?;
-        if fresh.account != target.account || fresh.endpoint() != target.endpoint {
-            return Err(AppError::conflict("configurationDrift", "OpenSSH alias configuration changed."));
-        }
-        let lease = acquire_pinned_known_hosts(&self.data_dir, &fresh, &target.host_key)?;
+        let auth_mode = get_server_auth_mode(self.store.db_path(), server_id)?;
+        let (fresh, lease, account, endpoint, interactive_auth) = match self.observations.verified_binding(server_id) {
+            Ok((binding, target, _)) => {
+                let fresh = resolve_binding(&binding).await?;
+                if fresh.account != target.account || fresh.endpoint() != target.endpoint {
+                    return Err(AppError::conflict("configurationDrift", "OpenSSH alias configuration changed."));
+                }
+                let lease = acquire_pinned_known_hosts(&self.data_dir, &fresh, &target.host_key)?;
+                (fresh, lease, target.account, target.endpoint, auth_mode.is_interactive_primary())
+            }
+            Err(err) if err.code == "serverNotConnected" && remote_cmd.is_none() && auth_mode.allows_interactive_tty() => {
+                let fresh = resolve_profile_with_identity(&profile, self.store.db_path()).await?;
+                let (lease, _, _) = acquire_known_endpoint_lease(&self.data_dir, &fresh)?;
+                let account = fresh.account.clone();
+                let endpoint = fresh.endpoint();
+                (fresh, lease, account, endpoint, true)
+            }
+            Err(err) => return Err(err),
+        };
         let ssh = ssh_executable()?;
 
         let pty_system = native_pty_system();
@@ -147,7 +166,7 @@ impl TerminalManager {
             binding: &fresh,
             lease_path: &lease.path,
             profile: &profile,
-            auth_mode: SshAuthMode::PublicKey,
+            auth_mode,
             os_family: &os_fam,
             remote_cmd,
         })?;
@@ -184,9 +203,10 @@ impl TerminalManager {
             server_id: profile.id,
             display_name: label,
             alias: profile.alias,
-            account: target.account,
-            endpoint: target.endpoint,
+            account,
+            endpoint,
             close_on_exit: profile.ssh_options.close_on_exit.clone(),
+            interactive_auth,
         };
 
         let killer = child.clone_killer();

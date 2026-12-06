@@ -1,4 +1,5 @@
 import { api, errMsg } from "./app-actions";
+import { openAuthorizeKeyOp, openTerminalWithTrustOp } from "./app-ops-extra";
 import { handleTransferProgress, initCommanderIfNeeded, type CommanderHost } from "./commander-ops";
 import { createInitialCommanderState, type TransferInfo } from "./commander-types";
 import { parseDetachedParams, type DetachedWindowParams } from "./detached-pane";
@@ -93,7 +94,9 @@ export async function startDetachedApp(root: HTMLElement): Promise<void> {
           openHelp: (topic) => openHelpModal(topic),
           currentTarget: () => {
             const p = detail?.snapshot.profile;
-            return p ? { displayName: p.displayName, alias: p.alias, direct: p.direct } : null;
+            return p
+              ? { displayName: p.displayName, alias: p.alias, direct: p.direct, serverProfile: p, runtimeMode: "desktop" }
+              : null;
           },
         }),
       }),
@@ -104,8 +107,13 @@ export async function startDetachedApp(root: HTMLElement): Promise<void> {
     onOpen: async (cols, rows) => {
       const p = detail?.snapshot.profile;
       if (!p) return null;
-      try { return await api.openTerminal(p, cols, rows); }
-      catch (err) { flash("err", errMsg(err), err); return null; }
+      return openTerminalWithTrustOp(
+        { runtimeMode: "desktop", fleet: detail ? [detail.snapshot] : [], detail },
+        p,
+        cols,
+        rows,
+        { flash, loadFleet: loadAll, attachTerminal: (info) => termCtrl.attach(info) },
+      );
     },
     onWrite: (sid, data) => { void api.writeTerminal(sid, data).catch(() => {}); },
     onResize: (sid, c, r) => { void api.resizeTerminal(sid, c, r).catch(() => {}); },
@@ -124,6 +132,13 @@ export async function startDetachedApp(root: HTMLElement): Promise<void> {
       } catch (err) { flash("err", errMsg(err), err); }
     },
     onOpenAccess: () => { void api.dockToolPane(params.label).catch(() => {}); },
+    isDesktop: () => true,
+    onAuthorizeKey: (sess) =>
+      openAuthorizeKeyOp(
+        { runtimeMode: "desktop", fleet: detail ? [detail.snapshot] : [], detail },
+        sess,
+        { flash, loadFleet: loadAll, loadDetail: async () => { await loadAll(); } },
+      ),
     onFlash: flash,
     canUpload: () => Boolean(detail && detail.snapshot.connection.state === "connected" && detail.snapshot.profile.access.interactiveShell),
   });

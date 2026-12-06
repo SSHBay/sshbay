@@ -12,7 +12,10 @@ use rusqlite::{params, Connection, OptionalExtension};
 
 fn is_bare_non_linux_sentinel(mid: &str) -> bool {
     mid.is_empty()
-        || matches!(mid, "non-linux:windows" | "non-linux:macos" | "non-linux:other" | "non-linux:unknown")
+        || matches!(
+            mid,
+            "linux-minimal" | "non-linux:windows" | "non-linux:macos" | "non-linux:other" | "non-linux:unknown"
+        )
 }
 
 pub fn apply_probed_os_to_asset_on(

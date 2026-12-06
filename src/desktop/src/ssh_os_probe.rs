@@ -56,7 +56,11 @@ fn validate_probe_machine_id(raw: &str) -> Option<String> {
         return None;
     }
     let lower = trimmed.to_ascii_lowercase();
-    if lower.starts_with("non-linux:") || lower.starts_with("unverified:") {
+    if lower.starts_with("non-linux:")
+        || lower.starts_with("unverified:")
+        || lower == "linux-minimal"
+        || lower.starts_with("linux-minimal:")
+    {
         return None;
     }
     Some(trimmed.to_string())
