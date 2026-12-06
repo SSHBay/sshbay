@@ -89,6 +89,8 @@ export function renderContainersPanel(
     ["networks", "Networks", inv.networks.length],
   ];
   const filterIn = el("input", {
+    id: "containers-search",
+    "data-focus-key": "containers-search",
     type: "search",
     className: "input input-search",
     placeholder: "Filter containers or stacks...",

@@ -52,6 +52,7 @@ import type {
   WorkloadItem,
   WorkspaceBackupImportResult,
 } from "./types";
+import type { CoreFocusTarget } from "./focus-target-nav";
 import { createInitialContainerState, type ContainerPanelState } from "./views/containers-panel";
 import type { ScheduleInspectorTab } from "./views/inspectors-panel";
 import { createInitialLiveLogState, type LiveLogState } from "./views/live-logs-panel";
@@ -97,6 +98,7 @@ export interface RouterContext {
   metricHistoryLoading: boolean;
   hostDiag: HostDiagnostics | null;
   diagLoading: boolean;
+  networkPortFilter: string;
   scheduleFirewall: SystemScheduleFirewallReport | null;
   scheduleLoading: boolean;
   scheduleTab: ScheduleInspectorTab;
@@ -143,7 +145,7 @@ export interface RouterContext {
 export interface RouterActions {
   render: () => void;
   renderBody: (fromBackground?: boolean) => void;
-  navigate: (view: ViewId, serverId?: string) => void;
+  navigate: (view: ViewId, serverId?: string, focusTarget?: CoreFocusTarget | null) => void;
   flash: (tone: "ok" | "err" | "warn", text: string, err?: unknown) => void;
   setTheme: (theme: ThemePref) => void;
   setLayoutWidth: (mode: LayoutWidthMode) => void;
@@ -205,6 +207,7 @@ export function createInitialContext(theme: ThemePref, timezone: TimezonePref = 
     tunnels: [],
     hostDiag: null,
     diagLoading: false,
+    networkPortFilter: "",
     scheduleFirewall: null,
     scheduleLoading: false,
     scheduleTab: "firewall",
@@ -240,7 +243,7 @@ export function createInitialContext(theme: ThemePref, timezone: TimezonePref = 
     fleetSearch: "",
     fleetTagFilter: "",
     workloadsState: { subtab: "all", filter: "all", search: "", openIds: new Set<string>(), logsByTarget: {} },
-    updatesState: { group: "security", selected: [] },
+    updatesState: { group: "security", selected: [], search: "" },
     busy: false,
     theme,
     layoutWidth: loadStoredLayoutWidth(),
@@ -291,6 +294,7 @@ export function resetServerContext(ctx: RouterContext, serverId: string): void {
   ctx.localProbeBusy = false;
   ctx.hostDiag = null;
   ctx.diagLoading = false;
+  ctx.networkPortFilter = "";
   ctx.scheduleFirewall = null;
   ctx.scheduleLoading = false;
   ctx.filesLoading = false;
@@ -298,7 +302,7 @@ export function resetServerContext(ctx: RouterContext, serverId: string): void {
   ctx.metricHistory = null;
   ctx.metricHistoryLoading = false;
   ctx.workloadsState = { subtab: "all", filter: "all", search: "", openIds: new Set<string>(), logsByTarget: {} };
-  ctx.updatesState = { group: "security", selected: [] };
+  ctx.updatesState = { group: "security", selected: [], search: "" };
   ctx.processState = createInitialProcessState();
   ctx.containerState = createInitialContainerState();
   ctx.liveLogState = createInitialLiveLogState();

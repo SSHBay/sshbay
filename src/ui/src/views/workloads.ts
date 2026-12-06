@@ -224,6 +224,8 @@ export function renderWorkloadsView(
       "div",
       { className: "row-actions" },
       el("input", {
+        id: "workloads-search",
+        "data-focus-key": "workloads-search",
         type: "search",
         className: "input input-search",
         placeholder: t("workloads.searchPlaceholder"),

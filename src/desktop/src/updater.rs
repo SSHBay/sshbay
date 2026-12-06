@@ -89,6 +89,17 @@ pub async fn check_for_update(state: &AppState) -> AppResult<AppUpdateCheckResul
             detail: "In-app updater requires the packaged Tauri desktop shell.".into(),
         });
     };
+    if !state.updater_registered.load(std::sync::atomic::Ordering::Acquire) {
+        return Ok(AppUpdateCheckResult {
+            status: "unavailable".into(),
+            available: false,
+            current_version: current,
+            latest_version: None,
+            published_at: None,
+            notes: None,
+            detail: "In-app updater is not configured in this desktop build.".into(),
+        });
+    }
 
     let updater = handle
         .updater_builder()
@@ -153,6 +164,12 @@ pub async fn install_update(state: &AppState) -> AppResult<Value> {
             "In-app update installation is only available inside the desktop app.",
         ));
     };
+    if !state.updater_registered.load(std::sync::atomic::Ordering::Acquire) {
+        return Err(AppError::unavailable(
+            "updaterUnavailable",
+            "In-app updater is not configured in this desktop build.",
+        ));
+    }
     let updater = handle
         .updater_builder()
         .timeout(std::time::Duration::from_secs(20))

@@ -259,6 +259,7 @@ export function renderActiveView(ctx: RouterContext, act: RouterActions): HTMLEl
   if (ctx.view === "updates") {
     return renderUpdatesView(detail, ctx.updatesState, {
       onGroup: (g: PackageGroup) => { ctx.updatesState.group = g; act.renderBody(); },
+      onSearch: (q: string) => { ctx.updatesState.search = q; act.renderBody(); },
       onSelection: (next) => { ctx.updatesState.selected = next; act.renderBody(); },
       onRefreshInventory: () => {
         void api.refreshServer(p.id, { metrics: false, workloads: false, updates: true })
@@ -327,7 +328,7 @@ export function renderActiveView(ctx: RouterContext, act: RouterActions): HTMLEl
           await act.loadTunnels();
         } catch (err) { act.flash("err", errMsg(err), err); }
       },
-    }, { ...appOpsExtra.buildProcessCallbacks(toExtraHost(ctx, act), p.id, p.generation), isProd }, popOutNet, schedCard, buildRdpCard(p.id), { serverId: p.id, onJump, renderSlot });
+    }, { ...appOpsExtra.buildProcessCallbacks(toExtraHost(ctx, act), p.id, p.generation), isProd }, popOutNet, schedCard, buildRdpCard(p.id), { serverId: p.id, onJump, renderSlot, portFilter: ctx.networkPortFilter, onPortFilter: (v) => { ctx.networkPortFilter = v; act.renderBody(); } });
   }
   if (ctx.view === "files") {
     const detachedFiles = findDetachedPane(ctx.detachedPanes, "files", p.id);

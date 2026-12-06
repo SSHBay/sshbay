@@ -235,6 +235,7 @@ impl LogStreamManager {
             .kill_on_drop(true)
             .env_remove("SSH_ASKPASS")
             .env_remove("SSH_SK_PROVIDER")
+            .env_remove("OPENSSH_STDIO_MODE")
             .env("SSH_ASKPASS_REQUIRE", "never");
         #[cfg(windows)]
         {

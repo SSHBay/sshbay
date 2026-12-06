@@ -20,7 +20,7 @@ Status values: `Implemented (OS)`, `Planned (OS)`, `Planned (Pro)`, `Planned (OS
 | Capability | Open Source (Apache-2.0) | SSHBay Pro | Status |
 | --- | --- | --- | --- |
 | Server registry (5-way onboarding: `~/.ssh/config` + `Include` discovery, Direct OpenSSH `-F none` / `ProxyJump`, manual alias, read-only PuTTY registry import, CSV/JSON import), search, environment tags, notes, MAC/Wake-on-LAN & reusable Zero-Secret Identity Profiles | Yes (up to 128 servers) | Same | Implemented (OS) |
-| Pinned host-key trust, per-server View / Guided actions / Shell permissions | Yes | Same | Implemented (OS) |
+| Pinned host-key trust (`pinned_known_hosts` authoritative private store + fallback `~/.ssh/known_hosts`, global `@revoked`, controlled rotation, opt-in `~/.ssh/config.d/sshbay.conf` drop-in), per-server View / Guided actions / Shell permissions | Yes | Same | Implemented (OS, Unreleased on `main` post-`v0.1.4`) |
 | Unified Asset Model & multi-transport grouping (`OS-16` / `AR-05`, `ADR-008`: multiple SSH and RDP profiles per system across Linux, Windows, macOS, Other, Unknown; manual Merge/Split; explicit `ManagementState`) | Yes | Same (extended with `(asset_id, identity_epoch)` security inventory, audits, advisories & fleet views) | Implemented (OS) |
 | Fleet-wide bulk operations with staged rollout (canary, tag groups) | No | Yes | Planned (Pro) |
 | Client / project workspaces | No | Yes | Planned (Pro) |
@@ -72,7 +72,7 @@ Status values: `Implemented (OS)`, `Planned (OS)`, `Planned (Pro)`, `Planned (OS
 | Terminal Split-Broadcast Mode & Drag-and-Drop File Upload (`OS-11`) | Yes | Same | Implemented (OS) |
 | SSH tunnel manager (`-N -L`, `-R`, `-D` SOCKS5, up to 32 presets per server) | Yes | Same | Implemented (OS) |
 | Dual-pane file manager over SSH ("SSHBay Commander", `OS-08`: Local <-> Remote & Remote <-> Remote, keyboard-first, F3 Text/Hex viewer, SHA-256 transfers, chmod) | Yes | Same (plus Pro Commander Power-Tools) | Implemented (OS) / Planned (PRO-15) |
-| Shared SFTP/SCP Transfer Engine (`FUT-03` / `ADR-010`: SFTP v3 over verified `ssh.exe -s sftp`, Modern SCP & explicit opt-in Legacy `scp -O`, bounded session Transfer Queue, recursive directory transfers, interactive client-mediated `Server A <-> Server B` copy with `ForwardAgent=no`, and parameterized transfer templates) | Yes | Same (shared core transfer engine) | Planned (OS) |
+| Shared SFTP/SCP Transfer Engine (`FUT-03` / `ADR-010`: SFTP v3 over verified `ssh.exe -s sftp`, Modern SCP & explicit opt-in Legacy `scp -O`, bounded session Transfer Queue, recursive directory transfers, interactive client-mediated `Server A <-> Server B` copy with `ForwardAgent=no`, WSL2 local pane, and parameterized transfer templates with Wrong-Shell Guard) | Yes | Same (shared core transfer engine) | Implemented (OS, Unreleased on `main` post-`v0.1.4`) |
 | Detachable & Re-dockable Multi-Window Tool Panes (`OS-12`) | Yes | Same | Implemented (OS) |
 | Pro Commander Power-Tools (`PRO-15`: Persistent Cross-Restart Transfer Workflows, Fleet 1-to-N File Distribution, Asymmetric Directory Sync & Compare, Multi-Rename Tool, `F4` Validated Diff Edit, Remote Archive Browsing, FTPS with unencrypted FTP disabled by default if introduced, and Client Transfer Audit Exports) | No | Yes | Planned (Pro) |
 | Validated remote config editing with diff, syntax check and auto-backup | No | Yes | Planned (Pro) |
@@ -81,7 +81,7 @@ Status values: `Implemented (OS)`, `Planned (OS)`, `Planned (Pro)`, `Planned (OS
 
 | Capability | Open Source (Apache-2.0) | SSHBay Pro | Status |
 | --- | --- | --- | --- |
-| Native RDP launcher & 1-click RDP-over-SSH tunnel (`-L`) with 5-page Display/Security/Redirection/Experience modal, strict NLA (Level 2 default, optional Level 1 warn), zero stored passwords (CredMan/CredSSP), opt-in Drive Redirection warning, standalone JSON export/import, session control & lock teardown (`OS-13`) | Yes | Same | Implemented (OS) |
+| Native RDP launcher & 1-click RDP-over-SSH tunnel (`-L`) with opt-in per-profile `127.0.x.y` loopback IP isolation + guided CredSSP wizard (`OS-20`), 5-page Display/Security/Redirection/Experience modal, strict NLA (Level 2 default, optional Level 1 warn), zero stored passwords (CredMan/CredSSP), opt-in Drive Redirection warning, standalone JSON export/import, session control & lock teardown (`OS-13`) | Yes | Same | Implemented (OS; `OS-20` Unreleased on `main` post-`v0.1.4`) |
 | RD Gateway launch augmentation, parent/child policy template inheritance, RDP session audit reports, plus embedded multi-session Rust `IronRDP` workspace & agentless Windows Server telemetry over native Windows OpenSSH (`PRO-16`) | No | Yes | Planned (Pro) |
 
 ### Reporting and exports

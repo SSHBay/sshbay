@@ -227,6 +227,7 @@ export function renderCommanderPane(
   );
 
   const tableHost = el("div", {
+    id: `cmd-list-${side}`,
     className: "table-wrap cmd-table-wrap",
     tabIndex: 0,
     role: "region",

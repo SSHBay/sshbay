@@ -30,7 +30,7 @@ Thanks for helping build **SSHBay**. The Open Source core is licensed under **Ap
 Changes violating [SECURITY.md](SECURITY.md) will not be accepted:
 
 1. Never capture, store, or transmit `sudo` passwords, SSH passphrases, or private keys (strip password/secret fields during imports too).
-2. Never modify `~/.ssh/config` or `~/.ssh/known_hosts` (direct OpenSSH profiles run via `-F none` + explicit flags and still enforce pinned `known_hosts`).
+2. Never modify `~/.ssh/config` or `~/.ssh/known_hosts` by default (direct OpenSSH profiles run via `-F none` + explicit flags, host keys pin into `%LOCALAPPDATA%\SSHBay\pinned_known_hosts` with authoritative precedence and global `@revoked` fail-closed enforcement, and optional host-key export or the `~/.ssh/config.d/sshbay.conf` drop-in require explicit operator confirmation with `.bak` backup).
 3. Bind Web Access strictly to `127.0.0.1` with a rotatable 256-bit ephemeral token.
 4. Keep privileged server changes routed through the helper (`/usr/local/libexec/sshbay-action`, root-owned and allowlisted, protocol v1) after a two-step preview (`dry-run` manifest + explicit user approval). Operator actions (container, Compose, process and remote file changes) run as the SSH login user behind the per-server Interactive shell permission. A new change path of either kind needs an ADR in `docs/ARCHITECTURE_DECISIONS.md`.
 5. Preserve SQLite schema compatibility (`PRAGMA user_version` + idempotent additive migrations in `src/desktop/src/storage_schema.rs` and `src/desktop/src/storage_v4.rs`).
@@ -62,6 +62,9 @@ cargo test --manifest-path src/desktop/Cargo.toml                               
 python -m unittest discover -s tests/remote/actions -p "test_*.py"                 # Remote helper action tests
 python -m unittest discover -s tests/remote/checks -p "test_*.py"                  # Remote check tests
 pwsh -NoProfile -File tests/scripts/Install-SSHBay.Tests.ps1                       # Installer script SHA-256 & URL tests
+pwsh -NoProfile -File tests/scripts/Install-UbuntuProductionActions.Tests.ps1      # Ubuntu helper installer script tests
+pwsh -NoProfile -File tests/scripts/Sign-WindowsArtifact.Tests.ps1                 # Windows signing hook tests
+pwsh -NoProfile -File tests/scripts/Prepare-ReleaseVersion.Tests.ps1               # Release version sync & changelog tests
 npm --prefix src/ui test                                                           # Playwright + axe-core (WCAG 2.2 AA)
 ./scripts/Check-ReleaseGates.ps1 -Release                                          # Line limit, URL, hygiene & license audit
 ```

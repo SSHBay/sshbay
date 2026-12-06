@@ -5,7 +5,9 @@ use crate::acl::{ensure_private_dir, write_atomic};
 use crate::error::{AppError, AppResult};
 use crate::ssh::SshAliasBinding;
 use crate::ssh_discovery::split_ssh_tokens;
-use crate::ssh_proxyjump::find_known_host_lines_for_target;
+use crate::ssh_trust_resolve::{
+    collect_all_trust_paths, resolve_authoritative_jump_hops_lines, resolve_authoritative_target_lines,
+};
 use crate::ssh_trust_store::pinned_known_hosts_path;
 use base64::Engine;
 use regex::Regex;
@@ -146,14 +148,8 @@ pub fn acquire_pinned_known_hosts(
     if !expected_host_key.starts_with("SHA256:") || expected_host_key.len() != 50 {
         return Err(AppError::forbidden("hostTrustRequired", "Invalid pinned SSH host key fingerprint."));
     }
-    let mut all_paths = Vec::with_capacity(binding.known_hosts.len() + 1);
-    let pinned_store = pinned_known_hosts_path(data_dir);
-    all_paths.push(pinned_store.clone());
-    for p in &binding.known_hosts {
-        if !all_paths.contains(p) {
-            all_paths.push(p.clone());
-        }
-    }
+    let all_paths = collect_all_trust_paths(data_dir, &binding.known_hosts, &binding.jump_hops);
+    crate::ssh_trust_resolve::ensure_known_hosts_size_bounds(&all_paths)?;
     let revoked_fps = collect_revoked_fingerprints(&all_paths);
     if revoked_fps.contains(expected_host_key) {
         return Err(AppError::forbidden(
@@ -163,52 +159,35 @@ pub fn acquire_pinned_known_hosts(
     }
 
     let (eff_host, eff_port, allow_bare) = binding.effective_host_key_target();
+    let target_trust = resolve_authoritative_target_lines(
+        &pinned_known_hosts_path(data_dir),
+        &binding.known_hosts,
+        &revoked_fps,
+        eff_host,
+        eff_port,
+        allow_bare,
+        None,
+    )?;
+
     let mut matched = Vec::new();
     let mut seen = HashSet::new();
-    for path in &all_paths {
-        let Ok(meta) = std::fs::metadata(path) else { continue };
-        if !meta.is_file() || meta.len() > 2 * 1024 * 1024 {
+    for line in target_trust.lines {
+        let is_ca = line
+            .split_whitespace()
+            .next()
+            .is_some_and(|t| t.eq_ignore_ascii_case("@cert-authority"));
+        if is_ca {
+            if let Some(ca_fp) = known_host_line_fingerprint(&line) {
+                if !revoked_fps.contains(&ca_fp) && seen.insert(line.clone()) {
+                    matched.push(line);
+                }
+            }
             continue;
         }
-        let Ok(content) = std::fs::read_to_string(path) else { continue };
-        for raw_line in content.lines() {
-            let line = raw_line.trim();
-            if line.is_empty() || line.starts_with('#') {
-                continue;
-            }
-            let mut parts = line.split_whitespace();
-            let Some(first) = parts.next() else { continue };
-            if first.eq_ignore_ascii_case("@revoked") {
-                continue;
-            }
-            if first.eq_ignore_ascii_case("@cert-authority") {
-                let Some(host_pats) = parts.next() else { continue };
-                if host_pattern_matches_list(host_pats, eff_host, eff_port, allow_bare) {
-                    if let Some(ca_fp) = known_host_line_fingerprint(line) {
-                        if !revoked_fps.contains(&ca_fp) && seen.insert(line.to_string()) {
-                            matched.push(line.to_string());
-                        }
-                    }
-                }
-                continue;
-            }
-            if first.starts_with('@') {
-                continue;
-            }
-            let host_matches = if binding.host_key_alias.is_some() {
-                first.starts_with("|1|") || host_pattern_matches_list(first, eff_host, eff_port, allow_bare)
-            } else {
-                first.starts_with("|1|")
-                    || host_pattern_matches_list(first, eff_host, eff_port, allow_bare)
-                    || host_pattern_matches_list(first, &binding.host, binding.port, false)
-                    || host_pattern_matches_list(first, &binding.alias, binding.port, true)
-            };
-            if host_matches
-                && known_host_line_fingerprint(line).as_deref() == Some(expected_host_key)
-                && seen.insert(line.to_string())
-            {
-                matched.push(line.to_string());
-            }
+        if known_host_line_fingerprint(&line).as_deref() == Some(expected_host_key)
+            && seen.insert(line.clone())
+        {
+            matched.push(line);
         }
     }
     if matched.is_empty() {
@@ -217,31 +196,12 @@ pub fn acquire_pinned_known_hosts(
             "Verified SSH host key was not found in known_hosts or SSHBay's trust store. Verify and pin it first.",
         ));
     }
-    for hop in &binding.jump_hops {
-        let mut hop_paths = vec![pinned_store.clone()];
-        for p in &hop.known_hosts {
-            if !hop_paths.contains(p) {
-                hop_paths.push(p.clone());
-            }
-            if !all_paths.contains(p) {
-                all_paths.push(p.clone());
-            }
-        }
-        let (h_host, h_port, h_bare) = hop.effective_host_key_target();
-        let (hop_lines, _) = find_known_host_lines_for_target(&hop_paths, h_host, h_port, h_bare)?;
-        if hop_lines.is_empty() {
-            return Err(AppError::forbidden(
-                "hostKeyMissing",
-                format!(
-                    "ProxyJump hop '{}' is not pinned in known_hosts yet. Verify and pin the jump host first.",
-                    hop.spec
-                ),
-            ));
-        }
-        for line in hop_lines {
-            if seen.insert(line.clone()) {
-                matched.push(line);
-            }
+
+    let (hop_lines, _) =
+        resolve_authoritative_jump_hops_lines(data_dir, &binding.jump_hops, &binding.known_hosts)?;
+    for line in hop_lines {
+        if seen.insert(line.clone()) {
+            matched.push(line);
         }
     }
     for rev_line in collect_revoked_lines(&all_paths) {

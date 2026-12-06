@@ -5,6 +5,7 @@ use crate::error::{AppError, AppResult};
 use crate::ssh::is_valid_host;
 use crate::ssh_hostkey::{host_pattern_matches_list, known_host_line_fingerprint};
 use crate::ssh_proxyjump::{ssh_keygen_executable, ResolvedJumpHop};
+use crate::ssh_trust_resolve::ensure_known_hosts_size_bounds;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -44,12 +45,14 @@ pub fn find_known_host_lines_for_target(
     let mut ca_matched = Vec::new();
     let mut hashed_files = Vec::new();
 
+    ensure_known_hosts_size_bounds(known_hosts)?;
     for path in known_hosts {
         let Ok(meta) = std::fs::metadata(path) else { continue };
-        if !meta.is_file() || meta.len() > 2 * 1024 * 1024 {
+        if !meta.is_file() {
             continue;
         }
-        let Ok(content) = std::fs::read_to_string(path) else { continue };
+        let Ok(bytes) = std::fs::read(path) else { continue };
+        let content = String::from_utf8_lossy(&bytes);
         let mut saw_hash = false;
         for raw in content.lines() {
             let line = raw.trim();
@@ -217,7 +220,7 @@ fn format_known_hosts_option(paths: &[PathBuf]) -> String {
 
 /// Builds a hardened nested OpenSSH `ProxyCommand` for 1..=4 jump hops where EVERY hop
 /// enforces `-F none`, `BatchMode=yes`, `StrictHostKeyChecking=yes`, and the pinned lease
-/// (or pre-validated user `known_hosts` during initial connect before target lease exists).
+/// (failing closed if no authoritative `known_hosts` lease is provided).
 pub fn build_hardened_proxy_command(
     ssh_exe: &Path,
     hops: &[ResolvedJumpHop],
@@ -226,42 +229,17 @@ pub fn build_hardened_proxy_command(
     if hops.is_empty() {
         return Ok(None);
     }
+    let Some(kh) = pinned_kh else {
+        return Err(AppError::forbidden(
+            "hostTrustRequired",
+            "ProxyJump hops require a pinned known_hosts lease before connecting.",
+        ));
+    };
     let ssh_str = quote_ssh_path_arg(ssh_exe);
+    let kh_arg = format_known_hosts_option(&[kh.to_path_buf()]);
     let mut prev_cmd: Option<String> = None;
 
     for hop in hops {
-        let kh_arg = if let Some(kh) = pinned_kh {
-            format_known_hosts_option(&[kh.to_path_buf()])
-        } else {
-            let (h_host, h_port, h_bare) = hop.effective_host_key_target();
-            let mut search_paths = Vec::with_capacity(hop.known_hosts.len() + 1);
-            if let Some(base) = dirs::data_local_dir() {
-                let p = base.join("SSHBay").join("pinned_known_hosts");
-                if p.is_file() {
-                    search_paths.push(p);
-                }
-            }
-            for p in &hop.known_hosts {
-                if !search_paths.contains(p) {
-                    search_paths.push(p.clone());
-                }
-            }
-            let (lines, _) = find_known_host_lines_for_target(&search_paths, h_host, h_port, h_bare)?;
-            if lines.is_empty() {
-                return Err(AppError::forbidden(
-                    "hostKeyMissing",
-                    format!("ProxyJump hop '{}' is not pinned in known_hosts yet.", hop.spec),
-                ));
-            }
-            let kh_files: Vec<PathBuf> = search_paths.into_iter().filter(|p| p.is_file()).collect();
-            if kh_files.is_empty() {
-                return Err(AppError::forbidden(
-                    "hostKeyMissing",
-                    format!("ProxyJump hop '{}' has no readable known_hosts file.", hop.spec),
-                ));
-            }
-            format_known_hosts_option(&kh_files)
-        };
         let mut parts: Vec<String> = vec![
             ssh_str.clone(),
             "-F".into(),
@@ -299,7 +277,7 @@ pub fn build_hardened_proxy_command(
             "-o".into(),
             "GlobalKnownHostsFile=none".into(),
             "-o".into(),
-            kh_arg,
+            kh_arg.clone(),
         ];
         if let Some(ref inner) = prev_cmd {
             parts.push("-o".into());
@@ -393,5 +371,26 @@ mod tests {
         assert!(!cmd.contains("/\\\""), "must not corrupt backslash escapes into forward slashes: {cmd}");
         assert!(cmd.contains("Jane Doe"));
         assert!(cmd.contains("198.51.100.1") && cmd.contains("198.51.100.2") && cmd.contains("198.51.100.3"));
+    }
+
+    #[test]
+    fn hardened_proxy_command_rejects_unleased_hops_fail_closed() {
+        let hops = vec![ResolvedJumpHop {
+            spec: "ops@198.51.100.2".into(),
+            host: "198.51.100.2".into(),
+            user: "ops".into(),
+            port: 22,
+            identity_files: vec![],
+            identities_only: false,
+            known_hosts: vec![],
+            host_key_alias: None,
+        }];
+        let err = build_hardened_proxy_command(
+            Path::new(r"C:\Windows\System32\OpenSSH\ssh.exe"),
+            &hops,
+            None,
+        )
+        .unwrap_err();
+        assert_eq!(err.code, "hostTrustRequired");
     }
 }

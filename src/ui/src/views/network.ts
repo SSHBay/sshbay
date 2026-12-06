@@ -6,6 +6,7 @@ import {
 } from "../diagnostic-cards";
 import { buildNetworkPostureFindings } from "../diagnostic-nav";
 import { el, formatAge, icon, statusPill } from "../dom";
+import { matchesNetworkPortFilter } from "../focus-target-nav";
 import { t } from "../i18n";
 import type { HostDiagnostics, TunnelInfo, TunnelMode, TunnelPreset } from "../types";
 import type { ContextualSlotRenderer } from "../ui-extensions";
@@ -16,6 +17,8 @@ export interface NetworkDiagOptions {
   serverId?: string | null;
   onJump?: (target: DiagnosticJumpTarget) => void;
   renderSlot?: ContextualSlotRenderer;
+  portFilter?: string;
+  onPortFilter?: (value: string) => void;
 }
 
 const NETWORK_DIAG_SLOTS = (): DiagnosticSlotSpec[] => [
@@ -292,13 +295,40 @@ export function renderNetworkView(
       slots.resolveSlot("posture", null);
     }
 
+    const portFilter = diagOpts?.portFilter ?? "";
+    const filteredPorts = portFilter.trim()
+      ? diag.ports.filter((p) => matchesNetworkPortFilter(p, portFilter))
+      : diag.ports;
     slots.resolveSlot(
       "sockets",
       el(
         "div",
-        { className: "card", style: "background:var(--surface-subtle);padding:12px 14px;" },
-        el("h3", null, `Listening sockets (${diag.ports.length})`),
-        diag.ports.length > 0
+        { id: "ports-card", tabIndex: -1, className: "card", style: "background:var(--surface-subtle);padding:12px 14px;" },
+        el(
+          "div",
+          { className: "card-head" },
+          el("h3", null, portFilter.trim() ? `Listening sockets (${filteredPorts.length} of ${diag.ports.length})` : `Listening sockets (${diag.ports.length})`),
+          el(
+            "div",
+            { className: "row-actions" },
+            el("input", {
+              id: "network-port-filter",
+              "data-focus-key": "network-port-filter",
+              type: "search",
+              className: "input input-search",
+              placeholder: "Filter port, bind, or wildcard...",
+              "aria-label": "Filter listening sockets",
+              value: portFilter,
+              onInput: (ev: Event) => {
+                diagOpts?.onPortFilter?.((ev.currentTarget as HTMLInputElement).value);
+              },
+            }),
+            portFilter.trim()
+              ? el("button", { type: "button", className: "btn ghost sm", onClick: () => diagOpts?.onPortFilter?.("") }, "Clear")
+              : null,
+          ),
+        ),
+        filteredPorts.length > 0
           ? el(
               "div",
               { className: "table-wrap" },
@@ -306,10 +336,10 @@ export function renderNetworkView(
                 "table",
                 { className: "data-table" },
                 el("thead", null, el("tr", null, el("th", null, "Proto"), el("th", null, "Bind"), el("th", null, "Port"))),
-                el("tbody", null, ...diag.ports.slice(0, 30).map((p) => el("tr", null, el("td", null, el("code", null, p.proto)), el("td", null, el("code", null, p.address)), el("td", null, el("strong", null, el("code", null, p.port)))))),
+                el("tbody", null, ...filteredPorts.slice(0, 30).map((p) => el("tr", null, el("td", null, el("code", null, p.proto)), el("td", null, el("code", null, p.address)), el("td", null, el("strong", null, el("code", null, p.port)))))),
               ),
             )
-          : el("p", { className: "muted" }, "No listening sockets returned."),
+          : el("p", { className: "muted" }, portFilter.trim() ? `No listening sockets match "${portFilter.trim()}".` : "No listening sockets returned."),
       ),
     );
 

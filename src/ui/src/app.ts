@@ -17,6 +17,7 @@ import { initDndBridge } from "./dnd-bridge";
 import { el, isProductionTag, setTimezonePref } from "./dom";
 import { createNotice, type NoticeState } from "./error-guidance";
 import { captureRenderSnapshot, restoreFocusedKey, restoreScrollPositions } from "./focus-restore";
+import { consumePendingFileFocusTarget, consumePendingPackageFocusTarget, prepareCoreFocusTarget, type CoreFocusTarget } from "./focus-target-nav";
 import { loadStoredLocale } from "./i18n";
 import { initTransport, subscribeEvents } from "./ipc";
 import { applyLayoutWidth, applySidebarMode, hydrateLayoutPrefs, loadStoredThemePref, loadStoredTimezonePref } from "./layout-prefs";
@@ -287,7 +288,7 @@ export class App {
   }
   private openRemoteDir(id: string, path: string): Promise<void> {
     const rt = this.ctx.commanderState.right.tabs.find((x) => x.id === this.ctx.commanderState.right.activeTabId) ?? this.ctx.commanderState.right.tabs[0];
-    if (rt) { rt.mode = "remote"; rt.remoteServerId = id; rt.transferOnlyMode = false; }
+    if (rt) { rt.mode = "remote"; rt.remoteServerId = id; rt.transferOnlyMode = false; rt.filter = ""; }
     return loadTab(this.commanderHost(id), "right", path);
   }
   private initCommander(id: string): Promise<void> { return initCommanderIfNeeded(this.commanderHost(id)); }
@@ -315,12 +316,13 @@ export class App {
 
   private openProUrl(): Promise<void> { return api.openExternalLink("pro").then(() => {}, (err) => this.flash("err", errMsg(err), err)); }
 
-  private navigate(view: ViewId, serverId?: string): void {
+  private navigate(view: ViewId, serverId?: string, focusTarget?: CoreFocusTarget | null): void {
     clearPendingFocus();
     this.sidebarRail?.closeDrawer(false);
     if (this.ctx.view === "files" && view !== "files") disposeCommanderDropZones();
     if (serverId !== undefined && serverId !== this.ctx.serverId) resetServerContext(this.ctx, serverId);
     this.ctx.view = view;
+    prepareCoreFocusTarget(view, this.ctx.serverId, focusTarget, this.ctx);
     this.notice = null;
     this.render();
     const extView = this.ctx.uiExtensions.findView(view);
@@ -335,13 +337,16 @@ export class App {
         if (this.ctx.serverId !== id) return;
         const connected = this.currentSnapshot()?.connection.state === "connected";
         if (this.ctx.view === "workloads" && connected && !this.ctx.containerState.inventory) void appOpsExtra.loadContainersOp(this.extraHost(), id);
+        if (this.ctx.view === "updates") consumePendingPackageFocusTarget(id, this.ctx, () => this.renderBody());
         if (this.ctx.view === "access") void this.loadAccessExtras(id, false);
         if (this.ctx.view === "network") {
           void this.loadTunnels();
           void loadTunnelPresets(this.ctx, () => this.renderBody());
           if (connected && !this.ctx.hostDiag) void this.loadDiagnostics(id);
         }
-        if (this.ctx.view === "files") void this.initCommander(id);
+        if (this.ctx.view === "files") {
+          void this.initCommander(id).then(() => consumePendingFileFocusTarget(id, this.ctx, (sid, path) => this.openRemoteDir(sid, path), () => this.renderBody()));
+        }
       });
     }
     if (view === "settings") void Promise.all([this.loadSettings(), this.loadWorkspacePrefs(), loadProExtras(this.ctx, () => this.renderBody())]).then(() => this.renderBody());
@@ -428,7 +433,7 @@ export class App {
     return {
       render: () => this.render(),
       renderBody: (fromBg) => this.renderBody(fromBg),
-      navigate: (v, id) => this.navigate(v, id),
+      navigate: (v, id, focusTarget) => this.navigate(v, id, focusTarget),
       flash: (tone, text, err) => this.flash(tone, text, err),
       setTheme: (t) => this.setTheme(t),
       setLayoutWidth: (m) => this.setLayoutWidth(m),

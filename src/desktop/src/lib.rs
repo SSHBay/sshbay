@@ -94,6 +94,7 @@ pub mod ssh_key_authorize;
 pub mod ssh_os_probe;
 pub mod ssh_proxyjump;
 pub mod ssh_proxyjump_cmd;
+pub mod ssh_trust_resolve;
 pub mod ssh_trust_store;
 mod ssh_trust_store_io;
 pub mod ssh_win32_verify;
@@ -171,6 +172,30 @@ fn resolve_web_root(app: &tauri::App) -> PathBuf {
     }
 }
 
+pub(crate) fn should_register_updater_plugin(
+    extensions: &[Arc<dyn extensions::SshbayExtension>],
+    updater_cfg: Option<&Value>,
+) -> bool {
+    if !extensions.iter().all(|e| e.supports_core_updater()) {
+        return false;
+    }
+    let Some(obj) = updater_cfg.and_then(Value::as_object) else {
+        return false;
+    };
+    let has_pubkey = obj
+        .get("pubkey")
+        .and_then(Value::as_str)
+        .is_some_and(|s| !s.trim().is_empty());
+    let has_endpoint = obj
+        .get("endpoints")
+        .and_then(Value::as_array)
+        .is_some_and(|arr| {
+            arr.iter()
+                .any(|v| v.as_str().is_some_and(|s| !s.trim().is_empty()))
+        });
+    has_pubkey && has_endpoint
+}
+
 pub fn run() {
     run_with_context(tauri::generate_context!(), Vec::new());
 }
@@ -179,10 +204,16 @@ pub fn run_with_context(
     context: tauri::Context<tauri::Wry>,
     extensions: Vec<Arc<dyn extensions::SshbayExtension>>,
 ) {
+    let updater_enabled = should_register_updater_plugin(
+        &extensions,
+        context.config().plugins.0.get("updater"),
+    );
     let ext_mutex = Arc::new(std::sync::Mutex::new(Some(extensions)));
-    tauri::Builder::default()
-        .plugin(tauri_plugin_process::init())
-        .plugin(tauri_plugin_updater::Builder::new().build())
+    let mut builder = tauri::Builder::default().plugin(tauri_plugin_process::init());
+    if updater_enabled {
+        builder = builder.plugin(tauri_plugin_updater::Builder::new().build());
+    }
+    builder
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             if let Some(window) = app.get_webview_window("main") {
                 let _ = window.unminimize();
@@ -203,6 +234,9 @@ pub fn run_with_context(
             let app_state = AppState::initialize_with_extensions(web_root, Some(asset_loader), list)
                 .map_err(|e| std::io::Error::other(e.to_string()))?;
             let _ = app_state.app_handle.set(app.handle().clone());
+            app_state
+                .updater_registered
+                .store(updater_enabled, std::sync::atomic::Ordering::Release);
             let state_bg = app_state.clone();
             tauri::async_runtime::spawn(async move {
                 state_bg.extensions.start_background(state_bg.extension_context());
@@ -286,4 +320,46 @@ pub fn run_with_context(
         .invoke_handler(tauri::generate_handler![invoke_cmd])
         .run(context)
         .expect("error while running SSHBay desktop application");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::extensions::{ExtensionContext, ExtensionDescriptor, SshbayExtension};
+    use serde_json::json;
+
+    struct NoUpdaterExt;
+
+    impl SshbayExtension for NoUpdaterExt {
+        fn descriptor(&self, _ctx: &ExtensionContext) -> ExtensionDescriptor {
+            ExtensionDescriptor {
+                id: "test.no-updater".into(),
+                name: "No Updater Test".into(),
+                version: "0.0.1".into(),
+                capabilities: json!({}),
+            }
+        }
+
+        fn supports_core_updater(&self) -> bool {
+            false
+        }
+    }
+
+    #[test]
+    fn updater_plugin_registers_only_when_supported_and_configured() {
+        let valid_cfg = json!({
+            "pubkey": "test-key",
+            "endpoints": ["https://example.invalid/latest.json"]
+        });
+        assert!(should_register_updater_plugin(&[], Some(&valid_cfg)));
+        assert!(!should_register_updater_plugin(&[], None));
+        assert!(!should_register_updater_plugin(&[], Some(&Value::Null)));
+        assert!(!should_register_updater_plugin(&[], Some(&json!({}))));
+        assert!(!should_register_updater_plugin(&[], Some(&json!({ "pubkey": "k", "endpoints": [] }))));
+        assert!(!should_register_updater_plugin(&[], Some(&json!({ "pubkey": "", "endpoints": ["https://example.invalid/latest.json"] }))));
+
+        let exts: Vec<Arc<dyn SshbayExtension>> = vec![Arc::new(NoUpdaterExt)];
+        assert!(!should_register_updater_plugin(&exts, Some(&valid_cfg)));
+        assert!(!should_register_updater_plugin(&exts, None));
+    }
 }

@@ -6,6 +6,36 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Added
+- **Unified Secure SFTP/SCP File Transfer Engine & Multi-Endpoint Commander (`OS-19` / `FUT-03` / `ADR-010`, `WP-B3A` & `WP-B3B`):**
+  - Added a pure-Rust SFTP v3 wire codec over verified `ssh.exe -s sftp` stdio (`sftp_codec.rs`, `sftp_session.rs`, `transfer_sftp.rs`) alongside verified `scp.exe` and explicit opt-in `LegacyScp` (`-O`, isolated per-transfer staging against `CVE-2019-6111` and strict metacharacter rejection against `CVE-2020-15778`; zero silent downgrade).
+  - Added a bounded session Transfer Queue (`transfer_manager.rs`, persistent `Transfer Dock`, `kind = "fileTransfer"` Activity entries) with live throughput/ETA, pause/resume/cancel, SHA-256 integrity verification, recursive directory transfers, WebView2/Explorer drag-and-drop upload (`dnd-bridge.ts`), client-mediated `Server A <-> Server B` cross-host bridge (`ForwardAgent=no`, zero private keys on remote hosts), `\\wsl.localhost\<distro>` local pane support, and shell-quoted `Copy as SCP/SFTP Command` generation.
+  - Extended `ssh_win32_verify.rs` to verify all five OpenSSH binaries (`ssh.exe`, `scp.exe`, `sftp.exe`, `ssh-keygen.exe`, `ssh-add.exe`) coherently from `%SystemRoot%\System32\OpenSSH\` or opted-in Microsoft-signed `%ProgramFiles%\OpenSSH\`.
+- **Private Host-Key Trust Store, Auth Modes, Structured Pre-Auth Diagnostics & Active-Terminal Key Auth (`OS-17` / `UX-10` / `UX-11` / `ADR-009`, `WP-B1`):**
+  - Added `%LOCALAPPDATA%\SSHBay\pinned_known_hosts` with atomic replacement, private Windows DACL, `independent` vs `tofu` provenance metadata in `app_meta`, Host Identity Verification and controlled mismatch-rotation modals (bumping `servers.generation` and `managed_assets.identity_epoch` inside `BEGIN IMMEDIATE` and tearing down active sessions), and optional `.bak`-backed export to `~/.ssh/known_hosts`.
+  - Added Quick Connect authentication modes (allowing password/keyboard-interactive hosts directly inside interactive ConPTY terminals while keeping `SSH_ASKPASS_REQUIRE=never` on all background SSH/SFTP/SCP/collector/tunnel processes), 12-class pre-auth SSH diagnostics, minimal-Linux `LiveSession` handling, and guided active-terminal `.pub` SSH public-key authorization (never transmitting private keys or editing `sshd_config`).
+- **Ubuntu `DepCache` Update Qualification Accuracy (`OS-18`, `WP-B2`):**
+  - Improved Ubuntu update classification using `apt_pkg.DepCache` atomic multi-package `mark_upgrade()` solving to separate `installable`, `held`, `phased`, and stale APT state with actionable `noEligibleUpdate` blocker guidance and 1-click APT refresh.
+- **Commander Keyboard Ergonomics, Responsive Layout & Collapsible Sidebar Rail (`UX-12`, `SH-08`, `UX-13`, `WP-B4`..`WP-B6`):**
+  - Added capture-phase shortcut management (`shortcuts.ts`), deterministic post-render focus/scroll restoration (`focus-restore.ts`), accessible single-tab-stop Commander file lists plus opt-in Classic Commander Keyboard Mode (`F6` strictly Move/Rename) with `?` shortcut cheat sheet, container-query responsive layout (`minHeight: 460`, ultrawide caps, `layout-prefs.ts`), and a collapsible/pinnable sidebar navigation rail with narrow-viewport drawer fallback.
+- **RDP Loopback Isolation, Helper Setup Wizard v2, Opt-In OpenSSH Drop-In & Transfer Templates (`OS-20`, `OS-21`, `UX-14`..`UX-16`, `WP-B7`..`WP-B10`):**
+  - Added opt-in per-profile RDP loopback IP allocation (`127.0.x.y`) with a guided Windows CredSSP / Credential Manager setup wizard isolating `TERMSRV/127.0.x.y` credentials across concurrent SSH-tunneled Windows hosts.
+  - Upgraded Helper Setup Wizard v2 with Windows PowerShell 5.1 fallback, 0-service APT-only installs, Identity Profile flags, capability drift badges, and `-Uninstall`.
+  - Added opt-in managed `~/.ssh/config.d/sshbay.conf` drop-in management (`ADR-009`) with diff preview, `ssh -G` validation, explicit one-time `Include` approval, `.bak` backup, rollback, and complete removal while keeping Direct OpenSSH runtime profiles isolated with `-F none`.
+  - Added inline snippet editing/filtering/secret-pattern warnings and 10 built-in plus up to 64 custom parameterized SCP/SFTP transfer templates (exported and imported through Workspace Backup v2 `transferTemplates`) guarded by the Wrong-Shell Guard blocking local Windows `scp` templates from pasting into remote SSH terminals.
+- **Typed `CoreFocusTarget` Deep-Link Navigation (`focus-target-nav.ts`, `ui-extensions.ts`, `view-router.ts`):**
+  - Extended `RouterActions.navigate` and `UiExtensionHostContext.navigate` with an optional backward-compatible 3rd `focusTarget?: CoreFocusTarget | null` parameter (`file`, `port`, `unit`, `package`, `check`) using single-shot token-guarded consumption and strict remote path sanitization across `Files`, `Network`, `Workloads`, `Updates`, and `Access & checks`.
+
+### Fixed
+- **OpenSSH `SessionType=default` flag conflict on SFTP and SSH/RDP tunnels (`sftp_client.rs`, `tunnels.rs`):**
+  - Excluded `-o SessionType=default` when spawning `ssh.exe -s sftp` (`SftpClient::connect`) and `ssh.exe -N` port-forwarding / RDP-over-SSH bastion tunnels (`TunnelManager::start_on_bind`), preventing native Windows OpenSSH exit code 255 (`Cannot specify -s with -N/SessionType` and `Cannot specify -N with -s/SessionType`).
+- **Conditional Tauri updater plugin registration (`lib.rs`):**
+  - Registered `tauri_plugin_updater` in `run_with_context` only when all loaded `SshbayExtension` instances report `supports_core_updater() == true` and `tauri.conf.json` provides a `plugins.updater` object, preventing startup panics in extension desktop wrappers that disable the Open Source updater.
+
+### Security
+- **Unified Authoritative SSH Host-Key Trust Resolution (`ssh_trust_resolve.rs`):**
+  - Consolidated target and `ProxyJump` hop host-key resolution across initial connect, background pollers, file transfers, guided actions, terminals, host-key probes, and Pro collectors so global `@revoked` entries (including revoked `@cert-authority` lines) always win fail-closed and private `pinned_known_hosts` entries strictly shadow superseded keys or CAs in `~/.ssh/known_hosts`.
+
 ## [0.1.4] - 2026-12-05
 
 ### Added

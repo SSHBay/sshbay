@@ -63,11 +63,13 @@ Click **Add server** (or choose directly from the empty-fleet screen):
 
 ---
 
-## 4. Pin Host Keys in `~/.ssh/known_hosts`
+## 4. Verify & Pin Host Keys (`pinned_known_hosts` or `~/.ssh/known_hosts`)
 
-SSHBay connects with strict host-key verification (`StrictHostKeyChecking=yes`, `UpdateHostKeys=no`, `@revoked` keys rejected) and **never edits `~/.ssh/known_hosts`**.
+SSHBay connects with strict host-key verification (`StrictHostKeyChecking=yes`, `UpdateHostKeys=no`, global `@revoked` rejection across all `known_hosts` files) and **never silently accepts new or changed keys**.
 
-Before clicking **Connect** on a new host for the first time, verify and pin its host key once using native OpenSSH:
+You can either:
+1. Click **Verify & pin host key** (or **Rotate pinned host key** on mismatch) inside **SSHBay Desktop** to inspect the SHA-256 fingerprint and pin it into SSHBay's private-DACL `%LOCALAPPDATA%\SSHBay\pinned_known_hosts` store (leaving `~/.ssh/known_hosts` untouched unless you check optional export with `.bak` backup), or
+2. Verify and pin the host key once via native OpenSSH before connecting:
 
 ```powershell
 # Using an alias from ~/.ssh/config
@@ -100,7 +102,7 @@ To enable **two-step previewed systemd service restarts**, **APT package list re
 - **Built-in Help:** Click **Help** in the top bar for the searchable guide modal, or expand the inline **Guide** drawer on each view.
 - **Command Palette:** Press `Ctrl+K` anywhere (including inside the terminal) to jump to servers, views, settings, or saved RDP profiles.
 - **Terminal:** Press `Ctrl+Shift+F` for scrollback search, use **Split view** + opt-in **Broadcast input** across two panes, drag and drop local files onto a terminal pane for SHA-256 verified upload, or click **Export log** to save `.log.txt`.
-- **SSHBay Commander:** Press `F9` (or `Alt+Left` / `Alt+Right`) to switch panes while `Tab` keeps standard keyboard focus navigation. Use `F2` (or `Shift+F6`) rename, `F3` Text/Hex Viewer (`Ctrl+F` search), `F5` copy/transfer, `F6` move, `F7` mkdir, `F8` delete, `Alt+Enter` Properties/SHA-256/`chmod`, `Ctrl+T`/`Ctrl+W` tabs, `Ctrl+D` Directory Hotlist, and `Backspace` parent folder.
+- **SSHBay Commander & Transfer Dock:** Press `F9` (or `Alt+Left` / `Alt+Right`) to switch panes while `Tab` keeps WCAG 2.2 AA single-tab-stop focus navigation (or toggle optional **Classic Tab Mode** with `Esc`/`Ctrl+F6` exit; `F6` stays strictly Move). Use `F2` (or `Shift+F6`) rename, `F3` Text/Hex Viewer (`Ctrl+F` search), `F5` SFTP v3/SCP copy or recursive directory transfer (including `\\wsl.localhost\<distro>` local panes and client-mediated `Server A <-> Server B` bridge), `F6` move, `F7` mkdir, `F8` delete, `Alt+Enter` Properties/SHA-256/`chmod`, `Ctrl+T`/`Ctrl+W` tabs, `Ctrl+D` Directory Hotlist, `Backspace` parent folder, and `?` for the keyboard shortcut cheat sheet. Track active queued transfers, pause/resume, or cancel in the **Transfer Dock**.
 - **Multi-window panes:** Click **Pop out** on Terminal, SSHBay Commander, Live Logs, or Network & tunnels to float the pane in its own desktop window and **Dock back** without dropping SSH connections.
 
 ---
