@@ -6,6 +6,7 @@ import type { TransferInfo } from "./commander-types";
 import { rehydrateLiveLogOp, stopOrphanedLogStreams, type DetachedPaneInfo } from "./detached-pane";
 import { openCommandPalette } from "./palette";
 import { launchRdpProfileOp, loadRdpStateOp } from "./rdp-ops";
+import { detectLocalOnlyTransferCommand } from "./template-quoting";
 import type { ProStatus, WebAccessStatus } from "./types";
 import type { UiExtensionHost } from "./ui-extensions";
 import { loadProExtras, type RouterContext } from "./view-router";
@@ -205,6 +206,18 @@ export function openPaletteFromBridge(bridge: EventBridge, resolvedTheme: "dark"
     (bridge.ctx.serverId
       ? bridge.ctx.detail?.snapshot ?? bridge.ctx.fleet.find((s) => s.profile.id === bridge.ctx.serverId) ?? null
       : null);
+  const snippetItems =
+    bridge.ctx.view === "terminal" && bridge.terminalCtrl.hasActiveSession()
+      ? bridge.terminalCtrl
+          .getSnippets()
+          .filter((s) => !detectLocalOnlyTransferCommand(s.command, bridge.terminalCtrl.getActiveGuardTargets()))
+          .map((s) => ({
+            id: `snip-${s.id}`,
+            label: `Insert snippet: ${s.title}`,
+            hint: s.category,
+            run: () => bridge.terminalCtrl.insertSnippet(s.command),
+          }))
+      : [];
   openCommandPalette([
     ...buildPaletteItems(
       bridge.ctx.fleet,
@@ -230,6 +243,7 @@ export function openPaletteFromBridge(bridge: EventBridge, resolvedTheme: "dark"
       },
       bridge.ctx.rdpProfiles,
     ),
+    ...snippetItems,
     ...(bridge.extHost ? bridge.ctx.uiExtensions.paletteItems(bridge.extHost()) : []),
   ]);
 }

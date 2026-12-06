@@ -32,6 +32,8 @@ pub struct DiscoveredSshHost {
     pub source_file: String,
     pub host_key_status: String,
     pub already_registered: bool,
+    #[serde(default)]
+    pub managed_by_sshbay: bool,
 }
 
 #[derive(Default)]
@@ -113,14 +115,33 @@ pub fn discover_ssh_config_hosts(registered_aliases: &HashSet<String>) -> Vec<Di
     discover_in_ssh_dir(&home.join(".ssh"), registered_aliases)
 }
 
+fn is_sshbay_managed_drop_in(ssh_dir: &Path, source_file: &str) -> bool {
+    let drop_in = ssh_dir.join("config.d").join("sshbay.conf");
+    if let (Ok(src_c), Ok(drop_c)) = (
+        std::fs::canonicalize(ssh_dir.join(source_file)),
+        std::fs::canonicalize(&drop_in),
+    ) {
+        return src_c == drop_c;
+    }
+    source_file.replace('\\', "/").eq_ignore_ascii_case("config.d/sshbay.conf")
+}
+
 fn list_aliases_in_dir(ssh_dir: &Path) -> Vec<String> {
     let mut entries = BTreeMap::new();
     let mut visited = HashSet::new();
     let config_path = ssh_dir.join("config");
     parse_config_file(ssh_dir, &config_path, 0, &mut visited, &mut entries);
-    let mut out: Vec<String> = entries.into_keys().collect();
+    let mut out: Vec<String> = entries
+        .into_iter()
+        .filter(|(_, info)| !is_sshbay_managed_drop_in(ssh_dir, &info.source_file))
+        .map(|(alias, _)| alias)
+        .collect();
     out.sort_by_key(|a| a.to_ascii_lowercase());
     out
+}
+
+pub fn discover_in_ssh_dir_pub(ssh_dir: &Path, registered_aliases: &HashSet<String>) -> Vec<DiscoveredSshHost> {
+    discover_in_ssh_dir(ssh_dir, registered_aliases)
 }
 
 fn discover_in_ssh_dir(ssh_dir: &Path, registered_aliases: &HashSet<String>) -> Vec<DiscoveredSshHost> {
@@ -135,6 +156,7 @@ fn discover_in_ssh_dir(ssh_dir: &Path, registered_aliases: &HashSet<String>) -> 
         .map(|(alias, info)| {
             let already_registered = registered_aliases.contains(&alias.to_ascii_lowercase());
             let host_key_status = resolve_key_status(&kh, &alias, info.host_name.as_deref(), info.port);
+            let managed_by_sshbay = is_sshbay_managed_drop_in(ssh_dir, &info.source_file);
             DiscoveredSshHost {
                 alias,
                 host_name: info.host_name,
@@ -145,6 +167,7 @@ fn discover_in_ssh_dir(ssh_dir: &Path, registered_aliases: &HashSet<String>) -> 
                 source_file: info.source_file,
                 host_key_status,
                 already_registered,
+                managed_by_sshbay,
             }
         })
         .collect();

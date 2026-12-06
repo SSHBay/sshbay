@@ -300,6 +300,8 @@ pub fn export_workspace_backup_selective(
             .map(|s| json!({ "title": s.title, "category": s.category, "command": s.command }))
             .collect();
         root.insert("snippets".into(), Value::Array(snippets));
+        let templates = crate::transfer_templates::load_custom_templates(db_path).unwrap_or_default();
+        root.insert("transferTemplates".into(), serde_json::to_value(templates).unwrap_or_else(|_| json!([])));
     }
 
     if sections.commander_hotlist {
@@ -320,11 +322,13 @@ pub fn export_snippets_catalog(prefs: &WorkspacePrefs) -> AppResult<Value> {
         .take(MAX_CUSTOM_SNIPPETS)
         .map(|s| json!({ "title": s.title, "category": s.category, "command": s.command }))
         .collect();
+    let templates = crate::transfer_templates::load_custom_templates(prefs.db_path()).unwrap_or_default();
     Ok(json!({
         "format": SNIPPETS_CATALOG_FORMAT,
         "version": 1,
         "exportedAt": Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true),
         "snippets": snippets,
+        "transferTemplates": templates,
     }))
 }
 

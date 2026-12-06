@@ -8,6 +8,14 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
+fn is_unsafe_snippet_char(c: char) -> bool {
+    c.is_control()
+        || matches!(
+            c,
+            '\u{061c}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}' | '\u{2066}'..='\u{2069}' | '\u{feff}'
+        )
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CommandSnippet {
@@ -116,6 +124,10 @@ impl WorkspacePrefs {
         Ok(prefs)
     }
 
+    pub fn db_path(&self) -> &Path {
+        &self.db_path
+    }
+
     fn conn(&self) -> AppResult<crate::storage_backup::ManagedConn> {
         crate::storage_v3::open_hardened_connection(&self.db_path)
     }
@@ -143,12 +155,12 @@ impl WorkspacePrefs {
         let title = title.trim();
         let category = category.trim();
         let command = command.trim();
-        if title.is_empty() || title.len() > 80 || title.chars().any(char::is_control) {
+        if title.is_empty() || title.len() > 80 || title.chars().any(is_unsafe_snippet_char) {
             return Err(AppError::bad_request("invalidSnippet", "Enter a snippet title (1-80 characters, single line)."));
         }
         if command.is_empty()
             || command.len() > 1024
-            || command.chars().any(|c| c.is_control() && c != '\t')
+            || command.chars().any(|c| c != '\t' && is_unsafe_snippet_char(c))
         {
             return Err(AppError::bad_request(
                 "invalidSnippet",
@@ -158,7 +170,7 @@ impl WorkspacePrefs {
         let cat_owned: String = if category.is_empty() {
             "Custom".into()
         } else {
-            category.chars().filter(|c| !c.is_control()).take(32).collect()
+            category.chars().filter(|c| !is_unsafe_snippet_char(*c)).take(32).collect()
         };
         let cat = if cat_owned.is_empty() { "Custom" } else { cat_owned.as_str() };
         let id = Uuid::new_v4().to_string();
@@ -190,29 +202,52 @@ impl WorkspacePrefs {
 
     pub fn delete_snippet(&self, id: &str) -> AppResult<()> {
         let conn = self.conn()?;
-        conn.execute("DELETE FROM snippets WHERE id = ?1", params![id])?;
+        let builtin: Option<i32> = conn
+            .query_row("SELECT builtin FROM snippets WHERE id = ?1", params![id], |r| r.get(0))
+            .optional()?;
+        match builtin {
+            None => return Err(AppError::not_found("snippetNotFound", "Snippet not found.")),
+            Some(v) if v != 0 => {
+                return Err(AppError::forbidden(
+                    "builtinSnippetImmutable",
+                    "Built-in snippets cannot be modified or deleted.",
+                ));
+            }
+            Some(_) => {}
+        }
+        conn.execute("DELETE FROM snippets WHERE id = ?1 AND builtin = 0", params![id])?;
         Ok(())
     }
 
     pub fn update_snippet(&self, id: &str, title: &str, category: &str, command: &str) -> AppResult<CommandSnippet> {
         let title = title.trim();
         let command = command.trim();
-        if title.is_empty() || title.len() > 80 || title.chars().any(char::is_control) {
+        if title.is_empty() || title.len() > 80 || title.chars().any(is_unsafe_snippet_char) {
             return Err(AppError::bad_request("invalidSnippet", "Enter a snippet title (1-80 characters, single line)."));
         }
-        if command.is_empty() || command.len() > 1024 || command.chars().any(|c| c.is_control() && c != '\t') {
+        if command.is_empty() || command.len() > 1024 || command.chars().any(|c| c != '\t' && is_unsafe_snippet_char(c)) {
             return Err(AppError::bad_request("invalidSnippet", "Enter a single-line command (1-1024 characters) without newlines."));
         }
-        let cat_clean: String = category.trim().chars().filter(|c| !c.is_control()).take(32).collect();
+        let cat_clean: String = category.trim().chars().filter(|c| !is_unsafe_snippet_char(*c)).take(32).collect();
         let cat = if cat_clean.is_empty() { "Custom".to_string() } else { cat_clean };
         let conn = self.conn()?;
-        let updated = conn.execute(
+        let builtin: Option<i32> = conn
+            .query_row("SELECT builtin FROM snippets WHERE id = ?1", params![id], |r| r.get(0))
+            .optional()?;
+        match builtin {
+            None => return Err(AppError::not_found("snippetNotFound", "Custom snippet not found.")),
+            Some(v) if v != 0 => {
+                return Err(AppError::forbidden(
+                    "builtinSnippetImmutable",
+                    "Built-in snippets cannot be modified or deleted.",
+                ));
+            }
+            Some(_) => {}
+        }
+        conn.execute(
             "UPDATE snippets SET title = ?1, category = ?2, command = ?3 WHERE id = ?4 AND builtin = 0",
             params![title, &cat, command, id],
         )?;
-        if updated == 0 {
-            return Err(AppError::not_found("snippetNotFound", "Custom snippet not found."));
-        }
         Ok(CommandSnippet { id: id.into(), title: title.into(), category: cat, command: command.into(), builtin: false })
     }
 
@@ -407,6 +442,11 @@ mod tests {
         assert_eq!(custom.category, "Custom");
         assert!(prefs.save_snippet("Multiline", "Logs", "echo a\nrm -rf /").is_err());
         assert!(prefs.save_snippet("CR inject", "Logs", "echo a\recho b").is_err());
+        assert_eq!(prefs.delete_snippet("builtin-disk").unwrap_err().code, "builtinSnippetImmutable");
+        assert_eq!(prefs.update_snippet("builtin-disk", "Hack", "Logs", "id").unwrap_err().code, "builtinSnippetImmutable");
+        assert_eq!(prefs.delete_snippet("missing-id").unwrap_err().code, "snippetNotFound");
+        let edited = prefs.update_snippet(&custom.id, "Check uptime v2", "Ops", "uptime -s").unwrap();
+        assert_eq!((edited.title.as_str(), edited.category.as_str(), edited.command.as_str()), ("Check uptime v2", "Ops", "uptime -s"));
         prefs.delete_snippet(&custom.id).unwrap();
 
         let th = prefs.set_thresholds(AlertThresholds { cpu_percent: 85, memory_percent: 80, disk_percent: 75 }).unwrap();

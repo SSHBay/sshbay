@@ -46,6 +46,7 @@ export interface DiscoveredSshHost {
   sourceFile: string;
   hostKeyStatus: "pinned" | "missing" | "hashed";
   alreadyRegistered: boolean;
+  managedBySshbay?: boolean;
 }
 
 export interface ServerImportDraft {
@@ -285,6 +286,12 @@ export interface ProductionHelperStatus {
   distroPretty?: string | null;
   ubuntuSupported?: boolean;
   setupCommand?: string;
+  setupCommandPwsh?: string;
+  uninstallCommand?: string;
+  localBundleSha256?: string | null;
+  remoteBundleSha256?: string | null;
+  driftState?: "upToDate" | "updateAvailable" | "unknown" | string;
+  preferProgramFilesOpenSsh?: boolean;
   sshdPqKexDropIn?: boolean;
 }
 

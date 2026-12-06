@@ -27,7 +27,9 @@ const DESKTOP_ONLY_COMMANDS: &[&str] = &[
     "generate_local_ssh_key", "prepare_ssh_key_authorization", "authorize_ssh_key_in_terminal",
     "enqueue_transfer", "retry_transfer", "abort_partial_transfer",
     "launch_console_scp_transfer", "confirm_close_with_active_transfers",
-    "check_windows_credman_target",
+    "check_windows_credman_target", "open_helper_powershell_console",
+    "get_openssh_config_sync_status", "preview_openssh_config_sync",
+    "apply_openssh_config_sync", "remove_openssh_config_sync",
 ];
 
 /// Core commands that browser Web Access may invoke.
@@ -51,7 +53,7 @@ const WEB_ALLOWED_COMMANDS: &[&str] = &[
     // commands_extra.rs
     "list_tunnels", "start_tunnel", "stop_tunnel", "get_host_diagnostics", "list_remote_dir",
     "preview_remote_file", "list_snippets", "get_metric_history", "list_tunnel_presets",
-    "save_tunnel_preset", "delete_tunnel_preset", "save_snippet", "delete_snippet",
+    "save_tunnel_preset", "delete_tunnel_preset", "save_snippet", "update_snippet", "delete_snippet",
     "get_alert_thresholds", "set_alert_thresholds", "list_server_tags", "set_server_tag",
     "get_checks", "add_check_endpoint", "remove_check_endpoint", "save_recovery", "run_checks",
     "get_retention", "get_web_access", "get_edition_info", "get_extensions",
@@ -73,6 +75,8 @@ const WEB_ALLOWED_COMMANDS: &[&str] = &[
     // commands_ux.rs
     "get_server_auth_modes", "set_server_auth_mode",
     "get_server_transfer_protocols", "set_server_transfer_protocol",
+    // commands_b5.rs
+    "list_transfer_templates", "save_transfer_template", "delete_transfer_template",
 ];
 
 /// Explicit Web Access decision for a core command, or `None` when the core does not dispatch it.
@@ -105,9 +109,10 @@ mod tests {
     use std::collections::HashSet;
     use std::sync::Arc;
 
-    const DISPATCHER_SOURCES: [(&str, &str); 8] = [
+    const DISPATCHER_SOURCES: [(&str, &str); 9] = [
         ("commands.rs", include_str!("commands.rs")),
         ("commands_assets.rs", include_str!("commands_assets.rs")),
+        ("commands_b5.rs", include_str!("commands_b5.rs")),
         ("commands_commander.rs", include_str!("commands_commander.rs")),
         ("commands_extra.rs", include_str!("commands_extra.rs")),
         ("commands_tools.rs", include_str!("commands_tools.rs")),

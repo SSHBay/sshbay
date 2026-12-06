@@ -17,7 +17,7 @@ use std::time::Duration;
 use zip::write::SimpleFileOptions;
 use zip::ZipWriter;
 
-const MODULES: &[&str] = &[
+pub const HELPER_MODULES: &[&str] = &[
     "main",
     "contract",
     "journal",
@@ -46,6 +46,18 @@ pub struct ProductionHelperStatus {
     pub distro_pretty: Option<String>,
     pub ubuntu_supported: bool,
     pub setup_command: Option<String>,
+    #[serde(default)]
+    pub setup_command_pwsh: Option<String>,
+    #[serde(default)]
+    pub uninstall_command: Option<String>,
+    #[serde(default)]
+    pub local_bundle_sha256: Option<String>,
+    #[serde(default)]
+    pub remote_bundle_sha256: Option<String>,
+    #[serde(default)]
+    pub drift_state: String,
+    #[serde(default)]
+    pub prefer_program_files_openssh: bool,
     #[serde(default)]
     pub sshd_pq_kex_drop_in: bool,
 }
@@ -86,7 +98,18 @@ pub fn find_project_root() -> Option<PathBuf> {
 }
 
 pub fn ps_single_quote(value: &str) -> String {
-    format!("'{}'", value.replace('\'', "''"))
+    let mut escaped = String::with_capacity(value.len() + 2);
+    escaped.push('\'');
+    for ch in value.chars() {
+        if matches!(ch, '\'' | '\u{2018}' | '\u{2019}' | '\u{201a}' | '\u{201b}') {
+            escaped.push(ch);
+            escaped.push(ch);
+        } else {
+            escaped.push(ch);
+        }
+    }
+    escaped.push('\'');
+    escaped
 }
 
 pub fn build_powershell_command(project_root: &Path, alias: &str, services: &[String]) -> String {
@@ -95,12 +118,16 @@ pub fn build_powershell_command(project_root: &Path, alias: &str, services: &[St
         .join("Install-UbuntuProductionActions.ps1");
     let script_str = script.to_string_lossy();
     let script_clean = script_str.strip_prefix(r"\\?\").unwrap_or(&script_str);
-    format!(
-        "pwsh -NoProfile -File {} -Alias {} -AllowedServices {} -Apply",
+    let mut cmd = format!(
+        "powershell.exe -NoProfile -ExecutionPolicy Bypass -File {} -Alias {}",
         ps_single_quote(script_clean),
         ps_single_quote(alias),
-        ps_single_quote(&services.join(","))
-    )
+    );
+    if !services.is_empty() {
+        cmd.push_str(&format!(" -AllowedServices {}", ps_single_quote(&services.join(","))));
+    }
+    cmd.push_str(" -Apply");
+    cmd
 }
 
 pub fn build_powershell_command_for_profile(
@@ -108,36 +135,20 @@ pub fn build_powershell_command_for_profile(
     profile: &crate::storage::ServerProfile,
     services: &[String],
 ) -> String {
-    let Some(ref direct) = profile.direct else {
-        return build_powershell_command(project_root, &profile.alias, services);
+    let opts = crate::helper_ops::HelperCommandOptions {
+        shell: crate::helper_ops::HelperShellKind::Powershell,
+        mode: crate::helper_ops::HelperCommandMode::Apply,
+        identity_file_override: profile.direct.as_ref().and_then(|d| d.identity_file.clone()),
+        ..Default::default()
     };
-    let script = project_root
-        .join("scripts")
-        .join("Install-UbuntuProductionActions.ps1");
-    let script_str = script.to_string_lossy();
-    let script_clean = script_str.strip_prefix(r"\\?\").unwrap_or(&script_str);
-    let mut parts = vec![
-        format!("pwsh -NoProfile -File {}", ps_single_quote(script_clean)),
-        format!("-HostName {}", ps_single_quote(&direct.host)),
-        format!("-User {}", ps_single_quote(&direct.user)),
-        format!("-Port {}", direct.port),
-    ];
-    if let Some(ref id) = direct.identity_file {
-        parts.push(format!("-IdentityFile {}", ps_single_quote(id)));
-    }
-    if let Some(ref pj) = direct.proxy_jump {
-        parts.push(format!("-ProxyJump {}", ps_single_quote(pj)));
-    }
-    parts.push(format!("-AllowedServices {}", ps_single_quote(&services.join(","))));
-    parts.push("-Apply".to_string());
-    parts.join(" ")
+    crate::helper_ops::build_helper_command(project_root, profile, services, &opts)
 }
 
 pub fn validate_services(requested: &[String]) -> AppResult<Vec<String>> {
-    if requested.is_empty() || requested.len() > MAX_SERVICES {
+    if requested.len() > MAX_SERVICES {
         return Err(AppError::bad_request(
             "invalidAllowedServices",
-            "Select between 1 and 64 allowlisted non-protected systemd services.",
+            "Select up to 64 allowlisted non-protected systemd services.",
         ));
     }
     let mut seen = HashSet::new();
@@ -160,7 +171,7 @@ pub fn build_bundle_archive(project_root: &Path) -> AppResult<Vec<u8>> {
     {
         let mut zip = ZipWriter::new(&mut buf);
         let opts = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
-        for name in MODULES {
+        for name in HELPER_MODULES {
             let src = project_root
                 .join("src/remote/actions")
                 .join(format!("{name}.py"));
@@ -225,39 +236,42 @@ pub async fn get_helper_status(
     } else if !candidates.is_empty() {
         candidates.iter().take(2).cloned().collect()
     } else {
-        vec!["nginx.service".into()]
+        vec![]
     };
-    let setup_command = build_helper_setup_hint(&profile, &hint_services);
-
-    Ok(match caps {
-        Some(c) => ProductionHelperStatus {
-            installed: true,
-            allowed_services: c.allowed_services,
-            candidate_services: candidates,
-            apt_refresh: c.apt_refresh,
-            package_update: c.package_update,
-            max_packages_per_operation: c.max_packages_per_operation,
-            policy_hash: Some(c.policy_hash),
-            distro_id,
-            distro_pretty,
-            ubuntu_supported,
-            setup_command,
-            sshd_pq_kex_drop_in: c.sshd_pq_kex_drop_in,
-        },
-        None => ProductionHelperStatus {
-            installed: false,
-            allowed_services: vec![],
-            candidate_services: candidates,
-            apt_refresh: false,
-            package_update: false,
-            max_packages_per_operation: 20,
-            policy_hash: None,
-            distro_id,
-            distro_pretty,
-            ubuntu_supported,
-            setup_command,
-            sshd_pq_kex_drop_in: false,
-        },
+    let prefer_pf = crate::helper_ops::read_prefer_program_files_openssh(store.db_path());
+    let id_override = crate::helper_ops::resolve_profile_identity_file(store.db_path(), &profile);
+    let project_root = find_project_root();
+    let mk_cmd = |shell, mode, svcs: &[String]| {
+        project_root.as_deref().map(|r| {
+            crate::helper_ops::build_helper_command(
+                r, &profile, svcs,
+                &crate::helper_ops::HelperCommandOptions {
+                    shell, mode, prefer_program_files_openssh: prefer_pf,
+                    identity_file_override: id_override.clone(), allow_sshd_pq_kex: None,
+                },
+            )
+        })
+    };
+    let setup_command = mk_cmd(crate::helper_ops::HelperShellKind::Powershell, crate::helper_ops::HelperCommandMode::Apply, &hint_services);
+    let setup_command_pwsh = mk_cmd(crate::helper_ops::HelperShellKind::Pwsh, crate::helper_ops::HelperCommandMode::Apply, &hint_services);
+    let uninstall_command = mk_cmd(crate::helper_ops::HelperShellKind::Powershell, crate::helper_ops::HelperCommandMode::Uninstall, &[]);
+    let local_bundle_sha256 = project_root.as_deref().and_then(|r| crate::helper_ops::compute_local_bundle_sha256(r).ok());
+    let remote_bundle_sha256 = if caps.is_some() {
+        crate::helper_ops::probe_remote_helper_sha256(data_dir, observations, server_id).await
+    } else { None };
+    let drift_state = crate::helper_ops::classify_helper_drift(
+        caps.is_some(), local_bundle_sha256.as_deref(), remote_bundle_sha256.as_deref(),
+    );
+    let installed = caps.is_some();
+    let (allowed_services, apt_refresh, package_update, max_packages_per_operation, policy_hash, sshd_pq_kex_drop_in) = match caps {
+        Some(c) => (c.allowed_services, c.apt_refresh, c.package_update, c.max_packages_per_operation, Some(c.policy_hash), c.sshd_pq_kex_drop_in),
+        None => (vec![], false, false, 20, None, false),
+    };
+    Ok(ProductionHelperStatus {
+        installed, allowed_services, candidate_services: candidates, apt_refresh, package_update,
+        max_packages_per_operation, policy_hash, distro_id, distro_pretty, ubuntu_supported,
+        setup_command, setup_command_pwsh, uninstall_command, local_bundle_sha256,
+        remote_bundle_sha256, drift_state, prefer_program_files_openssh: prefer_pf, sshd_pq_kex_drop_in,
     })
 }
 
@@ -280,11 +294,6 @@ async fn probe_distro(
         return (None, None);
     }
     crate::ssh_diagnostics::parse_os_release_kv(&out.stdout)
-}
-
-fn build_helper_setup_hint(profile: &crate::storage::ServerProfile, services: &[String]) -> Option<String> {
-    let root = find_project_root()?;
-    Some(build_powershell_command_for_profile(&root, profile, services))
 }
 
 pub struct HelperInstallParams<'a> {
@@ -323,10 +332,18 @@ pub async fn try_install_helper(
             "Local production helper sources could not be located.",
         )
     })?;
-    let mut fallback_cmd = build_powershell_command_for_profile(&project_root, &profile, &services);
-    if allow_sshd_pq_kex == Some(true) {
-        fallback_cmd.push_str(" -AllowSshdPqKex");
-    }
+    let fallback_cmd = crate::helper_ops::build_helper_command(
+        &project_root,
+        &profile,
+        &services,
+        &crate::helper_ops::HelperCommandOptions {
+            shell: crate::helper_ops::HelperShellKind::Powershell,
+            mode: crate::helper_ops::HelperCommandMode::Apply,
+            prefer_program_files_openssh: crate::helper_ops::read_prefer_program_files_openssh(store.db_path()),
+            identity_file_override: crate::helper_ops::resolve_profile_identity_file(store.db_path(), &profile),
+            allow_sshd_pq_kex,
+        },
+    );
 
     let fresh_binding = resolve_binding(&binding).await?;
     if fresh_binding.account != target.account || fresh_binding.endpoint() != target.endpoint {
@@ -429,9 +446,11 @@ mod tests {
             "prod-web-01",
             &["docker.service".into(), "cron.service".into()],
         );
+        assert!(cmd.starts_with("powershell.exe -NoProfile -ExecutionPolicy Bypass -File "));
         assert!(cmd.contains("'C:\\O''Brien\\SSHBay\\scripts\\Install-UbuntuProductionActions.ps1'"));
         assert!(cmd.contains("-Alias 'prod-web-01'"));
         assert!(cmd.contains("-AllowedServices 'docker.service,cron.service' -Apply"));
+        assert!(validate_services(&[]).unwrap().is_empty());
 
         let root = find_project_root().expect("project root should be found");
         let zip_bytes = build_bundle_archive(&root).unwrap();

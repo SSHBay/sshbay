@@ -114,7 +114,7 @@ export async function quickImportHostOp(host: OpsHost, draft: ServerImportDraft)
 
 export async function importAllDiscoveredOp(host: OpsHost, hosts: DiscoveredSshHost[]): Promise<void> {
   const items = hosts
-    .filter((h) => !h.alreadyRegistered)
+    .filter((h) => !h.alreadyRegistered && !h.managedBySshbay)
     .map((h) => ({ displayName: humanizeAlias(h.alias), alias: h.alias, interactiveShell: true }));
   if (items.length === 0) return;
   try {
@@ -267,7 +267,12 @@ export async function installHelperOp(host: OpsHost, p: ServerProfile): Promise<
   host.ctx.helperResult = null;
   host.renderBody();
   try {
-    const res = await api.installHelper(p, host.ctx.helperSelected, host.ctx.helperAllowSshdPqKex);
+    const pqKexArg = host.ctx.helperAllowSshdPqKex
+      ? true
+      : host.ctx.helperStatus?.installed && host.ctx.helperStatus.sshdPqKexDropIn
+        ? false
+        : undefined;
+    const res = await api.installHelper(p, host.ctx.helperSelected, pqKexArg);
     host.ctx.helperResult = res;
     if (res.installed) await Promise.all([host.loadAccessExtras(p.id, true), host.loadDetail(p.id)]);
   } catch (err) {

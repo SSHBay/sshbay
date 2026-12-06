@@ -1,5 +1,6 @@
 import "./styles-layout.css";
 import { api, errMsg } from "./app-actions";
+import { loadDetachedTerminalCatalog } from "./app-loaders";
 import { openAuthorizeKeyOp, openTerminalWithTrustOp } from "./app-ops-extra";
 import { handleTransferProgress, initCommanderIfNeeded, type CommanderHost } from "./commander-ops";
 import { createInitialCommanderState, type TransferInfo, type TransferProtocolChoice } from "./commander-types";
@@ -124,10 +125,12 @@ export async function startDetachedApp(root: HTMLElement): Promise<void> {
     onResize: (sid, c, r) => { void api.resizeTerminal(sid, c, r).catch(() => {}); },
     onClose: (sid) => { void api.closeTerminal(sid).finally(() => termCtrl.remove(sid)); },
     onSaveSnippet: async (title, cat, cmd) => { await api.saveSnippet(title, cat, cmd); termCtrl.updateSnippets(await api.listSnippets()); },
+    onUpdateSnippet: async (id, title, cat, cmd) => { await api.updateSnippet(id, title, cat, cmd); termCtrl.updateSnippets(await api.listSnippets()); },
     onDeleteSnippet: async (id) => {
       try { await api.deleteSnippet(id); termCtrl.updateSnippets(await api.listSnippets()); }
       catch (err) { flash("err", errMsg(err), err); }
     },
+    onReloadTemplates: async () => { await loadDetachedTerminalCatalog(termCtrl, detail?.snapshot ?? null); },
     onEnableShell: async () => {
       const p = detail?.snapshot.profile;
       if (!p) return;
@@ -382,7 +385,7 @@ export async function startDetachedApp(root: HTMLElement): Promise<void> {
       }
     }
     if (params.pane === "terminal") {
-      termCtrl.updateSnippets(await api.listSnippets().catch(() => []));
+      await loadDetachedTerminalCatalog(termCtrl, detail?.snapshot ?? null);
       await hydrateDetachedTerminals();
     } else if (params.pane === "files" && detail) {
       await initCommanderIfNeeded(makeDetachedCommanderHost(detail.snapshot));
@@ -444,7 +447,7 @@ export async function startDetachedApp(root: HTMLElement): Promise<void> {
         renderBody();
       });
     } else if (event === "snippets-changed" && params.pane === "terminal") {
-      void api.listSnippets().then((snips) => termCtrl.updateSnippets(snips)).catch(() => {});
+      void loadDetachedTerminalCatalog(termCtrl, detail?.snapshot ?? null);
     } else if (event === "power-locked") {
       termCtrl.closeAllLocal();
       if (liveLogState.active) liveLogState.closedReason = "power-locked";
@@ -459,6 +462,9 @@ export async function startDetachedApp(root: HTMLElement): Promise<void> {
       void Promise.allSettled([api.getServerDetail(params.serverId), api.listTags()]).then(([d, tg]) => {
         if (d.status === "fulfilled") detail = d.value;
         if (tg.status === "fulfilled") serverTags = tg.value;
+        if (event === "fleet-changed" && params.pane === "terminal") {
+          void loadDetachedTerminalCatalog(termCtrl, detail?.snapshot ?? null);
+        }
         const active = document.activeElement;
         const editingForm =
           (params.pane === "files" || params.pane === "network") &&

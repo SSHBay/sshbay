@@ -137,14 +137,30 @@ pub async fn dispatch_extra(state: Arc<AppState>, cmd: &str, args: Value) -> Opt
             #[serde(rename_all = "camelCase")]
             struct Input { title: String, #[serde(default)] category: String, command: String }
             let input: Input = match parse(args) { Ok(v) => v, Err(e) => return Some(Err(e)) };
-            Some(state.prefs.save_snippet(&input.title, &input.category, &input.command).map(|s| serde_json::to_value(s).unwrap_or(Value::Null)))
+            Some(state.prefs.save_snippet(&input.title, &input.category, &input.command).map(|s| {
+                state.emit("snippets-changed", json!({}));
+                serde_json::to_value(s).unwrap_or(Value::Null)
+            }))
+        }
+        "update_snippet" => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct Input { id: String, title: String, #[serde(default)] category: String, command: String }
+            let input: Input = match parse(args) { Ok(v) => v, Err(e) => return Some(Err(e)) };
+            Some(state.prefs.update_snippet(&input.id, &input.title, &input.category, &input.command).map(|s| {
+                state.emit("snippets-changed", json!({}));
+                serde_json::to_value(s).unwrap_or(Value::Null)
+            }))
         }
         "delete_snippet" => {
             #[derive(Deserialize)]
             #[serde(rename_all = "camelCase")]
             struct Input { id: String }
             let input: Input = match parse(args) { Ok(v) => v, Err(e) => return Some(Err(e)) };
-            Some(state.prefs.delete_snippet(&input.id).map(|()| json!({ "deleted": true })))
+            Some(state.prefs.delete_snippet(&input.id).map(|()| {
+                state.emit("snippets-changed", json!({}));
+                json!({ "deleted": true })
+            }))
         }
         "get_alert_thresholds" => Some(state.prefs.get_thresholds().map(|t| serde_json::to_value(t).unwrap_or(Value::Null))),
         "set_alert_thresholds" => {

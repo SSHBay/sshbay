@@ -1,7 +1,23 @@
 import { api, errMsg } from "./app-actions";
 import type { ViewId } from "./chrome";
+import type { LiveServerSnapshot } from "./types";
 import { loadMetricHistory, type RouterContext } from "./view-router";
 import type { TerminalController } from "./views/terminal";
+
+/** Loads snippets, transfer templates, and ADR-009 synced OpenSSH aliases for a detached Terminal window. */
+export async function loadDetachedTerminalCatalog(
+  termCtrl: TerminalController,
+  snapshot: LiveServerSnapshot | null,
+): Promise<void> {
+  const [snips, tpls, discovered] = await Promise.all([
+    api.listSnippets().catch(() => []),
+    api.listTransferTemplates().catch(() => []),
+    api.discoverSshHosts().catch(() => []),
+  ]);
+  termCtrl.updateSnippets(snips);
+  const synced = new Set(discovered.filter((d) => d.managedBySshbay).map((d) => d.alias.toLowerCase()));
+  if (Array.isArray(tpls)) termCtrl.updateTemplates(tpls, snapshot ? [snapshot] : [], synced);
+}
 
 export interface LoaderHost {
   ctx: RouterContext;
@@ -31,6 +47,8 @@ export async function loadFleetData(
     host.ctx.discoveredHosts = discovered;
     host.ctx.serverTags = tags;
     host.terminalCtrl.setServerTags(tags);
+    const syncedAliases = discovered.filter((d) => d.managedBySshbay).map((d) => d.alias.toLowerCase());
+    host.terminalCtrl.updateFleetContext(fleet, syncedAliases);
     if (host.ctx.serverId && !host.ctx.fleet.some((s) => s.profile.id === host.ctx.serverId)) {
       host.ctx.serverId = null;
       host.ctx.detail = null;

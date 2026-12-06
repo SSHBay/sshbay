@@ -850,8 +850,8 @@ test("WP-1b EN and DE string catalogs have the same keys", () => {
     }
     return keys;
   };
-  const en = read(["i18n-en.ts", "i18n-en-wave2.ts", "i18n-en-wave3.ts", "i18n-en-wp1b.ts", "i18n-en-b2.ts", "i18n-en-b3a.ts", "i18n-en-b3b.ts", "i18n-en-b567.ts"]);
-  const de = read(["i18n-locale-de.ts", "i18n-locale-de-wave3.ts", "i18n-locale-de-wp1b.ts", "i18n-locale-de-b2.ts", "i18n-locale-de-b3a.ts", "i18n-locale-de-b3b.ts", "i18n-locale-de-b567.ts"]);
+  const en = read(["i18n-en.ts", "i18n-en-wave2.ts", "i18n-en-wave3.ts", "i18n-en-wp1b.ts", "i18n-en-b2.ts", "i18n-en-b3a.ts", "i18n-en-b3b.ts", "i18n-en-b567.ts", "i18n-en-b8910.ts"]);
+  const de = read(["i18n-locale-de.ts", "i18n-locale-de-wave3.ts", "i18n-locale-de-wp1b.ts", "i18n-locale-de-b2.ts", "i18n-locale-de-b3a.ts", "i18n-locale-de-b3b.ts", "i18n-locale-de-b567.ts", "i18n-locale-de-b8910.ts"]);
   expect([...en].filter((k) => !de.has(k))).toEqual([]);
   expect([...de].filter((k) => !en.has(k))).toEqual([]);
   expect(en.size).toBeGreaterThan(600);
