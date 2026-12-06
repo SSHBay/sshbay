@@ -92,7 +92,7 @@ export function renderRdpWorkspaceCard(props: RdpPanelProps): HTMLElement {
                     el("strong", null, s.profileName),
                     s.bastionName ? el("div", { className: "muted" }, `SSH -L via ${s.bastionName}`) : el("div", { className: "muted" }, "Direct RDP"),
                   ),
-                  el("td", null, el("code", null, s.localPort ? `127.0.0.1:${s.localPort} -> ${s.targetHost}:${s.targetPort}` : s.connectAddress)),
+                  el("td", null, el("code", null, s.localPort ? `${s.connectAddress} -> ${s.targetHost}:${s.targetPort}` : s.connectAddress)),
                   el("td", { className: "muted" }, formatTimestamp(s.startedAt)),
                   el("td", null, statusPill("ok", s.pid ? `Active (PID ${s.pid})` : "Active")),
                   el(
@@ -141,7 +141,10 @@ export function renderRdpWorkspaceCard(props: RdpPanelProps): HTMLElement {
                 const isProd = Boolean(bastion && isProductionTag(props.serverTags[bastion.profile.id]));
                 const active = sessionByProfile.get(p.id);
                 const userLabel = p.username ? (p.domain ? `${p.domain}\\${p.username}` : p.username) : "Windows CredSSP prompt";
-                const portNote = p.bastionServerId ? (p.localPort > 0 ? `127.0.0.1:${p.localPort}` : "Auto local port") : "Direct";
+                const bindHost = p.dedicatedLoopbackIp || "127.0.0.1";
+                const portNote = p.bastionServerId
+                  ? (p.localPort > 0 ? `${bindHost}:${p.localPort}` : (p.dedicatedLoopbackIp ? `${p.dedicatedLoopbackIp}:auto` : "Auto local port"))
+                  : "Direct";
                 const modeLabel = p.screenMode === "multimon" ? "Multi-monitor" : p.screenMode === "fullscreen" ? "Full screen" : `${p.width}x${p.height}`;
                 const flags = [
                   modeLabel,

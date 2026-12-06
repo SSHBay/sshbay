@@ -27,6 +27,10 @@ pub struct RdpProfile {
     pub target_host: String,
     pub target_port: u16,
     pub local_port: u16,
+    #[serde(default)]
+    pub use_dedicated_loopback: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dedicated_loopback_ip: Option<String>,
     pub username: Option<String>,
     pub domain: Option<String>,
     pub screen_mode: String,
@@ -79,6 +83,10 @@ pub struct RdpProfileInput {
     pub target_port: u16,
     #[serde(default)]
     pub local_port: u16,
+    #[serde(default)]
+    pub use_dedicated_loopback: bool,
+    #[serde(default)]
+    pub preferred_loopback_ip: Option<String>,
     #[serde(default)]
     pub username: Option<String>,
     #[serde(default)]
@@ -133,6 +141,8 @@ impl Default for RdpProfileInput {
             target_host: String::new(),
             target_port: default_rdp_port(),
             local_port: 0,
+            use_dedicated_loopback: false,
+            preferred_loopback_ip: None,
             username: None,
             domain: None,
             screen_mode: default_screen_mode(),
@@ -165,6 +175,8 @@ pub(crate) struct ValidatedRdp {
     pub target_host: String,
     pub target_port: u16,
     pub local_port: u16,
+    pub use_dedicated_loopback: bool,
+    pub preferred_loopback_ip: Option<String>,
     pub username: Option<String>,
     pub domain: Option<String>,
     pub screen_mode: String,
@@ -237,6 +249,17 @@ pub(crate) fn validate_rdp_input(input: RdpProfileInput) -> AppResult<ValidatedR
     } else {
         input.local_port
     };
+    let use_dedicated_loopback = bastion_server_id.is_some() && input.use_dedicated_loopback;
+    let preferred_loopback_ip = if use_dedicated_loopback {
+        input
+            .preferred_loopback_ip
+            .as_deref()
+            .map(str::trim)
+            .filter(|ip| crate::rdp_credman::is_dedicated_loopback_ip(ip))
+            .map(str::to_string)
+    } else {
+        None
+    };
     let username = validate_opt(input.username.as_deref(), "Username", 104)?;
     let domain = validate_opt(input.domain.as_deref(), "Domain", 128)?;
     let screen_mode = match input.screen_mode.trim().to_ascii_lowercase().as_str() {
@@ -291,6 +314,8 @@ pub(crate) fn validate_rdp_input(input: RdpProfileInput) -> AppResult<ValidatedR
     let identity_profile_id = validate_opt(input.identity_profile_id.as_deref(), "Identity profile", 80)?;
     Ok(ValidatedRdp {
         name, bastion_server_id, target_host, target_port: input.target_port, local_port,
+        use_dedicated_loopback,
+        preferred_loopback_ip,
         username, domain, screen_mode, width: input.width, height: input.height,
         resize_mode, color_depth: input.color_depth, scale_factor: input.scale_factor,
         auth_level: input.auth_level, restricted_admin: input.restricted_admin,

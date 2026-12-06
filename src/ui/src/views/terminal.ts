@@ -50,9 +50,10 @@ export class TerminalController {
   private splitMode = false;
   private broadcastMode = false;
   private fontSize = 14;
+  private refitTimer: number | null = null;
   private snippets: CommandSnippet[] = [];
   private readonly snippetDraft: SnippetDraftState = { title: "", category: "", command: "" };
-  private readonly container = el("div", { className: "main-inner" });
+  private readonly container = el("div", { className: "main-inner terminal-workspace" });
   private readonly headerSlot = el("div", null);
   private readonly tabsSlot = el("div", { className: "tabs" });
   private readonly toolsSlot = el("div", { className: "row-actions" });
@@ -253,19 +254,33 @@ export class TerminalController {
     return this.mounted.has(sessionId);
   }
 
+  private fitAndNotifyVisible(): void {
+    for (const entry of this.mounted.values()) {
+      if (entry.shell.hidden) continue;
+      try {
+        entry.fit.fit();
+        this.cb.onResize(entry.info.sessionId, entry.term.cols, entry.term.rows);
+      } catch { /* ignore hidden/detached canvas errors */ }
+    }
+  }
+
+  scheduleRefit(delayMs = 80): void {
+    if (this.mounted.size === 0 || this.container.hidden) return;
+    if (this.refitTimer !== null) window.clearTimeout(this.refitTimer);
+    this.refitTimer = window.setTimeout(() => {
+      this.refitTimer = null;
+      this.fitAndNotifyVisible();
+    }, delayMs);
+  }
+
   onShow(): void {
     this.syncVisibility();
-    if (this.activeId) {
-      const entry = this.mounted.get(this.activeId);
-      if (entry) {
-        requestAnimationFrame(() => {
-          try {
-            entry.fit.fit();
-            this.cb.onResize(entry.info.sessionId, entry.term.cols, entry.term.rows);
-          } catch { /* ignore */ }
-          if (this.searchStrip.element.hidden) entry.term.focus();
-        });
-      }
+    if (this.mounted.size > 0) {
+      requestAnimationFrame(() => {
+        this.fitAndNotifyVisible();
+        const active = this.activeId ? this.mounted.get(this.activeId) : null;
+        if (active && this.searchStrip.element.hidden) active.term.focus();
+      });
     }
   }
 
@@ -409,9 +424,7 @@ export class TerminalController {
             if (!this.splitMode) this.broadcastMode = false;
             this.syncVisibility();
             requestAnimationFrame(() => {
-              for (const entry of this.mounted.values()) {
-                if (!entry.shell.hidden) try { entry.fit.fit(); } catch { /* ignore */ }
-              }
+              this.fitAndNotifyVisible();
             });
           },
         }, isSplit ? t("terminal.singlePane") : t("terminal.splitView")),

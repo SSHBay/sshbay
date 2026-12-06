@@ -257,6 +257,7 @@ export function buildSettingsRouteCallbacks(
       try { await api.openWebInBrowser(); } catch (err) { act.flash("err", errMsg(err), err); }
     },
     onThemeChange: (t) => act.setTheme(t),
+    onLayoutWidthChange: (mode) => act.setLayoutWidth(mode),
     onTimezoneChange: (tz) => setTimezoneOp(toolsHost, tz),
     onLocaleChange: (loc) => setLocaleOp(toolsHost, loc),
     onImportLocale: (txt) => importCustomLocaleOp(toolsHost, txt),

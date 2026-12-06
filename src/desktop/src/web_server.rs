@@ -357,6 +357,7 @@ mod tests {
             "commander_list_local",
             "commander_preview_local",
             "launch_rdp_session",
+            "check_windows_credman_target",
             "set_web_access",
             "restore_schema_backup",
             "delete_schema_backup",

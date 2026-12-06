@@ -254,7 +254,7 @@ export function renderCommanderView(host: CommanderHost, extraActions?: HTMLElem
 
   return el(
     "div",
-    { className: "main-inner cmd-workspace", style: "max-width:1440px;" },
+    { className: "main-inner cmd-workspace" },
     el(
       "section",
       { className: anyProd ? "card env-prod" : "card", style: "padding:12px 16px;" },

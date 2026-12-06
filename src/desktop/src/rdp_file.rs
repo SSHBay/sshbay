@@ -248,10 +248,15 @@ pub fn focus_process_window(pid: u32) -> bool {
 #[cfg(not(windows))]
 pub fn focus_process_window(_pid: u32) -> bool { false }
 
-pub(crate) fn pick_free_loopback_port() -> AppResult<u16> {
+pub(crate) fn pick_free_loopback_port_on(bind_ip: &str) -> AppResult<u16> {
+    let bind = if crate::rdp_credman::is_allowed_tunnel_loopback(bind_ip) {
+        bind_ip.trim()
+    } else {
+        "127.0.0.1"
+    };
     for _ in 0..8 {
-        let listener = std::net::TcpListener::bind(("127.0.0.1", 0))
-            .map_err(|e| AppError::unavailable("portBusy", format!("Could not allocate free local port: {e}")))?;
+        let listener = std::net::TcpListener::bind((bind, 0))
+            .map_err(|e| AppError::unavailable("portBusy", format!("Could not allocate free local port on {bind}: {e}")))?;
         let port = listener
             .local_addr()
             .map_err(|e| AppError::unavailable("portBusy", format!("Could not read local port: {e}")))?
@@ -287,6 +292,7 @@ mod tests {
         RdpProfile {
             id: "p1".into(), name: "Win-SQL-01".into(), bastion_server_id: Some("srv-1".into()),
             target_host: "10.0.1.25".into(), target_port: 3389, local_port: 13389,
+            use_dedicated_loopback: false, dedicated_loopback_ip: None,
             username: Some("opsadmin".into()), domain: Some("CORP".into()),
             screen_mode: "windowed".into(), width: 1920, height: 1080,
             resize_mode: "dynamic".into(), color_depth: 32, scale_factor: 0,

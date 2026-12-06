@@ -9,6 +9,7 @@ import type {
   ClientKexCapabilities,
   EditionInfo,
   IdentityProfile,
+  LayoutWidthMode,
   ProStatus,
   ProWebhook,
   RetentionStatus,
@@ -32,6 +33,7 @@ import { renderOpenSshKexSettingsGroup } from "./settings-kex";
 export interface SettingsExtraState {
   timezone: TimezonePref;
   locale: string;
+  layoutWidth: LayoutWidthMode;
   identities: IdentityProfile[];
   clientKex: ClientKexCapabilities | null;
   preferProgramFilesOpenSsh: boolean;
@@ -48,6 +50,7 @@ export interface SettingsCallbacks extends ProSettingsCallbacks, UpdaterCallback
   onRotateToken: () => Promise<void>;
   onOpenInBrowser: () => Promise<void>;
   onThemeChange: (theme: "dark" | "light" | "system") => void;
+  onLayoutWidthChange?: (mode: LayoutWidthMode) => void;
   onTimezoneChange: (timezone: TimezonePref) => Promise<void>;
   onLocaleChange: (locale: string) => Promise<void>;
   onImportLocale: (jsonText: string) => Promise<void>;
@@ -133,7 +136,7 @@ export function renderSettingsView(
 
   const webGroup = el(
     "section",
-    { className: "settings-group" },
+    { id: "settings-web", className: "settings-group" },
     el("div", { className: "settings-group-title" }, "Web access"),
     el(
       "div",
@@ -221,7 +224,7 @@ export function renderSettingsView(
 
   const alertsGroup = el(
     "section",
-    { className: "settings-group" },
+    { id: "settings-alerts", className: "settings-group" },
     el("div", { className: "settings-group-title" }, "Local alert thresholds"),
     el(
       "form",
@@ -253,9 +256,42 @@ export function renderSettingsView(
     ),
   );
 
+  const widthRow = cb.onLayoutWidthChange
+    ? el(
+        "div",
+        { className: "settings-row" },
+        el(
+          "div",
+          { className: "settings-meta" },
+          el("strong", null, t("layout.widthTitle")),
+          el("small", null, t("layout.widthHint")),
+        ),
+        el(
+          "div",
+          { className: "tabs" },
+          ...([
+            ["comfortable", t("layout.widthComfortable")],
+            ["wide", t("layout.widthWide")],
+            ["full", t("layout.widthFull")],
+          ] as const).map(([mode, label]) =>
+            el(
+              "button",
+              {
+                type: "button",
+                className: "tab-btn",
+                "aria-pressed": extra.layoutWidth === mode ? "true" : "false",
+                onClick: () => cb.onLayoutWidthChange?.(mode),
+              },
+              label,
+            ),
+          ),
+        ),
+      )
+    : null;
+
   const appearanceGroup = el(
     "section",
-    { className: "settings-group" },
+    { id: "settings-appearance", className: "settings-group" },
     el("div", { className: "settings-group-title" }, t("settings.appearance")),
     el(
       "div",
@@ -282,13 +318,14 @@ export function renderSettingsView(
         ),
       ),
     ),
+    widthRow,
     renderLanguageRow(extra.locale, cb.onLocaleChange, cb.onImportLocale),
     renderTimezoneRow(extra.timezone, cb.onTimezoneChange),
   );
 
   const retentionGroup = el(
     "section",
-    { className: "settings-group" },
+    { id: "settings-storage", className: "settings-group" },
     el("div", { className: "settings-group-title" }, "Local storage & retention"),
     el(
       "div",
@@ -313,7 +350,7 @@ export function renderSettingsView(
   const isPro = edition.edition === "pro";
   const editionGroup = el(
     "section",
-    { className: "settings-group" },
+    { id: "settings-edition", className: "settings-group" },
     el("div", { className: "settings-group-title" }, t("settings.editionTitle")),
     el(
       "div",
@@ -345,15 +382,73 @@ export function renderSettingsView(
   );
 
   const updaterGroup = renderUpdaterGroup(extra.updateSettings, extra.updateResult, extra.updateChecking, extra.updateInstalling, cb);
+  updaterGroup.id = "settings-updates";
   const kexGroup = renderOpenSshKexSettingsGroup(extra.clientKex, extra.preferProgramFilesOpenSsh, cb.onTogglePreferProgramFilesOpenSsh);
+  kexGroup.id = "settings-ssh";
   const identitiesGroup = renderIdentitiesSettingsGroup(extra.identities, cb);
+  identitiesGroup.id = "settings-identities";
   const backupGroup = renderWorkspaceBackupGroup(extra.lastBackupImport, extra.backupBusy, cb);
+  backupGroup.id = "settings-backup";
 
   const proOrEditionSections = proStatus
     ? renderProSettingsSections(proStatus, proWebhooks, proLastExport, cb)
     : [editionGroup];
+  const jumpTargets: [string, string][] = [
+    ["settings-web", t("layout.jumpWeb")],
+    ["settings-alerts", t("layout.jumpAlerts")],
+    ["settings-appearance", t("layout.jumpAppearance")],
+    ["settings-storage", t("layout.jumpStorage")],
+    ["settings-updates", t("layout.jumpUpdates")],
+    ["settings-ssh", t("layout.jumpSsh")],
+    ["settings-identities", t("layout.jumpIdentities")],
+    ["settings-backup", t("layout.jumpBackup")],
+    ...(proStatus ? [] : [["settings-edition", t("layout.jumpEdition")] as [string, string]]),
+  ];
+  const jumpBar = el(
+    "nav",
+    { className: "settings-jumpbar", "aria-label": t("layout.settingsNavLabel") },
+    ...jumpTargets.map(([id, label]) =>
+      el(
+        "a",
+        {
+          href: `#${id}`,
+          className: "settings-jump-link",
+          onClick: (ev: Event) => {
+            ev.preventDefault();
+            const target = document.getElementById(id);
+            if (!target) return;
+            const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+            target.scrollIntoView({ behavior: reduced ? "auto" : "smooth", block: "start" });
+            target.tabIndex = -1;
+            target.focus({ preventScroll: true });
+          },
+        },
+        label,
+      ),
+    ),
+  );
+  const fullExtras = [...proOrEditionSections, ...extraSections];
+  for (const s of fullExtras) s.classList.add("settings-span-full");
 
-  return el("div", { className: "main-inner" }, webGroup, alertsGroup, appearanceGroup, retentionGroup, updaterGroup, kexGroup, identitiesGroup, backupGroup, ...proOrEditionSections, ...extraSections, renderInlineHelp("settings"));
+  return el(
+    "div",
+    { className: "main-inner" },
+    jumpBar,
+    el(
+      "div",
+      { className: "settings-grid" },
+      webGroup,
+      alertsGroup,
+      appearanceGroup,
+      retentionGroup,
+      updaterGroup,
+      kexGroup,
+      identitiesGroup,
+      backupGroup,
+      ...fullExtras,
+    ),
+    renderInlineHelp("settings"),
+  );
 }
 
 function clampPct(raw: string, fallback: number): number {

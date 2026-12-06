@@ -8,7 +8,7 @@ import { commanderApi } from "./commander-api";
 import type { TransferProtocolChoice } from "./commander-types";
 import { setTimezonePref } from "./dom";
 import { hydrateCustomLocalesFromMap, setLocale } from "./i18n";
-import { parseThemePref, saveStoredCommanderClassicTab } from "./layout-prefs";
+import { applyLayoutWidth, applySidebarMode, parseThemePref, saveStoredCommanderClassicTab } from "./layout-prefs";
 import { loadRdpStateOp } from "./rdp-ops";
 import type { CommandSnippet, LiveServerSnapshot, ServerProfile } from "./types";
 import type { UiExtensionHost } from "./ui-extensions";
@@ -24,6 +24,9 @@ export interface ChromeRenderHost {
   snap: LiveServerSnapshot | null;
   runtimeMode: "desktop" | "browser";
   resolvedTheme: "dark" | "light";
+  sidebarNarrow?: boolean;
+  sidebarDrawerOpen?: boolean;
+  sidebarRailVisual?: boolean;
   serverNavOpen: boolean;
   paused: boolean;
   ops: appOps.OpsHost;
@@ -31,6 +34,8 @@ export interface ChromeRenderHost {
   onNavigate: (view: ViewId, serverId?: string) => void;
   onSelectServer: (id: string) => void;
   onToggleServerNav: () => void;
+  onToggleSidebar?: () => void;
+  onAddServer?: () => void;
   onOpenPalette: () => void;
   onSetTheme: (theme: ThemePref) => void;
   onTogglePause: () => void;
@@ -54,6 +59,10 @@ export function renderAppChrome(host: ChromeRenderHost): void {
     runtimeMode: host.runtimeMode,
     theme: ctx.theme,
     resolvedTheme: host.resolvedTheme,
+    sidebarMode: ctx.sidebarMode,
+    sidebarNarrow: host.sidebarNarrow,
+    sidebarDrawerOpen: host.sidebarDrawerOpen,
+    sidebarRailVisual: host.sidebarRailVisual,
     serverNavOpen: host.serverNavOpen,
     paused: host.paused,
     busy: ctx.busy,
@@ -64,7 +73,11 @@ export function renderAppChrome(host: ChromeRenderHost): void {
     onNavigate: host.onNavigate,
     onSelectServer: host.onSelectServer,
     onToggleServerNav: host.onToggleServerNav,
-    onAddServer: () => { void appOps.openAddServerModal(host.ops); },
+    onToggleSidebar: host.onToggleSidebar,
+    onAddServer: () => {
+      if (host.onAddServer) host.onAddServer();
+      else void appOps.openAddServerModal(host.ops);
+    },
     onOpenPalette: host.onOpenPalette,
     onOpenHelp: () =>
       openHelpModal(
@@ -153,6 +166,14 @@ export async function loadAppSettings(ctx: RouterContext): Promise<void> {
     if (typeof ui.value.commanderClassicTab === "boolean") {
       ctx.commanderClassicTab = ui.value.commanderClassicTab;
       saveStoredCommanderClassicTab(ui.value.commanderClassicTab);
+    }
+    if (ui.value.layoutWidth === "comfortable" || ui.value.layoutWidth === "wide" || ui.value.layoutWidth === "full") {
+      ctx.layoutWidth = ui.value.layoutWidth;
+      applyLayoutWidth(ui.value.layoutWidth);
+    }
+    if (ui.value.sidebarMode === "pinned" || ui.value.sidebarMode === "collapsed") {
+      ctx.sidebarMode = ui.value.sidebarMode;
+      applySidebarMode(ui.value.sidebarMode);
     }
   }
   if (upd.status === "fulfilled") ctx.updateSettings = upd.value;

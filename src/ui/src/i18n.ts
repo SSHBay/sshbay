@@ -14,7 +14,7 @@ function sanitizeStrings(raw: Record<string, unknown>): Record<string, string> {
   const clean = Object.create(null) as Record<string, string>;
   for (const [k, v] of Object.entries(raw)) {
     if (!FORBIDDEN_KEYS.has(k) && typeof v === "string" && k.length <= 80) {
-      clean[k] = v.slice(0, 400);
+      clean[k] = v.slice(0, 800);
     }
   }
   return clean;

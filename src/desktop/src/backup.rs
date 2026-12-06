@@ -114,6 +114,8 @@ pub(crate) fn serialize_rdp_entry(
         "targetHost": r.target_host,
         "targetPort": r.target_port,
         "localPort": r.local_port,
+        "useDedicatedLoopback": r.use_dedicated_loopback,
+        "dedicatedLoopbackIp": r.dedicated_loopback_ip,
         "username": r.username,
         "domain": r.domain,
         "screenMode": r.screen_mode,
@@ -170,6 +172,13 @@ pub fn export_workspace_backup_selective(
             .and_then(|s| serde_json::from_str(&s).ok())
             .unwrap_or_else(|| json!({}));
         let prefer_pf = get_meta_string(db_path, "prefer_program_files_openssh")?.as_deref() == Some("true");
+        let classic_tab = get_meta_string(db_path, "ui_commander_classic_tab")?.as_deref() == Some("true");
+        let layout_width = get_meta_string(db_path, "ui_layout_width")?
+            .filter(|w| matches!(w.as_str(), "comfortable" | "wide" | "full"))
+            .unwrap_or_else(|| "wide".into());
+        let sidebar_mode = get_meta_string(db_path, "ui_sidebar_mode")?
+            .filter(|m| matches!(m.as_str(), "pinned" | "collapsed"))
+            .unwrap_or_else(|| "pinned".into());
         let thresholds = prefs.get_thresholds()?;
         root.insert("timezone".into(), json!(timezone));
         root.insert("locale".into(), json!(locale));
@@ -183,6 +192,9 @@ pub fn export_workspace_backup_selective(
                 "terminalFontSize": term_font,
                 "customLocales": custom_locales,
                 "preferProgramFilesOpenSsh": prefer_pf,
+                "commanderClassicTab": classic_tab,
+                "layoutWidth": layout_width,
+                "sidebarMode": sidebar_mode,
             }),
         );
     }
@@ -376,16 +388,20 @@ mod tests {
         prefs.save_snippet("Uptime", "Ops", "uptime -p").unwrap();
         set_meta_string(&db, "ui_theme", "light").unwrap();
         set_meta_string(&db, "ui_terminal_font_size", "15").unwrap();
+        set_meta_string(&db, "ui_layout_width", "full").unwrap();
+        set_meta_string(&db, "ui_sidebar_mode", "collapsed").unwrap();
         set_meta_string(&db, "commander_hotlist", r#"[{"label":"Logs","path":"/var/log"}]"#).unwrap();
 
         let mut rdp_in = RdpProfileInput {
             name: "Win-AD-01".into(), bastion_server_id: Some(s1.id.clone()),
             target_host: "10.0.1.25".into(), identity_profile_id: Some(rdp_id.id.clone()),
+            use_dedicated_loopback: true,
             ..Default::default()
         };
         rdp_in.auth_level = 1;
         rdp_in.drive_redirection = true;
-        RdpStore::open(&db).unwrap().save_profile(None, rdp_in).unwrap();
+        let orig_rdp = RdpStore::open(&db).unwrap().save_profile(None, rdp_in).unwrap();
+        assert!(orig_rdp.dedicated_loopback_ip.is_some());
 
         let exported = export_workspace_backup(&store, &prefs, &db).unwrap();
         assert_eq!(exported["version"], json!(2));
@@ -403,6 +419,10 @@ mod tests {
         assert_eq!(imported_srv.ssh_options.close_on_exit, "cleanOnly");
         assert_eq!(imported_srv.ssh_options.mac_address.as_deref(), Some("AA:BB:CC:DD:EE:FF"));
         assert!(imported_srv.ssh_options.identity_profile_id.is_some());
+        let imported_rdp = RdpStore::open(&db2).unwrap().list_profiles(None).unwrap();
+        assert_eq!(imported_rdp[0].dedicated_loopback_ip, orig_rdp.dedicated_loopback_ip);
+        assert_eq!(get_meta_string(&db2, "ui_layout_width").unwrap().as_deref(), Some("full"));
+        assert_eq!(get_meta_string(&db2, "ui_sidebar_mode").unwrap().as_deref(), Some("collapsed"));
 
         let mut mod_exp = exported;
         mod_exp["snippets"][0]["command"] = json!("uptime -s");

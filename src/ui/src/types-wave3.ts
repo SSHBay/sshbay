@@ -134,6 +134,8 @@ export interface UiPrefsPayload {
   terminalFontSize?: number;
   preferProgramFilesOpenSsh?: boolean;
   commanderClassicTab?: boolean;
+  layoutWidth?: LayoutWidthMode;
+  sidebarMode?: SidebarMode;
   commanderHotlist?: { label: string; path: string }[];
   customLocales?: Record<string, unknown>;
 }
@@ -192,4 +194,15 @@ export interface AuthorizeKeyResult {
   verified: boolean;
   fingerprint: string;
   detail: string;
+}
+
+export interface CredmanInspectResult {
+  target: string;
+  exists: boolean;
+  username: string | null;
+  wrongCredentialTypeGeneric: boolean;
+  mistargetedWithPort: boolean;
+  portTargetChecked: string | null;
+  conflictingProfiles: string[];
+  platformSupported: boolean;
 }

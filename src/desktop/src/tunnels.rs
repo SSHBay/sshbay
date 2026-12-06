@@ -18,6 +18,10 @@ use uuid::Uuid;
 
 const MAX_TUNNELS: usize = 16;
 
+fn default_bind_host() -> String {
+    "127.0.0.1".into()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TunnelInfo {
@@ -25,6 +29,8 @@ pub struct TunnelInfo {
     pub server_id: String,
     pub display_name: String,
     pub alias: String,
+    #[serde(default = "default_bind_host")]
+    pub bind_host: String,
     pub local_port: u16,
     pub remote_host: String,
     pub remote_port: u16,
@@ -46,6 +52,21 @@ pub fn normalize_tunnel_mode(raw: &str) -> AppResult<&'static str> {
 }
 
 pub fn format_tunnel_arg(mode: &str, local_port: u16, remote_host: &str, remote_port: u16) -> (&'static str, String) {
+    format_tunnel_arg_on_bind(mode, "127.0.0.1", local_port, remote_host, remote_port)
+}
+
+pub fn format_tunnel_arg_on_bind(
+    mode: &str,
+    bind_host: &str,
+    local_port: u16,
+    remote_host: &str,
+    remote_port: u16,
+) -> (&'static str, String) {
+    let bind = if crate::rdp_credman::is_allowed_tunnel_loopback(bind_host) {
+        bind_host.trim()
+    } else {
+        "127.0.0.1"
+    };
     let host_part = if remote_host.contains(':') && !remote_host.starts_with('[') {
         format!("[{remote_host}]")
     } else {
@@ -53,16 +74,21 @@ pub fn format_tunnel_arg(mode: &str, local_port: u16, remote_host: &str, remote_
     };
     match mode {
         "remote" => ("-R", format!("127.0.0.1:{remote_port}:{host_part}:{local_port}")),
-        "dynamic" => ("-D", format!("127.0.0.1:{local_port}")),
-        _ => ("-L", format!("127.0.0.1:{local_port}:{host_part}:{remote_port}")),
+        "dynamic" => ("-D", format!("{bind}:{local_port}")),
+        _ => ("-L", format!("{bind}:{local_port}:{host_part}:{remote_port}")),
     }
 }
 
+#[cfg(test)]
 fn check_local_port_free(port: u16) -> AppResult<()> {
-    let listener = std::net::TcpListener::bind(("127.0.0.1", port)).map_err(|e| {
+    check_local_port_free_on("127.0.0.1", port)
+}
+
+fn check_local_port_free_on(bind_host: &str, port: u16) -> AppResult<()> {
+    let listener = std::net::TcpListener::bind((bind_host, port)).map_err(|e| {
         AppError::conflict(
             "portBusy",
-            format!("Local port 127.0.0.1:{port} is already in use ({e}). Pick another port."),
+            format!("Local port {bind_host}:{port} is already in use ({e}). Pick another port."),
         )
     })?;
     drop(listener);
@@ -130,6 +156,27 @@ impl TunnelManager {
         label: &str,
         mode: &str,
     ) -> AppResult<TunnelInfo> {
+        self.start_on_bind(server_id, "127.0.0.1", local_port, remote_host, remote_port, label, mode).await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn start_on_bind(
+        &self,
+        server_id: &str,
+        bind_host: &str,
+        local_port: u16,
+        remote_host: &str,
+        remote_port: u16,
+        label: &str,
+        mode: &str,
+    ) -> AppResult<TunnelInfo> {
+        let bind_host = bind_host.trim();
+        if !crate::rdp_credman::is_allowed_tunnel_loopback(bind_host) {
+            return Err(AppError::forbidden(
+                "unsafeTunnelBind",
+                "SSHBay tunnels may bind only to 127.0.0.1 or a dedicated 127.0.x.y loopback IP.",
+            ));
+        }
         let mode = normalize_tunnel_mode(mode)?;
         if mode == "remote" {
             if local_port == 0 {
@@ -176,12 +223,12 @@ impl TunnelManager {
             if guard.len() >= MAX_TUNNELS {
                 return Err(AppError::conflict("tunnelQuota", "Maximum concurrent SSH tunnels reached (16)."));
             }
-            if mode != "remote" && guard.values().any(|t| t.info.mode != "remote" && t.info.local_port == local_port) {
-                return Err(AppError::conflict("portInUse", format!("Local port {local_port} is already used by an active tunnel.")));
+            if mode != "remote" && guard.values().any(|t| t.info.mode != "remote" && t.info.bind_host == bind_host && t.info.local_port == local_port) {
+                return Err(AppError::conflict("portInUse", format!("Local endpoint {bind_host}:{local_port} is already used by an active tunnel.")));
             }
         }
         if mode != "remote" {
-            check_local_port_free(local_port)?;
+            check_local_port_free_on(bind_host, local_port)?;
         }
 
         let (binding, target, _) = self.observations.verified_binding(server_id)?;
@@ -205,7 +252,7 @@ impl TunnelManager {
         cmd.arg("-o").arg("ExitOnForwardFailure=yes");
         cmd.arg("-o").arg("ServerAliveInterval=15");
         cmd.arg("-o").arg("ServerAliveCountMax=2");
-        let (flag, spec) = format_tunnel_arg(mode, local_port, &clean_host, clean_rport);
+        let (flag, spec) = format_tunnel_arg_on_bind(mode, bind_host, local_port, &clean_host, clean_rport);
         cmd.arg("-N");
         cmd.arg(flag).arg(&spec);
         let mut target_args = Vec::new();
@@ -248,21 +295,23 @@ impl TunnelManager {
         if let Ok(Some(status)) = child.try_wait() {
             return Err(AppError::unavailable(
                 "tunnelFailed",
-                format!("SSH tunnel exited immediately (code {}). Verify port {local_port} is free.", status.code().unwrap_or(-1)),
+                format!("SSH tunnel exited immediately (code {}). Verify {bind_host}:{local_port} is free.", status.code().unwrap_or(-1)),
             ));
         }
 
         let id = Uuid::new_v4().to_string();
+        let effective_bind = if mode == "remote" { "127.0.0.1" } else { bind_host };
         let auto_label = match mode {
-            "dynamic" => format!("SOCKS5 127.0.0.1:{local_port}"),
+            "dynamic" => format!("SOCKS5 {effective_bind}:{local_port}"),
             "remote" => format!("Remote 127.0.0.1:{clean_rport} -> {clean_host}:{local_port}"),
-            _ => format!("127.0.0.1:{local_port} -> {clean_host}:{clean_rport}"),
+            _ => format!("{effective_bind}:{local_port} -> {clean_host}:{clean_rport}"),
         };
         let info = TunnelInfo {
             id: id.clone(),
             server_id: profile.id.clone(),
             display_name: profile.display_name,
             alias: profile.alias,
+            bind_host: effective_bind.to_string(),
             local_port,
             remote_host: clean_host,
             remote_port: clean_rport,
@@ -290,9 +339,9 @@ impl TunnelManager {
                 let _ = child.start_kill();
                 return Err(AppError::conflict("tunnelQuota", "Maximum concurrent SSH tunnels reached (16)."));
             }
-            if mode != "remote" && guard.values().any(|t| t.info.mode != "remote" && t.info.local_port == local_port) {
+            if mode != "remote" && guard.values().any(|t| t.info.mode != "remote" && t.info.bind_host == bind_host && t.info.local_port == local_port) {
                 let _ = child.start_kill();
-                return Err(AppError::conflict("portInUse", format!("Local port {local_port} is already used by an active tunnel.")));
+                return Err(AppError::conflict("portInUse", format!("Local endpoint {bind_host}:{local_port} is already used by an active tunnel.")));
             }
             guard.insert(
                 id.clone(),
@@ -390,6 +439,14 @@ mod tests {
         assert_eq!(
             format_tunnel_arg("dynamic", 1080, "socks5", 0),
             ("-D", "127.0.0.1:1080".into())
+        );
+        assert_eq!(
+            format_tunnel_arg_on_bind("local", "127.0.42.19", 13389, "127.0.0.1", 3389),
+            ("-L", "127.0.42.19:13389:127.0.0.1:3389".into())
+        );
+        assert_eq!(
+            format_tunnel_arg_on_bind("local", "0.0.0.0", 13389, "127.0.0.1", 3389),
+            ("-L", "127.0.0.1:13389:127.0.0.1:3389".into())
         );
     }
 

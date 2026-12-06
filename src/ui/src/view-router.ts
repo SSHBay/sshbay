@@ -167,6 +167,7 @@ export function renderActiveView(ctx: RouterContext, act: RouterActions): HTMLEl
       {
         timezone: ctx.timezone,
         locale: ctx.locale,
+        layoutWidth: ctx.layoutWidth,
         identities: ctx.identities,
         clientKex: ctx.clientKex,
         preferProgramFilesOpenSsh: ctx.preferProgramFilesOpenSsh,

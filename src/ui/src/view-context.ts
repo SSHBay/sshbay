@@ -2,7 +2,7 @@ import { api, DEFAULT_THRESHOLDS } from "./app-actions";
 import * as appOpsExtra from "./app-ops-extra";
 import type { ThemePref, ViewId } from "./chrome";
 import { createInitialCommanderState, type CommanderState } from "./commander-types";
-import { loadStoredCommanderClassicTab } from "./layout-prefs";
+import { loadStoredCommanderClassicTab, loadStoredLayoutWidth, loadStoredSidebarMode } from "./layout-prefs";
 import type { DetachedPaneInfo, DetachedPaneKind } from "./detached-pane";
 import { FALLBACK_EDITION_INFO } from "./pro-catalog";
 import type { AddServerTab } from "./server-import";
@@ -20,6 +20,7 @@ import type {
   ExtensionDescriptor,
   HostDiagnostics,
   IdentityProfile,
+  LayoutWidthMode,
   LiveServerSnapshot,
   LocalProbeResult,
   ManagedAsset,
@@ -38,6 +39,7 @@ import type {
   ServerDetailPayload,
   ServerImportDraft,
   ServerProfile,
+  SidebarMode,
   SshAgentInspectResult,
   SshAuthMode,
   SystemScheduleFirewallReport,
@@ -116,6 +118,8 @@ export interface RouterContext {
   updatesState: UpdatesState;
   busy: boolean;
   theme: ThemePref;
+  layoutWidth: LayoutWidthMode;
+  sidebarMode: SidebarMode;
   timezone: TimezonePref;
   locale: string;
   processState: ProcessPanelState;
@@ -142,6 +146,7 @@ export interface RouterActions {
   navigate: (view: ViewId, serverId?: string) => void;
   flash: (tone: "ok" | "err" | "warn", text: string, err?: unknown) => void;
   setTheme: (theme: ThemePref) => void;
+  setLayoutWidth: (mode: LayoutWidthMode) => void;
   openProUrl: () => Promise<void>;
   openAddModal: (tab?: AddServerTab) => void;
   quickImportHost: (draft: ServerImportDraft) => Promise<void>;
@@ -238,6 +243,8 @@ export function createInitialContext(theme: ThemePref, timezone: TimezonePref = 
     updatesState: { group: "security", selected: [] },
     busy: false,
     theme,
+    layoutWidth: loadStoredLayoutWidth(),
+    sidebarMode: loadStoredSidebarMode(),
     timezone,
     locale,
     processState: createInitialProcessState(),

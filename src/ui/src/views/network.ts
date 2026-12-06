@@ -37,10 +37,11 @@ function modeBadge(mode?: TunnelMode): string {
   return mode === "remote" ? "-R Remote" : mode === "dynamic" ? "-D SOCKS5" : "-L Local";
 }
 
-function formatPresetEndpoints(p: { mode?: TunnelMode; localPort: number; remoteHost: string; remotePort: number }): [string, string] {
-  if (p.mode === "dynamic") return [`127.0.0.1:${p.localPort}`, "SOCKS5 proxy"];
+function formatPresetEndpoints(p: { mode?: TunnelMode; bindHost?: string; localPort: number; remoteHost: string; remotePort: number }): [string, string] {
+  const bind = p.bindHost || "127.0.0.1";
+  if (p.mode === "dynamic") return [`${bind}:${p.localPort}`, "SOCKS5 proxy"];
   if (p.mode === "remote") return [`local ${p.remoteHost}:${p.localPort}`, `remote 127.0.0.1:${p.remotePort}`];
-  return [`127.0.0.1:${p.localPort}`, `${p.remoteHost}:${p.remotePort}`];
+  return [`${bind}:${p.localPort}`, `${p.remoteHost}:${p.remotePort}`];
 }
 
 function exportPresetsJson(presets: TunnelPreset[]): void {
@@ -92,7 +93,7 @@ function renderPresetsCard(connected: boolean, tunnels: TunnelInfo[], presets: T
   const rows = presets.map((p) => {
     const mode: TunnelMode = p.mode === "remote" || p.mode === "dynamic" ? p.mode : "local";
     const [srcCol, dstCol] = formatPresetEndpoints(p);
-    const active = tunnels.find((t) => (t.mode ?? "local") === mode && t.localPort === p.localPort && t.remotePort === p.remotePort);
+    const active = tunnels.find((t) => (t.mode ?? "local") === mode && (t.bindHost ?? "127.0.0.1") === "127.0.0.1" && t.localPort === p.localPort && t.remotePort === p.remotePort);
     const toggle = active
       ? el("button", { type: "button", className: "btn danger sm", "aria-label": `Stop preset ${p.label}`, onClick: () => { void guard(() => cb.onStopTunnel(active.id)); } }, "Stop")
       : el("button", { type: "button", className: "btn primary sm", "aria-label": `Start preset ${p.label}`, disabled: !connected, onClick: () => { void guard(() => cb.onStartTunnel(p.localPort, p.remoteHost, p.remotePort, p.label, mode)); } }, "Start");

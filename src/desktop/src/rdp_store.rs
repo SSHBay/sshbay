@@ -100,6 +100,8 @@ fn map_rdp_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<RdpProfile> {
             if (1..=65535).contains(&p) { p as u16 } else { 3389 }
         },
         local_port: u16::try_from(r.get::<_, i64>(5)?).unwrap_or(0),
+        use_dedicated_loopback: false,
+        dedicated_loopback_ip: None,
         username: r.get(6)?,
         domain: r.get(7)?,
         screen_mode: r.get(8)?,
@@ -161,15 +163,34 @@ impl RdpStore {
                 out.push(row?);
             }
         }
+        let loopbacks = crate::rdp_credman::load_rdp_loopback_map_on(&conn, false).unwrap_or_default();
+        for p in &mut out {
+            if p.bastion_server_id.is_some() {
+                if let Some(ip) = loopbacks.get(&p.id) {
+                    p.use_dedicated_loopback = true;
+                    p.dedicated_loopback_ip = Some(ip.clone());
+                }
+            }
+        }
         Ok(out)
     }
 
     pub fn get_profile(&self, id: &str) -> AppResult<RdpProfile> {
         let conn = self.conn()?;
         let sql = format!("SELECT {RDP_SELECT_COLUMNS} FROM rdp_profiles WHERE id = ?1");
-        conn.query_row(&sql, params![id], map_rdp_row)
+        let mut prof = conn
+            .query_row(&sql, params![id], map_rdp_row)
             .optional()?
-            .ok_or_else(|| AppError::not_found("rdpProfileNotFound", "RDP profile not found."))
+            .ok_or_else(|| AppError::not_found("rdpProfileNotFound", "RDP profile not found."))?;
+        if prof.bastion_server_id.is_some() {
+            if let Ok(map) = crate::rdp_credman::load_rdp_loopback_map_on(&conn, false) {
+                if let Some(ip) = map.get(&prof.id) {
+                    prof.use_dedicated_loopback = true;
+                    prof.dedicated_loopback_ip = Some(ip.clone());
+                }
+            }
+        }
+        Ok(prof)
     }
 
     pub fn save_profile(&self, id: Option<&str>, input: RdpProfileInput) -> AppResult<RdpProfile> {
@@ -268,10 +289,22 @@ impl RdpStore {
             v.notes.as_deref(),
             &now,
         )?;
+        let prev_ip = crate::rdp_credman::load_rdp_loopback_map_on(&tx, false)
+            .ok()
+            .and_then(|m| m.get(&target_id).cloned());
+        let next_ip = crate::rdp_credman::set_rdp_loopback_preference_on(
+            &tx,
+            &target_id,
+            v.bastion_server_id.is_some() && v.use_dedicated_loopback,
+            v.preferred_loopback_ip.as_deref(),
+        )?;
+        let loopback_changed = prev_ip != next_ip;
         let sql = format!("SELECT {RDP_SELECT_COLUMNS} FROM rdp_profiles WHERE id = ?1");
-        let saved = tx.query_row(&sql, params![&target_id], map_rdp_row)?;
+        let mut saved = tx.query_row(&sql, params![&target_id], map_rdp_row)?;
         tx.commit()?;
-        Ok((saved, hash_changed || cred_or_meta_changed))
+        saved.use_dedicated_loopback = next_ip.is_some();
+        saved.dedicated_loopback_ip = next_ip;
+        Ok((saved, hash_changed || cred_or_meta_changed || loopback_changed))
     }
 
     pub fn delete_profile(&self, id: &str) -> AppResult<bool> {
@@ -286,6 +319,7 @@ impl RdpStore {
             .optional()?;
         let deleted = tx.execute("DELETE FROM rdp_profiles WHERE id = ?1", params![id])?;
         if deleted > 0 {
+            crate::rdp_credman::clear_rdp_loopback_on(&tx, id)?;
             if let Some((aid, was_primary)) = prior {
                 if was_primary != 0 {
                     let now = Utc::now().to_rfc3339();
