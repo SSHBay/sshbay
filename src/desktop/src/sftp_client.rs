@@ -31,6 +31,38 @@ pub struct SftpClient {
     _lease: PinnedKnownHostsLease,
 }
 
+pub(crate) fn build_sftp_ssh_args(
+    binding: &SshAliasBinding,
+    lease_path: &Path,
+    auth_mode: SshAuthMode,
+) -> AppResult<Vec<String>> {
+    let mut args = Vec::new();
+    for opt in REQUIRED_OPTIONS {
+        // OpenSSH rejects `-o SessionType=default` combined with `-s <subsystem>` (`exit 255`).
+        if *opt == "SessionType=default" {
+            continue;
+        }
+        let effective = if *opt == "StdinNull=yes" { "StdinNull=no" } else { *opt };
+        args.push("-o".into());
+        args.push(effective.into());
+    }
+    let kh = lease_path.to_string_lossy().replace('\\', "/");
+    args.extend([
+        "-o".into(), "GlobalKnownHostsFile=none".into(),
+        "-o".into(), format!("UserKnownHostsFile=\"{kh}\""),
+        "-o".into(), "ServerAliveInterval=15".into(),
+        "-o".into(), "ServerAliveCountMax=2".into(),
+        "-v".into(), "-o".into(), "LogLevel=DEBUG1".into(),
+    ]);
+    if auth_mode == SshAuthMode::Agent {
+        args.extend(["-o".into(), "IdentityFile=none".into(), "-o".into(), "IdentitiesOnly=no".into()]);
+    }
+    args.push("-s".into());
+    binding.push_target_args_with_lease(&mut args, Some(lease_path))?;
+    args.push("sftp".into());
+    Ok(args)
+}
+
 impl SftpClient {
     pub async fn connect(
         data_dir: &Path,
@@ -40,26 +72,7 @@ impl SftpClient {
         auth_mode: SshAuthMode,
     ) -> AppResult<Self> {
         let ssh = ssh_executable()?;
-        let mut args = Vec::new();
-        for opt in REQUIRED_OPTIONS {
-            let effective = if *opt == "StdinNull=yes" { "StdinNull=no" } else { *opt };
-            args.push("-o".into());
-            args.push(effective.into());
-        }
-        let kh = lease.path.to_string_lossy().replace('\\', "/");
-        args.extend([
-            "-o".into(), "GlobalKnownHostsFile=none".into(),
-            "-o".into(), format!("UserKnownHostsFile=\"{kh}\""),
-            "-o".into(), "ServerAliveInterval=15".into(),
-            "-o".into(), "ServerAliveCountMax=2".into(),
-            "-v".into(), "-o".into(), "LogLevel=DEBUG1".into(),
-        ]);
-        if auth_mode == SshAuthMode::Agent {
-            args.extend(["-o".into(), "IdentityFile=none".into(), "-o".into(), "IdentitiesOnly=no".into()]);
-        }
-        args.push("-s".into());
-        binding.push_target_args_with_lease(&mut args, Some(&lease.path))?;
-        args.push("sftp".into());
+        let args = build_sftp_ssh_args(binding, &lease.path, auth_mode)?;
 
         let mut cmd = Command::new(ssh);
         cmd.args(&args)
@@ -218,4 +231,38 @@ pub fn classify_sftp_handshake_failure(
     }
     let classified = classify_ssh_stderr(stderr_text, exit_code, auth_mode, has_jump, None);
     AppError::unavailable(classified.code, classified.detail)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ssh_discovery::DirectSshConfig;
+
+    #[test]
+    fn sftp_ssh_args_omit_session_type_default_and_enable_stdin() {
+        let binding = SshAliasBinding {
+            alias: "demo".into(),
+            host: "203.0.113.10".into(),
+            account: "ops".into(),
+            port: 22,
+            known_hosts: vec![],
+            direct: Some(DirectSshConfig {
+                host: "203.0.113.10".into(),
+                user: "ops".into(),
+                port: 22,
+                identity_file: None,
+                proxy_jump: None,
+            }),
+            proxy_jump: None,
+            jump_hops: vec![],
+            identity_override: None,
+            user_override: None,
+            host_key_alias: None,
+        };
+        let args = build_sftp_ssh_args(&binding, Path::new("/tmp/kh"), SshAuthMode::PublicKey).unwrap();
+        assert!(!args.iter().any(|a| a == "SessionType=default"), "OpenSSH rejects SessionType=default with -s");
+        assert!(args.iter().any(|a| a == "StdinNull=no"));
+        assert!(args.iter().any(|a| a == "-s"));
+        assert_eq!(args.last().map(String::as_str), Some("sftp"));
+    }
 }

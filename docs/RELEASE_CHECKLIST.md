@@ -38,11 +38,11 @@ Authoritative pre-public-release and per-release gate checklist. **Do not push a
 
 Re-run cleanly on the release commit before packaging:
 
-- [x] **Frontend type-check & production bundle:** `npm --prefix src/ui run build` → 0 errors/warnings.
-- [x] **Rust backend tests & Clippy:** `cargo test --manifest-path src/desktop/Cargo.toml` and `cargo clippy --manifest-path src/desktop/Cargo.toml --all-targets -- -D warnings` → all pass, 0 warnings.
-- [x] **Remote Python & installer script tests:** `python -m unittest discover -s tests/remote/actions -p "test_*.py" -v`, `tests/remote/checks`, and `pwsh -NoProfile -File tests/scripts/Install-SSHBay.Tests.ps1` -> 100% pass.
-- [x] **Playwright UI + Accessibility (WCAG 2.2 AA):** `npm --prefix src/ui test` → all pass, `axe-core` = `0` violations, English-only UI.
-- [x] **CI `<500` line rule & release gates:** `./scripts/Check-ReleaseGates.ps1 -Release` → exit 0.
+- [x] **Frontend type-check & production bundle:** `npm --prefix src/ui run build` -> 0 errors/warnings.
+- [x] **Rust backend tests & Clippy:** `cargo test --manifest-path src/desktop/Cargo.toml` and `cargo clippy --manifest-path src/desktop/Cargo.toml --all-targets -- -D warnings` -> all pass, 0 warnings.
+- [x] **Remote Python & installer script tests:** `python -m unittest discover -s tests/remote/actions -p "test_*.py" -v`, `tests/remote/checks`, and all four PowerShell suites (`tests/scripts/Install-SSHBay.Tests.ps1`, `tests/scripts/Install-UbuntuProductionActions.Tests.ps1`, `tests/scripts/Sign-WindowsArtifact.Tests.ps1`, `tests/scripts/Prepare-ReleaseVersion.Tests.ps1`) -> 100% pass.
+- [x] **Playwright UI + Accessibility (WCAG 2.2 AA):** `npm --prefix src/ui test` -> all pass, `axe-core` = `0` violations, English/German key parity verified.
+- [x] **CI `<500` line rule & release gates:** `./scripts/Check-ReleaseGates.ps1 -Release` -> exit 0.
 
 ## 6. Packaging, Signing & Release Distribution (Milestone 3)
 
@@ -61,4 +61,16 @@ Run these steps for every new release tag so GitHub repository docs and `sshbay.
 2. **Atomic version bump & pre-tag gate:** Run `pwsh -NoProfile -File ./scripts/Prepare-ReleaseVersion.ps1 -Version X.Y.Z [-PromoteChangelog]`, then verify `pwsh -NoProfile -File ./scripts/Check-ReleaseGates.ps1 -Release -ExpectedTag vX.Y.Z` plus all Rust, UI, Python, and Playwright suites pass with zero warnings.
 3. **Tag push & Draft release verification:** Push `main` and tag `vX.Y.Z`. Confirm `.github/workflows/release.yml` uploads the `.exe`, `.msi`, `latest.json`, `SHA256SUMS.txt`, SLSA provenance attestations, and `CHANGELOG.md` release notes to the Draft GitHub Release.
 4. **Website sync & editorial review (`SSHBay/sshbay-web`):** Review the auto-opened `release/sync-vX.Y.Z` Pull Request (or run `pnpm run sync:release -- --tag vX.Y.Z` locally) to update `release.json`, direct `.exe`/`.msi` download links, byte/MiB sizes, `SHA-256` checksums, `public/install.ps1`, and `public/install.sh`. Review the `CHANGELOG.md` entries in the PR against `index.html` (`#features`, `#workspace` screenshots, `#helper-guard`, `#editions`), `pro/index.html`, and `PRODUCT.md`, then verify `pnpm run check`, `pnpm run test`, and `pnpm run deploy:dry-run` pass.
+   - **Next Core release (`v0.1.5+`, Track B sync checklist - `sshbay-web` intentionally left untouched while `v0.1.4` remains published):** When the next authorized Core release ships Track B (`WP-B0` through `WP-B11`), update `sshbay-web` `index.html`, `pro/index.html`, `PRODUCT.md`, and refreshed Playwright screenshots to cover: (a) private `pinned_known_hosts` trust store (`ADR-009`) with authoritative precedence and optional `~/.ssh/config.d/sshbay.conf` drop-in, (b) pure-Rust SFTP v3 + verified `scp.exe` / explicit `-O` Transfer Dock, recursive transfers, WSL2 local pane, client-mediated `Server A <-> Server B` bridge, and parameterized transfer templates with Wrong-Shell Guard (`ADR-010`), (c) opt-in per-profile RDP loopback IP isolation (`127.0.x.y`) + CredSSP wizard and Helper Setup Wizard v2, (d) collapsible sidebar rail and responsive layout, and (e) updated `PRO-15` Pro Commander differentiators (keeping unshipped Pro features and macOS/Linux desktop builds truthfully marked `Planned`).
 5. **Publish GitHub Release before live website deploy:** Flip the GitHub Release from Draft to Public (`gh release edit vX.Y.Z --repo SSHBay/sshbay --draft=false --latest`) and verify the direct `.exe` and `.msi` download URLs return HTTP 200 before running `pnpm run deploy` on `sshbay.com`.
+
+## 8. Outstanding Cross-Track Hardware, Platform & Commercial Release Gates
+
+Track these unverified release gates truthfully before any next public Core or Milestone 5 commercial Pro release:
+
+- [ ] **Live Windows Server / Windows 11 OpenSSH & RDP + RD Gateway validation:** Validate Core/Pro SSH posture probes (`src/posture/windows.rs`, standard user vs admin, UAC, PowerShell quoting/encoding), live RDP `127.0.x.y` CredSSP launch, and Pro RD Gateway launch on a live Windows Server host.
+- [ ] **Live macOS Intel & Apple Silicon OpenSSH validation:** Validate SSH Remote Login OS probe, SFTP/Commander, and Pro macOS posture checks (`src/posture/macos.rs`) on live macOS targets.
+- [ ] **Physical OS drag-and-drop & multi-monitor DPI visual verification:** Verify Windows Explorer file drag-and-drop into WebView2 Terminal/Commander and multi-DPI scaling (`125%`, `150%`, ultrawide) in a packaged native Windows desktop build.
+- [ ] **Manual WCAG 2.2 AA accessibility audit:** Complete manual screen-reader (NVDA/Narrator), keyboard-only, 200% to 400% zoom/reflow, and Windows High Contrast (`forced-colors`) checks beyond automated `axe-core`.
+- [ ] **Windows Authenticode signing (`COM-03`) & Clean-VM Smart App Control install:** Activate OV/EV/Cloud HSM signing and verify clean Windows 11 Smart App Control installation.
+- [ ] **Milestone 5 commercial launch prerequisites (`COM-04` / `WEB-04`):** Finalize seller/billing entity, single Merchant of Record, refund window, standalone Pro EULA, and truthful website sync.

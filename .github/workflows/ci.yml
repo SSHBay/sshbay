@@ -60,6 +60,9 @@ jobs:
       - name: Test installer scripts
         shell: pwsh
         run: pwsh -NoProfile -File tests/scripts/Install-SSHBay.Tests.ps1
+      - name: Test Ubuntu action helper installer
+        shell: pwsh
+        run: pwsh -NoProfile -File tests/scripts/Install-UbuntuProductionActions.Tests.ps1
       - name: Test Windows signing hook
         shell: pwsh
         run: pwsh -NoProfile -File tests/scripts/Sign-WindowsArtifact.Tests.ps1

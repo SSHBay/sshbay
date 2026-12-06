@@ -15,7 +15,9 @@ pub use crate::ssh_hostkey_probe::{
     parse_single_known_host_key, probe_candidate_host_key, validate_known_host_line_for_binding,
     HostKeyProbeResult,
 };
-use crate::ssh_proxyjump::find_known_host_lines_for_target;
+use crate::ssh_trust_resolve::{
+    collect_all_trust_paths, resolve_authoritative_jump_hops_lines, resolve_authoritative_target_lines,
+};
 pub use crate::ssh_trust_store_io::{append_line_atomic, META_HOST_KEY_TRUST};
 use crate::ssh_trust_store_io::{
     export_line_to_user_known_hosts, read_trust_meta_entry, record_trust_meta_on,
@@ -35,14 +37,7 @@ pub fn pinned_known_hosts_path(data_dir: &Path) -> PathBuf {
 }
 
 pub fn all_known_hosts_for_binding(data_dir: &Path, binding: &SshAliasBinding) -> Vec<PathBuf> {
-    let mut paths = Vec::with_capacity(binding.known_hosts.len() + 1);
-    paths.push(pinned_known_hosts_path(data_dir));
-    for p in &binding.known_hosts {
-        if !paths.contains(p) {
-            paths.push(p.clone());
-        }
-    }
-    paths
+    collect_all_trust_paths(data_dir, &binding.known_hosts, &binding.jump_hops)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -122,42 +117,23 @@ pub fn inspect_endpoint_trust(
     binding: &SshAliasBinding,
 ) -> AppResult<EndpointTrustState> {
     let all_paths = all_known_hosts_for_binding(data_dir, binding);
+    crate::ssh_trust_resolve::ensure_known_hosts_size_bounds(&all_paths)?;
     let revoked_fps = collect_revoked_fingerprints(&all_paths);
     let (eff_host, eff_port, allow_bare) = binding.effective_host_key_target();
     let private_store = pinned_known_hosts_path(data_dir);
 
-    let private_lines = match find_known_host_lines_for_target(&[private_store], eff_host, eff_port, allow_bare) {
-        Ok((lines, _)) => lines,
-        Err(e) if e.code == "hostKeyRevoked" => {
-            return Ok(revoked_state());
-        }
+    let lines = match resolve_authoritative_target_lines(
+        &private_store,
+        &binding.known_hosts,
+        &revoked_fps,
+        eff_host,
+        eff_port,
+        allow_bare,
+        None,
+    ) {
+        Ok(resolved) => resolved.lines,
+        Err(e) if e.code == "hostKeyRevoked" => return Ok(revoked_state()),
         Err(e) => return Err(e),
-    };
-
-    let lines = if !private_lines.is_empty() {
-        for line in &private_lines {
-            if let Some(fp) = known_host_line_fingerprint(line) {
-                if revoked_fps.contains(&fp) {
-                    return Ok(revoked_state());
-                }
-            }
-        }
-        private_lines
-    } else {
-        match find_known_host_lines_for_target(&binding.known_hosts, eff_host, eff_port, allow_bare) {
-            Ok((user_lines, _)) => {
-                for line in &user_lines {
-                    if let Some(fp) = known_host_line_fingerprint(line) {
-                        if revoked_fps.contains(&fp) {
-                            return Ok(revoked_state());
-                        }
-                    }
-                }
-                user_lines
-            }
-            Err(e) if e.code == "hostKeyRevoked" => return Ok(revoked_state()),
-            Err(e) => return Err(e),
-        }
     };
 
     let mut fps = Vec::new();
@@ -222,44 +198,11 @@ pub fn acquire_known_endpoint_lease(
     }
     let mut all_lines = trust.lines;
     let mut seen: HashSet<String> = all_lines.iter().cloned().collect();
-    let mut all_kh_paths = all_known_hosts_for_binding(data_dir, binding);
-    let private_store = pinned_known_hosts_path(data_dir);
-    for hop in &binding.jump_hops {
-        let mut hop_paths = vec![private_store.clone()];
-        for p in &hop.known_hosts {
-            if !hop_paths.contains(p) {
-                hop_paths.push(p.clone());
-            }
-            if !all_kh_paths.contains(p) {
-                all_kh_paths.push(p.clone());
-            }
-        }
-        let (h_host, h_port, h_bare) = hop.effective_host_key_target();
-        let hop_revoked = collect_revoked_fingerprints(&hop_paths);
-        let private_hop = find_known_host_lines_for_target(std::slice::from_ref(&private_store), h_host, h_port, h_bare)?;
-        let hop_lines = if !private_hop.0.is_empty() {
-            for l in &private_hop.0 {
-                if known_host_line_fingerprint(l).is_some_and(|fp| hop_revoked.contains(&fp)) {
-                    return Err(AppError::forbidden(
-                        "hostKeyRevoked",
-                        format!("ProxyJump hop '{}' host key is marked @revoked in known_hosts.", hop.spec),
-                    ));
-                }
-            }
-            private_hop.0
-        } else {
-            find_known_host_lines_for_target(&hop.known_hosts, h_host, h_port, h_bare)?.0
-        };
-        if hop_lines.is_empty() {
-            return Err(AppError::forbidden(
-                "hostKeyMissing",
-                format!("ProxyJump hop '{}' is not pinned in known_hosts yet.", hop.spec),
-            ));
-        }
-        for line in hop_lines {
-            if seen.insert(line.clone()) {
-                all_lines.push(line);
-            }
+    let (hop_lines, all_kh_paths) =
+        resolve_authoritative_jump_hops_lines(data_dir, &binding.jump_hops, &binding.known_hosts)?;
+    for line in hop_lines {
+        if seen.insert(line.clone()) {
+            all_lines.push(line);
         }
     }
     // Always include every @revoked line across all known_hosts files so OpenSSH enforces
@@ -289,6 +232,7 @@ pub async fn pin_ssh_host_key(
     let (canonical_line, key_type, fp) =
         validate_known_host_line_for_binding(&input.known_host_line, &input.expected_fingerprint, &binding)?;
     let all_paths = all_known_hosts_for_binding(data_dir, &binding);
+    crate::ssh_trust_resolve::ensure_known_hosts_size_bounds(&all_paths)?;
     if collect_revoked_fingerprints(&all_paths).contains(&fp) {
         return Err(AppError::forbidden("hostKeyRevoked", "Cannot pin a host key marked @revoked in known_hosts."));
     }
@@ -353,6 +297,7 @@ pub async fn rotate_ssh_host_key(
     let (canonical_line, key_type, new_fp) =
         validate_known_host_line_for_binding(&input.known_host_line, &input.expected_fingerprint, &binding)?;
     let all_paths = all_known_hosts_for_binding(data_dir, &binding);
+    crate::ssh_trust_resolve::ensure_known_hosts_size_bounds(&all_paths)?;
     if collect_revoked_fingerprints(&all_paths).contains(&new_fp) {
         return Err(AppError::forbidden("hostKeyRevoked", "Cannot rotate to a host key marked @revoked."));
     }

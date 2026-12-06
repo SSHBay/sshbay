@@ -42,6 +42,7 @@ jobs:
           python -m unittest discover -s tests/remote/actions -p "test_*.py"
           python -m unittest discover -s tests/remote/checks -p "test_*.py"
           pwsh -NoProfile -File ./tests/scripts/Install-SSHBay.Tests.ps1
+          pwsh -NoProfile -File ./tests/scripts/Install-UbuntuProductionActions.Tests.ps1
           pwsh -NoProfile -File ./tests/scripts/Sign-WindowsArtifact.Tests.ps1
           pwsh -NoProfile -File ./tests/scripts/Prepare-ReleaseVersion.Tests.ps1
 

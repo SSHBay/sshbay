@@ -6,6 +6,7 @@ import type { PaletteItem } from "./palette";
 import type { FeatureAvailability } from "./pro-catalog";
 import type { RouterActions, RouterContext } from "./view-context";
 
+export type { CoreFocusTarget, CoreFocusTargetKind } from "./focus-target-nav";
 export type CoreViewId =
   | "fleet"
   | "overview"

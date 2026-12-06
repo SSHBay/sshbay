@@ -111,8 +111,8 @@ export const EDITION_COMPARISON: ComparisonRow[] = [
   },
   {
     area: "Terminal, files & tunnels",
-    openSource: "Native ConPTY terminal (Close-on-Exit, Keepalive, default directory, split-broadcast, drag-and-drop upload), up to 200 saved snippets, -L/-R/-D tunnels, dual-pane SSHBay Commander, live logs (-f) & detachable tool panes",
-    pro: "Pro Commander Power-Tools (sync, multi-rename, server-to-server, F4 diff edit, queues, archives, FTP/FTPS) & validated remote config editing",
+    openSource: "Native ConPTY terminal (Close-on-Exit, Keepalive, default directory, split-broadcast, drag-and-drop upload), up to 200 saved snippets & parameterized SCP/SFTP transfer templates with Wrong-Shell Guard, -L/-R/-D tunnels, dual-pane SSHBay Commander with SFTP v3/SCP Transfer Dock, recursive transfers, client-mediated server-to-server copy & WSL2 pane, live logs (-f) & detachable tool panes",
+    pro: "Pro Commander Power-Tools (persistent cross-restart workflows, fleet 1-to-N distribution, directory sync, multi-rename, F4 diff edit, archives, FTPS, transfer audit exports) & validated remote config editing",
     proStatus: "planned",
   },
   {
@@ -135,7 +135,7 @@ export const EDITION_COMPARISON: ComparisonRow[] = [
   },
   {
     area: "CLI & local automation API",
-    openSource: "Planned: single-server CLI & opt-in 127.0.0.1 authenticated JSON API for status, connections & SSH tunnels (OS-14)",
+    openSource: "Planned: single-asset CLI & opt-in 127.0.0.1 authenticated JSON API for status, connections & SSH tunnels (OS-14)",
     pro: "Fleet batch CLI, scheduled workflows, policy templates, compliance checks & audit exports on the shared CLI/API core (PRO-11)",
     proStatus: "planned",
   },

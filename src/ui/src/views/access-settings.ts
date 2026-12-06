@@ -165,7 +165,7 @@ export function renderAccessView(data: AccessViewData, cb: AccessCallbacks): HTM
 
   const profileCard = el(
     "section",
-    { className: isProd ? "card env-prod" : "card" },
+    { id: "access-posture-card", tabIndex: -1, className: isProd ? "card env-prod" : "card" },
     el(
       "div",
       { className: "card-head" },

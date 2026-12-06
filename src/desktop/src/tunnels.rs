@@ -240,10 +240,7 @@ impl TunnelManager {
         let ssh = ssh_executable()?;
 
         let mut cmd = Command::new(ssh);
-        for opt in REQUIRED_OPTIONS {
-            if *opt == "ClearAllForwardings=yes" {
-                continue;
-            }
+        for opt in tunnel_required_options() {
             cmd.arg("-o").arg(opt);
         }
         let kh = lease.path.to_string_lossy().replace('\\', "/");
@@ -264,6 +261,7 @@ impl TunnelManager {
             .kill_on_drop(true)
             .env_remove("SSH_ASKPASS")
             .env_remove("SSH_SK_PROVIDER")
+            .env_remove("OPENSSH_STDIO_MODE")
             .env("SSH_ASKPASS_REQUIRE", "never");
 
         #[cfg(windows)]
@@ -417,9 +415,27 @@ impl TunnelManager {
     }
 }
 
+fn tunnel_required_options() -> impl Iterator<Item = &'static str> {
+    // OpenSSH rejects `-o SessionType=default` combined with `-N` (`exit 255`), and
+    // `ClearAllForwardings=yes` would disable the requested `-L`/`-R`/`-D` forward.
+    REQUIRED_OPTIONS
+        .iter()
+        .copied()
+        .filter(|opt| !matches!(*opt, "ClearAllForwardings=yes" | "SessionType=default"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tunnel_options_omit_session_type_default_and_clear_all_forwardings() {
+        let opts: Vec<&str> = tunnel_required_options().collect();
+        assert!(!opts.contains(&"SessionType=default"));
+        assert!(!opts.contains(&"ClearAllForwardings=yes"));
+        assert!(opts.contains(&"BatchMode=yes"));
+        assert!(opts.contains(&"StrictHostKeyChecking=yes"));
+    }
 
     #[test]
     fn tunnel_modes_and_loopback_specs_are_validated() {

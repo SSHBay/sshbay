@@ -16,10 +16,12 @@ const GROUPS: Record<PackageGroup, string> = {
 export interface UpdatesState {
   group: PackageGroup;
   selected: string[];
+  search?: string;
 }
 
 export interface UpdatesCallbacks {
   onGroup: (g: PackageGroup) => void;
+  onSearch?: (q: string) => void;
   onSelection: (next: string[]) => void;
   onRefreshInventory: () => void;
   onPreviewRefresh: () => void;
@@ -84,7 +86,15 @@ export function renderUpdatesView(
     u.items.filter((p) => p.category === key).length,
   ] as const);
   const eligibleTotal = u.items.filter((p) => p.eligible && p.category !== "held").length;
-  const currentItems = u.items.filter((p) => p.category === state.group);
+  const searchNeedle = (state.search ?? "").trim().toLowerCase();
+  const groupItems = u.items.filter((p) => p.category === state.group);
+  const filteredGroupItems = searchNeedle
+    ? groupItems.filter((p) => p.name.toLowerCase().includes(searchNeedle) || p.origin.toLowerCase().includes(searchNeedle))
+    : groupItems;
+  const crossCategorySearch = Boolean(searchNeedle && filteredGroupItems.length === 0);
+  const currentItems = crossCategorySearch
+    ? u.items.filter((p) => p.name.toLowerCase().includes(searchNeedle) || p.origin.toLowerCase().includes(searchNeedle))
+    : filteredGroupItems;
   const selectableInGroup = currentItems.filter(canSelectItem).map((p) => p.name);
 
   const indexCard = el(
@@ -210,12 +220,15 @@ export function renderUpdatesView(
     const allGroupSelected =
       selectableInGroup.length > 0 &&
       selectableInGroup.slice(0, maxPkg).every((n) => validSelection.includes(n));
+    const selectAllLabel = crossCategorySearch
+      ? "Select all matching packages"
+      : `Select all in ${GROUPS[state.group]}`;
     const headerCheck =
       selectableInGroup.length > 0
         ? el("input", {
             type: "checkbox",
             checked: allGroupSelected,
-            "aria-label": `Select all in ${GROUPS[state.group]}`,
+            "aria-label": selectAllLabel,
             onChange: () => {
               if (allGroupSelected) {
                 cb.onSelection(validSelection.filter((n) => !selectableInGroup.includes(n)));
@@ -272,6 +285,41 @@ export function renderUpdatesView(
             )
           : null,
         tabs,
+        el(
+          "div",
+          { className: "row-actions", style: "margin-top:8px;" },
+          el("input", {
+            id: "updates-search",
+            "data-focus-key": "updates-search",
+            type: "search",
+            className: "input input-search",
+            placeholder: "Filter packages by name or origin...",
+            "aria-label": "Filter packages",
+            value: state.search ?? "",
+            onInput: (ev: Event) => {
+              const next = (ev.currentTarget as HTMLInputElement).value;
+              state.search = next;
+              cb.onSearch?.(next);
+            },
+          }),
+          searchNeedle
+            ? el(
+                "button",
+                {
+                  type: "button",
+                  className: "btn ghost sm",
+                  onClick: () => {
+                    state.search = "";
+                    cb.onSearch?.("");
+                  },
+                },
+                "Clear filter",
+              )
+            : null,
+          crossCategorySearch && currentItems.length > 0
+            ? el("span", { className: "muted", role: "status" }, `Showing ${currentItems.length} match(es) across all categories.`)
+            : null,
+        ),
         capBanner,
         selectableInGroup.length > 0
           ? el(
@@ -287,7 +335,7 @@ export function renderUpdatesView(
                     cb.onSelection(merged);
                   },
                 },
-                `Select all in ${GROUPS[state.group]} (${Math.min(selectableInGroup.length, maxPkg)})`,
+                `${selectAllLabel} (${Math.min(selectableInGroup.length, maxPkg)})`,
               ),
               validSelection.length > 0
                 ? el("button", { type: "button", className: "btn ghost sm", onClick: () => cb.onSelection([]) }, "Clear selection")

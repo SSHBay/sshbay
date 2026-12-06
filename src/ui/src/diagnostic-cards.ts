@@ -93,13 +93,32 @@ export function parseSafeCoreViewJump(rawView: unknown, serverId?: string): Diag
 
 let pendingFocusId: string | null = null;
 
+let focusCancelBound = false;
+let applyingPendingFocus = false;
+
+function ensureFocusCancelListener(): void {
+  if (focusCancelBound || typeof document === "undefined") return;
+  focusCancelBound = true;
+  const cancel = () => {
+    if (!applyingPendingFocus && pendingFocusId) pendingFocusId = null;
+  };
+  document.addEventListener("focusin", cancel, true);
+  document.addEventListener("input", cancel, true);
+}
+
 function applyFocusAndScroll(node: HTMLElement): void {
   const reduced = typeof window.matchMedia === "function" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-  node.scrollIntoView({ behavior: reduced ? "auto" : "smooth", block: "start" });
-  node.focus({ preventScroll: true });
+  applyingPendingFocus = true;
+  try {
+    node.scrollIntoView({ behavior: reduced ? "auto" : "smooth", block: "start" });
+    node.focus({ preventScroll: true });
+  } finally {
+    applyingPendingFocus = false;
+  }
 }
 
 export function scheduleFocusById(elementId: string): void {
+  ensureFocusCancelListener();
   pendingFocusId = elementId;
 }
 

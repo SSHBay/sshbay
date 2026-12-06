@@ -330,6 +330,17 @@ pub fn set_meta_string(db_path: &Path, key: &str, value: &str) -> AppResult<()> 
     Ok(())
 }
 
+pub fn restore_meta_string(db_path: &Path, key: &str, value: Option<&str>) -> AppResult<()> {
+    match value {
+        Some(v) => set_meta_string(db_path, key, v),
+        None => {
+            let conn = open_hardened_connection(db_path)?;
+            conn.execute("DELETE FROM app_meta WHERE key = ?1", params![key])?;
+            Ok(())
+        }
+    }
+}
+
 /// Marks any stale `running` RDP operations left by a crash or unclean exit as cancelled.
 pub fn sweep_interrupted_rdp_operations(db_path: &Path) -> AppResult<usize> {
     let conn = open_hardened_connection(db_path)?;

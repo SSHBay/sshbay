@@ -15,10 +15,8 @@ use crate::ssh_hostkey::{
     collect_revoked_fingerprints, collect_revoked_lines, known_host_line_fingerprint,
     verified_fingerprint_from_stderr, write_known_hosts_lease,
 };
-use crate::ssh_proxyjump::find_known_host_lines_for_target;
-use crate::ssh_trust_store::{
-    all_known_hosts_for_binding, inspect_endpoint_trust, pinned_known_hosts_path,
-};
+use crate::ssh_trust_resolve::resolve_authoritative_jump_hops_lines;
+use crate::ssh_trust_store::{all_known_hosts_for_binding, inspect_endpoint_trust};
 use crate::ssh_trust_store_io::trust_lookup_key;
 use crate::storage::Store;
 use base64::Engine;
@@ -272,30 +270,13 @@ pub async fn probe_candidate_host_key(
     write_atomic(&probe_file.0, b"")?;
 
     let jump_lease = if !binding.jump_hops.is_empty() {
-        let mut hop_lines = Vec::new();
-        let mut seen = HashSet::new();
-        let mut all_hop_paths = all_paths.clone();
-        let private_store = pinned_known_hosts_path(data_dir);
-        for hop in &binding.jump_hops {
-            let mut hp = vec![private_store.clone()];
-            for p in &hop.known_hosts {
-                if !hp.contains(p) { hp.push(p.clone()); }
-                if !all_hop_paths.contains(p) { all_hop_paths.push(p.clone()); }
-            }
-            let (hh, hport, hbare) = hop.effective_host_key_target();
-            let (lines, _) = find_known_host_lines_for_target(&hp, hh, hport, hbare)?;
-            if lines.is_empty() {
-                return Err(AppError::forbidden(
-                    "hostKeyMissing",
-                    format!("ProxyJump hop '{}' must be verified and pinned before probing the target.", hop.spec),
-                ));
-            }
-            for l in lines {
-                if seen.insert(l.clone()) { hop_lines.push(l); }
-            }
-        }
+        let (mut hop_lines, all_hop_paths) =
+            resolve_authoritative_jump_hops_lines(data_dir, &binding.jump_hops, &binding.known_hosts)?;
+        let mut seen: HashSet<String> = hop_lines.iter().cloned().collect();
         for rev in collect_revoked_lines(&all_hop_paths) {
-            if seen.insert(rev.clone()) { hop_lines.push(rev); }
+            if seen.insert(rev.clone()) {
+                hop_lines.push(rev);
+            }
         }
         Some(write_known_hosts_lease(data_dir, &hop_lines)?)
     } else {

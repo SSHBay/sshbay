@@ -44,9 +44,9 @@ const HELP_DOCS: HelpTopicDoc[] = [
         summary: "Click Inspect on any process to view cmdline, cgroup, and open sockets. Use SIGTERM first to stop cleanly, SIGHUP to reload configs, and SIGKILL only when hung. PID 1, sshd, and core system daemons are hard-protected.",
       },
       {
-        heading: "1-Click RDP-over-SSH (-L), Display Options & Windows Credential Manager (OS-13)",
-        summary: "Add RDP profiles from + Add server -> Remote Desktop (RDP) or + New RDP profile. Configure Display Options (Dynamic Resolution, presets up to 4K, Multi-Monitor, DPI scaling), Security (Strict NLA+TLS Level 2 default, optional Level 1 warning for xrdp/self-signed LAN, Restricted Admin), opt-in Redirection with explicit drive warnings (raw USB/COM/POS stay permanently disabled), and Windows Credential Manager (TERMSRV) auto-logon.",
-        example: "ssh -N -L 127.0.0.1:13389:10.0.1.25:3389 user@bastion",
+        heading: "1-Click RDP-over-SSH (-L), Dedicated Loopback IPs (127.0.x.y) & CredSSP Wizard (OS-13 / OS-20)",
+        summary: "Add RDP profiles from + Add server -> Remote Desktop (RDP) or + New RDP profile. Enable opt-in Dedicated Loopback IP (127.0.x.y) on SSH-tunneled profiles so Windows Credential Manager isolates TERMSRV/127.0.x.y credentials per server, use the Guided CredSSP / Credential Manager setup wizard, configure Display Options (Dynamic Resolution, presets up to 4K, Multi-Monitor, DPI scaling), Security (Strict NLA+TLS Level 2 default, optional Level 1 warning for xrdp/self-signed LAN, Restricted Admin), and opt-in Redirection with explicit drive warnings (raw USB/COM/POS stay permanently disabled).",
+        example: "ssh -N -L 127.0.42.10:13389:10.0.1.25:3389 user@bastion",
       },
       {
         heading: "Firewall (UFW), systemd timers & cron inspector (OS-10)",
@@ -82,7 +82,7 @@ const HELP_DOCS: HelpTopicDoc[] = [
     id: "terminal",
     tab: "Terminal",
     title: "Interactive OpenSSH ConPTY terminal",
-    intro: "Each tab runs Windows native OpenSSH inside ConPTY using your pinned ~/.ssh/known_hosts and ssh-agent.",
+    intro: "Each tab runs Windows native OpenSSH inside ConPTY using SSHBay's private pinned_known_hosts trust store (falling back to ~/.ssh/known_hosts when unpinned) and ssh-agent.",
     recipes: [
       {
         heading: "Search, fullscreen, transcript export & detached window",
@@ -93,8 +93,8 @@ const HELP_DOCS: HelpTopicDoc[] = [
         summary: "Open two or more sessions and click Split view to run panes side by side. Broadcast input stays off by default; when enabled, keystrokes and snippets go to both visible panes simultaneously with a Production alert banner whenever a Production server is included.",
       },
       {
-        heading: "Drag-and-drop upload & saved snippets",
-        summary: "Drop local files onto an active terminal pane to upload them with SHA-256 verification to a target remote folder (~ or /path, requires Interactive shell). In the snippet drawer below, Insert pastes a single-line command without pressing Enter so you can inspect arguments first; Run executes immediately.",
+        heading: "Drag-and-drop upload, saved snippets & SCP/SFTP transfer templates",
+        summary: "Drop local files onto an active terminal pane to queue SFTP v3/SCP uploads with SHA-256 verification to a target remote folder (~ or /path, requires Interactive shell). In the snippet drawer below, Insert pastes a single-line command without pressing Enter so you can inspect arguments first; Run executes immediately. Switch to Transfer Templates for parameterized SCP/SFTP recipes protected by the Wrong-Shell Guard, which blocks pasting local Windows scp commands into a remote SSH shell.",
       },
     ],
   },
@@ -125,8 +125,8 @@ const HELP_DOCS: HelpTopicDoc[] = [
         summary: "Metrics, processes, files, tunnels, and the ConPTY terminal need no helper. Installing the root-owned /usr/local/libexec/sshbay-action wrapper + /usr/local/lib/sshbay-actions/ modules + /etc/sshbay-actions/policy.json + /etc/sudoers.d/sshbay-actions enables two-step SHA-256 previewed restarts of allowlisted units only, APT package list refreshes, version-pinned APT updates (up to 20 packages, no removals or downgrades), and the opt-in sshd PQ-KEX drop-in - without SSHBay ever capturing or storing your sudo password.",
       },
       {
-        heading: "What the PowerShell setup command does",
-        summary: "When your SSH user needs an interactive sudo password, SSHBay prints a local PowerShell command (Install-UbuntuProductionActions.ps1). Running it opens native interactive ssh -t in your own terminal so sudo prompts you directly while deploying the helper, unit allowlist, and optional -LocalProbes loopback URLs.",
+        heading: "Helper Setup Wizard v2 (PowerShell 5.1 fallback, APT-only, drift & -Uninstall)",
+        summary: "When your SSH user needs an interactive sudo password, Helper Setup Wizard v2 generates a local PowerShell command (Install-UbuntuProductionActions.ps1) with Windows PowerShell 5.1 fallback, optional 0-service APT-only installs, Identity Profile flags, capability drift badges, and a matching -Uninstall path. Running it opens native interactive ssh -t in your own terminal so sudo prompts you directly while deploying the helper, unit allowlist, and optional -LocalProbes loopback URLs.",
       },
       {
         heading: "Loopback helper probes (OS-05) & sshd PQ-KEX drop-in (OS-15)",
@@ -175,6 +175,10 @@ const HELP_DOCS: HelpTopicDoc[] = [
       {
         heading: "Unified Assets & SQLite Schema v4 recovery",
         summary: "Group SSH and RDP profiles for the same host under Unified Assets on the Fleet view without sharing credentials or permissions. Upgrading from a pre-v4 database writes a verified standalone .pre-v4-*.bak snapshot surfaced under Desktop Settings for explicit deletion or desktop-only downgrade recovery.",
+      },
+      {
+        heading: "OpenSSH Config Integration, Transfer Dock & Appearance layout",
+        summary: "In Settings -> OpenSSH Config Integration, opt into the managed ~/.ssh/config.d/sshbay.conf drop-in (with diff preview, ssh -G validation, explicit one-time Include approval, .bak backup, and rollback) so external Windows OpenSSH terminals share SSHBay aliases while SSHBay Direct profiles stay isolated with -F none. Configure per-server transfer protocol (Automatic SFTP v3, SFTP only, or explicit Legacy SCP -O), collapsible sidebar rail, and layout width under Appearance; active transfers appear in the persistent Transfer Dock.",
       },
       {
         heading: "Loopback Web access (127.0.0.1) & desktop-only boundaries",

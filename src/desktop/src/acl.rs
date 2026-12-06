@@ -8,6 +8,10 @@ use std::path::{Path, PathBuf};
 
 /// Resolves and secures `%LOCALAPPDATA%\SSHBay`, migrating legacy `%LOCALAPPDATA%\Hostward` or `VpsControl` data once.
 pub fn prepare_data_dir() -> AppResult<PathBuf> {
+    #[cfg(any(test, debug_assertions, feature = "test-hooks"))]
+    if let Some(override_dir) = std::env::var_os("SSHBAY_DEV_DATA_DIR").filter(|v| !v.is_empty()) {
+        return prepare_isolated_data_dir(&PathBuf::from(override_dir));
+    }
     let base = dirs::data_local_dir()
         .ok_or_else(|| AppError::forbidden("dataDirUnavailable", "Could not resolve local application data directory."))?;
     let path = base.join("SSHBay");
@@ -33,6 +37,21 @@ pub fn prepare_data_dir() -> AppResult<PathBuf> {
         ensure_private_file(&path.join(name))?;
     }
     Ok(path)
+}
+
+#[cfg(any(test, debug_assertions, feature = "test-hooks"))]
+fn prepare_isolated_data_dir(path: &Path) -> AppResult<PathBuf> {
+    if !path.is_absolute() {
+        return Err(AppError::forbidden(
+            "unsafeDataDir",
+            "Isolated data directory override must be an absolute path.",
+        ));
+    }
+    ensure_private_dir(path)?;
+    for name in ["control.sqlite3", "control.sqlite3-wal", "control.sqlite3-shm", "web-server.json"] {
+        ensure_private_file(&path.join(name))?;
+    }
+    Ok(path.to_path_buf())
 }
 
 /// Ensures an existing data file is a regular non-reparse file and carries a private user ACL.
@@ -380,5 +399,33 @@ mod tests {
         assert!(file_sddl.contains(";FA;;;BA)"), "file DACL must grant Administrators: {file_sddl}");
         assert!(!file_sddl.contains(";;;BU)"), "file DACL must block Users: {file_sddl}");
         assert!(!file_sddl.contains(";;;WD)"), "file DACL must block Everyone: {file_sddl}");
+    }
+
+    #[test]
+    fn dev_data_dir_override_is_excluded_from_production_release_builds() {
+        let source = include_str!("acl.rs").replace("\r\n", "\n");
+        let needle = "#[cfg(any(test, debug_assertions, feature = \"test-hooks\"))]\n    if let Some(override_dir) = std::env::var_os(\"SSHBAY_DEV_DATA_DIR\")";
+        assert!(
+            source.contains(needle),
+            "SSHBAY_DEV_DATA_DIR must stay gated out of production release builds"
+        );
+        let manifest = include_str!("../Cargo.toml").replace("\r\n", "\n");
+        let default_line = manifest
+            .lines()
+            .find(|l| l.trim_start().starts_with("default ="))
+            .expect("Cargo.toml must declare default features");
+        assert!(
+            !default_line.contains("test-hooks"),
+            "default features must never enable test-hooks: {default_line}"
+        );
+        assert_eq!(
+            prepare_isolated_data_dir(Path::new("relative-dir")).unwrap_err().code,
+            "unsafeDataDir"
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let iso = dir.path().join("isolated-data");
+        let resolved = prepare_isolated_data_dir(&iso).unwrap();
+        assert_eq!(resolved, iso);
+        assert!(iso.is_dir());
     }
 }
