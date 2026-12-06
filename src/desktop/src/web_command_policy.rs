@@ -27,6 +27,7 @@ const DESKTOP_ONLY_COMMANDS: &[&str] = &[
     "generate_local_ssh_key", "prepare_ssh_key_authorization", "authorize_ssh_key_in_terminal",
     "enqueue_transfer", "retry_transfer", "abort_partial_transfer",
     "launch_console_scp_transfer", "confirm_close_with_active_transfers",
+    "check_windows_credman_target",
 ];
 
 /// Core commands that browser Web Access may invoke.

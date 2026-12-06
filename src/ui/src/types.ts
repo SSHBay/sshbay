@@ -366,6 +366,7 @@ export interface TunnelInfo {
   serverId: string;
   displayName: string;
   alias: string;
+  bindHost?: string;
   localPort: number;
   remoteHost: string;
   remotePort: number;

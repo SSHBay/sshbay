@@ -419,6 +419,7 @@ pub(crate) fn delete_asset_on(
             for tr in &asset.transports {
                 if let Some(ref rid) = tr.rdp_profile_id {
                     tx.execute("DELETE FROM rdp_profiles WHERE id = ?1", params![rid])?;
+                    crate::rdp_credman::clear_rdp_loopback_on(tx, rid)?;
                     torn_rdp.push(rid.clone());
                 }
             }

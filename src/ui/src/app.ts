@@ -1,5 +1,6 @@
 import "./styles.css";
 import "./styles-wave2.css";
+import "./styles-layout.css";
 import { api, errMsg } from "./app-actions";
 import { buildTerminalTransferHooks, loadAppSettings, loadAppWorkspacePrefs, renderAppChrome, renderAppTransferDock, shouldSkipBackgroundRender } from "./app-chrome-host";
 import { handleBackendEvent, openPaletteFromBridge, type EventBridge } from "./app-events";
@@ -18,9 +19,10 @@ import { createNotice, type NoticeState } from "./error-guidance";
 import { captureRenderSnapshot, restoreFocusedKey, restoreScrollPositions } from "./focus-restore";
 import { loadStoredLocale } from "./i18n";
 import { initTransport, subscribeEvents } from "./ipc";
-import { hydrateLayoutPrefs, loadStoredThemePref, loadStoredTimezonePref } from "./layout-prefs";
+import { applyLayoutWidth, applySidebarMode, hydrateLayoutPrefs, loadStoredThemePref, loadStoredTimezonePref } from "./layout-prefs";
+import { createSidebarRailController, type SidebarRailController } from "./sidebar-rail";
 import { installShortcutManager } from "./shortcuts";
-import type { CommandSnippet, LiveServerSnapshot } from "./types";
+import type { CommandSnippet, LayoutWidthMode, LiveServerSnapshot } from "./types";
 import { makeExtensionHost, UiExtensionRegistry, type UiExtension, type UiExtensionHost } from "./ui-extensions";
 import { createInitialContext, loadProExtras, loadTunnelPresets, renderActiveView, resetServerContext, type RouterActions, type RouterContext } from "./view-router";
 import { disposeCommanderDropZones } from "./views/commander-pane";
@@ -45,6 +47,7 @@ export class App {
   private readonly dockSlot = el("div", null);
   private readonly noticeSlot = el("div", null);
   private readonly contentSlot = el("div", null);
+  private sidebarRail: SidebarRailController | null = null;
   private readonly terminalCtrl: TerminalController;
 
   constructor(root: HTMLElement, extensions: UiExtension[] = []) {
@@ -105,12 +108,17 @@ export class App {
       return;
     }
 
+    const skipLink = el("a", { href: "#main", className: "skip-link" }, "Skip to content");
     const mainScroll = el("main", { id: "main", className: "main-scroll", tabIndex: -1 }, this.noticeSlot, this.contentSlot, this.terminalCtrl.element());
+    const workspace = el("div", { className: "workspace" }, this.topbar, mainScroll, this.dockSlot);
     this.terminalCtrl.element().hidden = true;
-    this.root.replaceChildren(
-      el("a", { href: "#main", className: "skip-link" }, "Skip to content"),
-      el("div", { className: "shell" }, this.sidebar, el("div", { className: "workspace" }, this.topbar, mainScroll, this.dockSlot)),
-    );
+    this.root.replaceChildren(skipLink, el("div", { className: "shell" }, this.sidebar, workspace));
+    this.sidebarRail = createSidebarRailController({
+      sidebar: this.sidebar, workspace, inertTargets: [skipLink, workspace], initialMode: this.ctx.sidebarMode,
+      onModePersist: (m) => { this.ctx.sidebarMode = m; applySidebarMode(m); void api.setUiPrefs({ sidebarMode: m }).catch(() => {}); },
+      onStateChange: () => this.renderHeaderAndChrome(),
+      onLayoutChanged: () => this.terminalCtrl.scheduleRefit(80),
+    });
 
     subscribeEvents((event, payload) => this.onEvent(event, payload));
     initDndBridge();
@@ -183,7 +191,7 @@ export class App {
       flash: (t, m, e) => this.flash(t, m, e),
       renderBody: (fromBg) => this.renderBody(fromBg),
       navigate: (v, id) => this.navigate(v, id),
-      openAddModal: () => { void appOps.openAddServerModal(this.opsHost()); },
+      openAddModal: () => this.openAddServerModal(),
       setTheme: (t) => this.setTheme(t),
       loadFleet: (fromBg, refreshDiscovery, skipRender) => this.loadFleet(fromBg, refreshDiscovery, skipRender),
       loadDetail: (id, fromBg) => this.loadDetail(id, fromBg),
@@ -196,7 +204,13 @@ export class App {
     };
   }
 
+  private openAddServerModal(tab?: Parameters<typeof appOps.openAddServerModal>[1]): void {
+    this.sidebarRail?.closeDrawer(false);
+    void appOps.openAddServerModal(this.opsHost(), tab);
+  }
+
   private openPalette(): void {
+    this.sidebarRail?.closeDrawer(false);
     openPaletteFromBridge(this.eventBridge(), this.resolvedTheme());
   }
 
@@ -284,17 +298,17 @@ export class App {
     const prevResolved = this.resolvedTheme();
     return loadAppSettings(this.ctx).then(() => {
       this.applyTheme();
+      this.sidebarRail?.setMode(this.ctx.sidebarMode);
       this.terminalCtrl.setFontSize(this.ctx.terminalFontSize);
       if (this.resolvedTheme() !== prevResolved) this.renderHeaderAndChrome();
     });
   }
 
-  private async openProUrl(): Promise<void> {
-    try { await api.openExternalLink("pro"); } catch (err) { this.flash("err", errMsg(err), err); }
-  }
+  private openProUrl(): Promise<void> { return api.openExternalLink("pro").then(() => {}, (err) => this.flash("err", errMsg(err), err)); }
 
   private navigate(view: ViewId, serverId?: string): void {
     clearPendingFocus();
+    this.sidebarRail?.closeDrawer(false);
     if (this.ctx.view === "files" && view !== "files") disposeCommanderDropZones();
     if (serverId !== undefined && serverId !== this.ctx.serverId) resetServerContext(this.ctx, serverId);
     this.ctx.view = view;
@@ -342,56 +356,36 @@ export class App {
   }
 
   private setTheme(theme: ThemePref): void {
-    this.ctx.theme = theme;
-    this.applyTheme();
-    void api.setUiPrefs({ theme }).catch(() => {});
-    this.render();
+    this.ctx.theme = theme; this.applyTheme(); void api.setUiPrefs({ theme }).catch(() => {}); this.render();
   }
-
+  private setLayoutWidth(mode: LayoutWidthMode): void {
+    this.ctx.layoutWidth = mode; applyLayoutWidth(mode); void api.setUiPrefs({ layoutWidth: mode }).catch(() => {}); this.terminalCtrl.scheduleRefit(80); this.renderBody();
+  }
   private applyTheme(): void {
     document.documentElement.setAttribute("data-theme", this.resolvedTheme());
     try { localStorage.setItem("sshbay_theme", this.ctx.theme); } catch { /* ignore */ }
   }
-
-  private render(fromBackground = false): void {
-    this.renderHeaderAndChrome();
-    this.renderNotice(fromBackground);
-    this.renderBody(fromBackground);
-  }
-
+  private render(fromBackground = false): void { this.renderHeaderAndChrome(); this.renderNotice(fromBackground); this.renderBody(fromBackground); }
   private renderNotice(fromBackground = false): void {
-    mountAppNotice(this.noticeSlot, this.notice, this.ctx, this.routerActions(), () => {
-      this.notice = null;
-      this.renderNotice();
-    }, fromBackground);
+    mountAppNotice(this.noticeSlot, this.notice, this.ctx, this.routerActions(), () => { this.notice = null; this.renderNotice(); }, fromBackground);
   }
-
   private renderHeaderAndChrome(): void {
     const snap = this.currentSnapshot();
     renderAppChrome({
-      ctx: this.ctx,
-      sidebar: this.sidebar,
-      topbar: this.topbar,
-      dockSlot: this.dockSlot,
-      snap,
-      runtimeMode: this.runtimeMode,
-      resolvedTheme: this.resolvedTheme(),
-      serverNavOpen: this.serverNavOpen,
-      paused: this.paused,
-      ops: this.opsHost(),
-      extHost: this.makeExtHost(),
+      ctx: this.ctx, sidebar: this.sidebar, topbar: this.topbar, dockSlot: this.dockSlot, snap,
+      runtimeMode: this.runtimeMode, resolvedTheme: this.resolvedTheme(),
+      sidebarNarrow: this.sidebarRail?.isNarrow(), sidebarDrawerOpen: this.sidebarRail?.isDrawerOpen(), sidebarRailVisual: this.sidebarRail?.isRailVisual(),
+      serverNavOpen: this.serverNavOpen, paused: this.paused, ops: this.opsHost(), extHost: this.makeExtHost(),
       onNavigate: (v, id) => this.navigate(v, id),
-      onSelectServer: (id) => {
-        this.serverNavOpen = true;
-        const targetView: ViewId = this.isGlobalView(this.ctx.view) ? "overview" : this.ctx.view;
-        this.navigate(targetView, id);
-      },
+      onSelectServer: (id) => { this.serverNavOpen = true; this.navigate(this.isGlobalView(this.ctx.view) ? "overview" : this.ctx.view, id); },
       onToggleServerNav: () => { this.serverNavOpen = !this.serverNavOpen; this.renderHeaderAndChrome(); },
-      onOpenPalette: () => this.openPalette(),
-      onSetTheme: (t) => this.setTheme(t),
+      onToggleSidebar: () => this.sidebarRail?.toggle(),
+      onAddServer: () => this.openAddServerModal(),
+      onOpenPalette: () => this.openPalette(), onSetTheme: (t) => this.setTheme(t),
       onTogglePause: () => { this.paused = !this.paused; this.renderHeaderAndChrome(); },
       onFlash: (t, m, e) => this.flash(t, m, e),
     });
+    this.sidebarRail?.syncDom();
     this.terminalCtrl.setServerTags(this.ctx.serverTags);
     this.terminalCtrl.updateHeader(snap, this.ctx.busy, isProductionTag(snap ? this.ctx.serverTags[snap.profile.id] : ""));
   }
@@ -428,8 +422,9 @@ export class App {
       navigate: (v, id) => this.navigate(v, id),
       flash: (tone, text, err) => this.flash(tone, text, err),
       setTheme: (t) => this.setTheme(t),
+      setLayoutWidth: (m) => this.setLayoutWidth(m),
       openProUrl: () => this.openProUrl(),
-      openAddModal: (tab) => { void appOps.openAddServerModal(ops, tab); },
+      openAddModal: (tab) => this.openAddServerModal(tab),
       quickImportHost: (draft) => appOps.quickImportHostOp(ops, draft),
       importAllDiscovered: (hosts) => appOps.importAllDiscoveredOp(ops, hosts),
       connect: (p) => { void appOps.connectServerOp(ops, p); },

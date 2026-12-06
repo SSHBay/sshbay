@@ -4,6 +4,7 @@ import type { LocalePack } from "./i18n-en";
 import { DE_B2_STRINGS } from "./i18n-locale-de-b2";
 import { DE_B3A_STRINGS } from "./i18n-locale-de-b3a";
 import { DE_B3B_STRINGS } from "./i18n-locale-de-b3b";
+import { DE_B567_STRINGS } from "./i18n-locale-de-b567";
 import { DE_WAVE3_STRINGS } from "./i18n-locale-de-wave3";
 import { DE_WP1B_STRINGS } from "./i18n-locale-de-wp1b";
 
@@ -258,5 +259,6 @@ export const DE_LOCALE: LocalePack = {
     ...DE_B2_STRINGS,
     ...DE_B3A_STRINGS,
     ...DE_B3B_STRINGS,
+    ...DE_B567_STRINGS,
   },
 };

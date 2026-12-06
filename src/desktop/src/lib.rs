@@ -56,6 +56,7 @@ pub mod power;
 pub mod processes;
 pub mod putty_import;
 pub mod rdp;
+pub mod rdp_credman;
 pub mod rdp_file;
 mod rdp_launch;
 pub mod rdp_store;

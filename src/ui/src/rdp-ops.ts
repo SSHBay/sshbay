@@ -38,7 +38,7 @@ export async function launchRdpProfileOp(host: RdpOpsHost, profileId: string): P
       host.ctx.serverId && host.loadDetail ? host.loadDetail(host.ctx.serverId) : Promise.resolve(),
     ]);
     const via = sess.localPort
-      ? `over pinned SSH -L tunnel 127.0.0.1:${sess.localPort} -> ${sess.targetHost}:${sess.targetPort}`
+      ? `over pinned SSH -L tunnel ${sess.connectAddress} -> ${sess.targetHost}:${sess.targetPort}`
       : `direct to ${sess.targetHost}:${sess.targetPort}`;
     host.flash("ok", `Launched RDP "${sess.profileName}" ${via}.`);
     host.renderBody();

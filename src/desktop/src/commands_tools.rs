@@ -120,6 +120,8 @@ pub async fn dispatch_tools(state: Arc<AppState>, cmd: &str, args: Value) -> Opt
                 custom_locales: Option<Value>,
                 prefer_program_files_openssh: Option<bool>,
                 commander_classic_tab: Option<bool>,
+                layout_width: Option<String>,
+                sidebar_mode: Option<String>,
             }
             let input: Input = match parse(args) { Ok(v) => v, Err(e) => return Some(Err(e)) };
             let db_path = state.store.db_path();
@@ -182,6 +184,18 @@ pub async fn dispatch_tools(state: Arc<AppState>, cmd: &str, args: Value) -> Opt
                         "ui_commander_classic_tab",
                         if classic_tab { "true" } else { "false" },
                     )?;
+                }
+                if let Some(ref width) = input.layout_width {
+                    if !matches!(width.as_str(), "comfortable" | "wide" | "full") {
+                        return Err(AppError::bad_request("invalidLayoutWidth", "Layout width must be comfortable, wide, or full."));
+                    }
+                    storage_v3::set_meta_string(db_path, "ui_layout_width", width)?;
+                }
+                if let Some(ref mode) = input.sidebar_mode {
+                    if !matches!(mode.as_str(), "pinned" | "collapsed") {
+                        return Err(AppError::bad_request("invalidSidebarMode", "Sidebar mode must be pinned or collapsed."));
+                    }
+                    storage_v3::set_meta_string(db_path, "ui_sidebar_mode", mode)?;
                 }
                 read_ui_prefs_json(db_path)
             })();
@@ -366,6 +380,12 @@ fn read_ui_prefs_json(db_path: &std::path::Path) -> AppResult<Value> {
     let commander_classic_tab = storage_v3::get_meta_string(db_path, "ui_commander_classic_tab")?
         .as_deref()
         == Some("true");
+    let layout_width = storage_v3::get_meta_string(db_path, "ui_layout_width")?
+        .filter(|w| matches!(w.as_str(), "comfortable" | "wide" | "full"))
+        .unwrap_or_else(|| "wide".into());
+    let sidebar_mode = storage_v3::get_meta_string(db_path, "ui_sidebar_mode")?
+        .filter(|m| matches!(m.as_str(), "pinned" | "collapsed"))
+        .unwrap_or_else(|| "pinned".into());
     Ok(json!({
         "timezone": tz,
         "locale": locale,
@@ -376,6 +396,8 @@ fn read_ui_prefs_json(db_path: &std::path::Path) -> AppResult<Value> {
         "customLocales": custom_locales,
         "preferProgramFilesOpenSsh": prefer_pf,
         "commanderClassicTab": commander_classic_tab,
+        "layoutWidth": layout_width,
+        "sidebarMode": sidebar_mode,
     }))
 }
 

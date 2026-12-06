@@ -1,6 +1,6 @@
 import { brandMark, el, icon, isProductionTag, statusPill } from "./dom";
 import { t } from "./i18n";
-import type { LiveServerSnapshot, ServerProfile, WebAccessStatus } from "./types";
+import type { LiveServerSnapshot, ServerProfile, SidebarMode, WebAccessStatus } from "./types";
 import type {
   CoreViewId,
   PluginViewId,
@@ -43,6 +43,10 @@ export interface ChromeState {
   runtimeMode: "desktop" | "browser";
   theme: ThemePref;
   resolvedTheme: "dark" | "light";
+  sidebarMode?: SidebarMode;
+  sidebarNarrow?: boolean;
+  sidebarDrawerOpen?: boolean;
+  sidebarRailVisual?: boolean;
   serverNavOpen: boolean;
   paused: boolean;
   busy: boolean;
@@ -52,18 +56,22 @@ export interface ChromeState {
 
 function renderPluginNavButton(item: UiNavContribution, s: ChromeState, cb: ChromeCallbacks): HTMLElement {
   const badgeText = s.uiExtensions?.evalBadge(item, s.extHost) ?? null;
+  const tip = badgeText ? `${item.label} (${badgeText})` : item.label;
+  const badgeClass = badgeText && !/^\d+\+?$/.test(badgeText) ? "nav-badge nav-badge-text" : "nav-badge";
   return el(
     "button",
     {
       type: "button",
       className: "nav-btn",
+      "data-rail-tip": tip,
+      "data-nav-focus": `nav:${item.id}`,
       "aria-current": s.view === item.id ? "page" : undefined,
       onClick: () => cb.onNavigate(item.id),
     },
     icon(item.icon, 15),
-    item.label,
+    el("span", { className: "nav-label" }, item.label),
     el("span", { className: "spacer" }),
-    badgeText ? el("span", { className: "nav-badge" }, badgeText) : null,
+    badgeText ? el("span", { className: badgeClass }, badgeText) : null,
   );
 }
 
@@ -71,6 +79,7 @@ export interface ChromeCallbacks {
   onNavigate: (view: ViewId, serverId?: string) => void;
   onSelectServer: (serverId: string) => void;
   onToggleServerNav: () => void;
+  onToggleSidebar?: () => void;
   onAddServer: () => void;
   onOpenPalette: () => void;
   onOpenHelp: () => void;
@@ -88,12 +97,18 @@ function helpButtonLabel(): string {
 }
 
 export function renderSidebar(target: HTMLElement, s: ChromeState, cb: ChromeCallbacks): void {
+  const prevActive = document.activeElement instanceof HTMLElement && target.contains(document.activeElement)
+    ? document.activeElement
+    : null;
+  const focusKey = prevActive?.getAttribute("data-nav-focus") ?? null;
+
   const serverSwitcher =
     s.fleet.length > 0
       ? el(
           "select",
           {
             className: "select nav-switcher",
+            "data-nav-focus": "server-switcher",
             "aria-label": "Quick switch server",
             onChange: (ev: Event) => {
               const id = (ev.currentTarget as HTMLSelectElement).value;
@@ -117,12 +132,37 @@ export function renderSidebar(target: HTMLElement, s: ChromeState, cb: ChromeCal
       : null;
 
   const eligibleUpdates = s.snap?.updates?.items.filter((p) => p.eligible && p.category !== "held").length ?? 0;
+  const isPinned = (s.sidebarMode ?? "pinned") === "pinned";
+  const sidebarToggleLabel = s.sidebarNarrow
+    ? (s.sidebarDrawerOpen ? t("sidebar.closeDrawer") : t("sidebar.openDrawer"))
+    : (isPinned ? t("sidebar.collapse") : t("sidebar.expand"));
+  const sidebarToggleBtn = cb.onToggleSidebar
+    ? el(
+        "button",
+        {
+          type: "button",
+          className: "icon-btn",
+          "data-sidebar-toggle": "1",
+          "data-nav-focus": "sidebar-toggle",
+          "data-rail-tip": sidebarToggleLabel,
+          "aria-label": sidebarToggleLabel,
+          "aria-expanded": s.sidebarNarrow ? (s.sidebarDrawerOpen ? "true" : "false") : (isPinned ? "true" : "false"),
+          onClick: cb.onToggleSidebar,
+        },
+        icon(s.sidebarNarrow && s.sidebarDrawerOpen ? "close" : "sidebar", 15),
+      )
+    : null;
   const sections: HTMLElement[] = [
     el(
       "div",
       { className: "brand-row" },
-      el("div", { className: "brand-id" }, el("span", { className: "brand-mark" }, brandMark(28)), "SSHBay"),
-      el("span", { className: "mode-tag" }, s.runtimeMode === "desktop" ? "Desktop" : "Web"),
+      el("div", { className: "brand-id" }, el("span", { className: "brand-mark" }, brandMark(28)), el("span", { className: "brand-name" }, "SSHBay")),
+      el(
+        "div",
+        { className: "brand-controls" },
+        el("span", { className: "mode-tag" }, s.runtimeMode === "desktop" ? "Desktop" : "Web"),
+        sidebarToggleBtn,
+      ),
     ),
     el(
       "div",
@@ -130,14 +170,14 @@ export function renderSidebar(target: HTMLElement, s: ChromeState, cb: ChromeCal
       el(
         "div",
         { className: "nav-heading" },
-        t("nav.servers"),
-        el("button", { type: "button", className: "icon-btn", title: "Add server", "aria-label": "Add server", onClick: cb.onAddServer }, icon("plus", 14)),
+        el("span", { className: "nav-heading-text" }, t("nav.servers")),
+        el("button", { type: "button", className: "icon-btn", "data-nav-focus": "add-server", "data-rail-tip": t("fleet.addServer"), "aria-label": t("fleet.addServer"), onClick: cb.onAddServer }, icon("plus", 14)),
       ),
       el(
         "button",
-        { type: "button", className: "nav-btn", "aria-current": s.view === "fleet" ? "page" : undefined, onClick: () => cb.onNavigate("fleet") },
+        { type: "button", className: "nav-btn", "data-nav-focus": "nav:fleet", "data-rail-tip": `${t("nav.allServers")} (${s.fleet.length})`, "aria-current": s.view === "fleet" ? "page" : undefined, onClick: () => cb.onNavigate("fleet") },
         icon("server", 15),
-        t("nav.allServers"),
+        el("span", { className: "nav-label" }, t("nav.allServers")),
         el("span", { className: "spacer" }),
         el("span", { className: "nav-badge" }, String(s.fleet.length)),
       ),
@@ -156,25 +196,35 @@ export function renderSidebar(target: HTMLElement, s: ChromeState, cb: ChromeCal
           : s.snap.connection.state === "unavailable"
             ? "var(--warn)"
             : "var(--muted)";
-    const navItems = s.serverNavOpen
+    const showServerItems = s.serverNavOpen || Boolean(s.sidebarRailVisual);
+    const navItems = showServerItems
       ? [
-          ...SERVER_NAV.map((item) =>
-            el(
+          ...SERVER_NAV.map((item) => {
+            const label = t(item.key);
+            const badge =
+              item.id === "updates" && eligibleUpdates > 0
+                ? String(eligibleUpdates)
+                : item.id === "network" && s.activeTunnelCount > 0
+                  ? String(s.activeTunnelCount)
+                  : item.id === "review" && s.hasPlan
+                    ? "1"
+                    : null;
+            return el(
               "button",
               {
                 type: "button",
                 className: "nav-btn",
+                "data-nav-focus": `nav:${item.id}`,
+                "data-rail-tip": badge ? `${label} (${badge})` : label,
                 "aria-current": s.view === item.id ? "page" : undefined,
                 onClick: () => cb.onNavigate(item.id),
               },
               icon(item.icon, 15),
-              t(item.key),
+              el("span", { className: "nav-label" }, label),
               el("span", { className: "spacer" }),
-              item.id === "updates" && eligibleUpdates > 0 ? el("span", { className: "nav-badge" }, String(eligibleUpdates)) : null,
-              item.id === "network" && s.activeTunnelCount > 0 ? el("span", { className: "nav-badge" }, String(s.activeTunnelCount)) : null,
-              item.id === "review" && s.hasPlan ? el("span", { className: "nav-badge" }, "1") : null,
-            ),
-          ),
+              badge ? el("span", { className: "nav-badge" }, badge) : null,
+            );
+          }),
           ...(s.uiExtensions?.navItems("server").map((item) => renderPluginNavButton(item, s, cb)) ?? []),
         ]
       : [];
@@ -187,6 +237,7 @@ export function renderSidebar(target: HTMLElement, s: ChromeState, cb: ChromeCal
           {
             type: "button",
             className: "nav-collapse-btn",
+            "data-nav-focus": "server-nav-toggle",
             "aria-expanded": s.serverNavOpen ? "true" : "false",
             onClick: cb.onToggleServerNav,
           },
@@ -212,33 +263,37 @@ export function renderSidebar(target: HTMLElement, s: ChromeState, cb: ChromeCal
     ...(s.uiExtensions?.navItems("footer").map((item) => renderPluginNavButton(item, s, cb)) ?? []),
     el(
       "button",
-      { type: "button", className: "nav-btn", "aria-current": s.view === "pro" ? "page" : undefined, onClick: () => cb.onNavigate("pro") },
+      { type: "button", className: "nav-btn", "data-nav-focus": "nav:pro", "data-rail-tip": t("nav.pro"), "aria-current": s.view === "pro" ? "page" : undefined, onClick: () => cb.onNavigate("pro") },
       icon("pro", 15),
-      t("nav.pro"),
+      el("span", { className: "nav-label" }, t("nav.pro")),
       el("span", { className: "spacer" }),
-      el("span", { className: "nav-badge" }, "Pro"),
+      el("span", { className: "nav-badge nav-badge-text" }, "Pro"),
     ),
     el(
       "button",
-      { type: "button", className: "nav-btn", "aria-current": s.view === "settings" ? "page" : undefined, onClick: () => cb.onNavigate("settings") },
+      { type: "button", className: "nav-btn", "data-nav-focus": "nav:settings", "data-rail-tip": s.webAccess?.running ? `${t("nav.settings")} (Web)` : t("nav.settings"), "aria-current": s.view === "settings" ? "page" : undefined, onClick: () => cb.onNavigate("settings") },
       icon("settings", 15),
-      t("nav.settings"),
+      el("span", { className: "nav-label" }, t("nav.settings")),
       el("span", { className: "spacer" }),
       s.webAccess?.running ? statusPill("ok", "Web") : null,
+      s.webAccess?.running ? el("span", { className: "rail-status-dot", "aria-hidden": "true" }) : null,
     ),
     el(
       "div",
       { className: "footer-row" },
-      el("span", { className: "muted" }, "127.0.0.1 · Local"),
+      el("span", { className: "muted footer-local-label" }, "127.0.0.1 · Local"),
       el(
         "button",
-        { type: "button", className: "icon-btn", title: "Switch dark / light theme", "aria-label": "Switch theme", onClick: cb.onToggleTheme },
+        { type: "button", className: "icon-btn", "data-nav-focus": "switch-theme", "data-rail-tip": t("sidebar.switchTheme"), "aria-label": t("sidebar.switchTheme"), onClick: cb.onToggleTheme },
         icon(s.resolvedTheme === "light" ? "moon" : "sun", 15),
       ),
     ),
   );
 
   target.replaceChildren(navWrap, footer);
+  if (focusKey) {
+    target.querySelector<HTMLElement>(`[data-nav-focus="${CSS.escape(focusKey)}"]`)?.focus({ preventScroll: true });
+  }
 }
 
 export function renderTopbar(target: HTMLElement, s: ChromeState, cb: ChromeCallbacks): void {

@@ -27,6 +27,7 @@ pub async fn dispatch_ux(state: Arc<AppState>, cmd: &str, args: Value) -> Option
         "authorize_ssh_key_in_terminal" => Some(handle_authorize_ssh_key_in_terminal(&state, args).await),
         "launch_console_scp_transfer" => Some(handle_launch_console_scp(&state, args).await),
         "confirm_close_with_active_transfers" => Some(handle_confirm_close_transfers(&state)),
+        "check_windows_credman_target" => Some(handle_check_windows_credman(state, args).await),
         _ => None,
     }
 }
@@ -198,6 +199,30 @@ fn handle_confirm_close_transfers(state: &AppState) -> AppResult<Value> {
         }
     }
     Ok(json!({ "closing": true }))
+}
+
+async fn handle_check_windows_credman(state: Arc<AppState>, args: Value) -> AppResult<Value> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Input {
+        host: String,
+        local_port: Option<u16>,
+        profile_id: Option<String>,
+    }
+    let input: Input = parse_args(args)?;
+    let rdp_store = state.rdp_store.clone();
+    let res = tokio::task::spawn_blocking(move || {
+        let conflicts = if let Some(lp) = input.local_port.filter(|&p| p > 0) {
+            let profiles = rdp_store.list_profiles(None).unwrap_or_default();
+            crate::rdp_credman::find_local_port_conflicts(&profiles, input.profile_id.as_deref(), &input.host, lp)
+        } else {
+            Vec::new()
+        };
+        crate::rdp_credman::inspect_termsrv_credential(&input.host, input.local_port, conflicts)
+    })
+    .await
+    .map_err(|e| AppError::internal(format!("Credential lookup task failed: {e}")))??;
+    Ok(serde_json::to_value(res).unwrap_or(Value::Null))
 }
 
 fn parse_args<T: for<'de> Deserialize<'de>>(args: Value) -> AppResult<T> {

@@ -1,3 +1,4 @@
+import "./styles-layout.css";
 import { api, errMsg } from "./app-actions";
 import { openAuthorizeKeyOp, openTerminalWithTrustOp } from "./app-ops-extra";
 import { handleTransferProgress, initCommanderIfNeeded, type CommanderHost } from "./commander-ops";
@@ -9,7 +10,7 @@ import { createNotice, renderNoticeBanner, runErrorGuidanceAction, type NoticeSt
 import { captureRenderSnapshot, restoreRenderSnapshot } from "./focus-restore";
 import { loadStoredLocale, setLocale, t } from "./i18n";
 import { initTransport, subscribeEvents } from "./ipc";
-import { hydrateLayoutPrefs, loadStoredCommanderClassicTab, loadStoredThemePref, loadStoredTimezonePref, parseThemePref, saveStoredCommanderClassicTab } from "./layout-prefs";
+import { applyLayoutWidth, hydrateLayoutPrefs, loadStoredCommanderClassicTab, loadStoredThemePref, loadStoredTimezonePref, parseThemePref, saveStoredCommanderClassicTab } from "./layout-prefs";
 import { installShortcutManager } from "./shortcuts";
 import type { HostDiagnostics, RdpProfile, RdpSessionInfo, ServerDetailPayload, TunnelInfo, TunnelPreset } from "./types";
 import { renderFilesView } from "./views/files";
@@ -49,6 +50,8 @@ export async function startDetachedApp(root: HTMLElement): Promise<void> {
     if (ev.key === "sshbay_theme") {
       const next = parseThemePref(ev.newValue);
       if (next) applyDetachedTheme(next);
+    } else if (ev.key === "sshbay_layout_width" && (ev.newValue === "comfortable" || ev.newValue === "wide" || ev.newValue === "full")) {
+      document.documentElement.setAttribute("data-layout-width", ev.newValue);
     }
   });
   hydrateLayoutPrefs();
@@ -373,6 +376,9 @@ export async function startDetachedApp(root: HTMLElement): Promise<void> {
       if (typeof ui.value.commanderClassicTab === "boolean") {
         commanderClassicTab = ui.value.commanderClassicTab;
         saveStoredCommanderClassicTab(commanderClassicTab);
+      }
+      if (ui.value.layoutWidth === "comfortable" || ui.value.layoutWidth === "wide" || ui.value.layoutWidth === "full") {
+        applyLayoutWidth(ui.value.layoutWidth);
       }
     }
     if (params.pane === "terminal") {

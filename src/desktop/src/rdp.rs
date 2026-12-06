@@ -9,7 +9,7 @@ use crate::identity_store::IdentityStore;
 use crate::observations::ObservationManager;
 use crate::rdp_file::{
     build_hardened_rdp_content_with_extra, describe_end_reason, focus_process_window,
-    pick_free_loopback_port, resolve_mstsc_executable, sweep_ephemeral_rdp_dir,
+    pick_free_loopback_port_on, resolve_mstsc_executable, sweep_ephemeral_rdp_dir,
     write_ephemeral_rdp_file,
 };
 use crate::rdp_launch::{
@@ -165,15 +165,22 @@ impl RdpManager {
                 if self.observations.verified_binding(sid).is_err() {
                     self.observations.connect(sid, bastion.generation).await?;
                 }
+                let bind_ip = profile
+                    .dedicated_loopback_ip
+                    .as_deref()
+                    .filter(|ip| crate::rdp_credman::is_allowed_tunnel_loopback(ip))
+                    .unwrap_or("127.0.0.1")
+                    .to_string();
                 let port = if profile.local_port == 0 {
-                    pick_free_loopback_port()?
+                    pick_free_loopback_port_on(&bind_ip)?
                 } else {
                     profile.local_port
                 };
                 let tun = self
                     .tunnels
-                    .start(
+                    .start_on_bind(
                         sid,
+                        &bind_ip,
                         port,
                         &profile.target_host,
                         profile.target_port,
@@ -181,7 +188,7 @@ impl RdpManager {
                         "local",
                     )
                     .await?;
-                ("127.0.0.1".to_string(), port, Some(port), Some(tun.id), Some(bastion))
+                (bind_ip, port, Some(port), Some(tun.id), Some(bastion))
             } else {
                 (profile.target_host.clone(), profile.target_port, None, None, None)
             };
@@ -266,7 +273,7 @@ impl RdpManager {
 
         let start_detail = match (&bastion_profile, local_port) {
             (Some(b), Some(lp)) => format!(
-                "Started native RDP over pinned SSH -L tunnel via {} (127.0.0.1:{lp} -> {}:{}, strict NLA/TLS).",
+                "Started native RDP over pinned SSH -L tunnel via {} ({connect_host}:{lp} -> {}:{}, strict NLA/TLS).",
                 b.alias, profile.target_host, profile.target_port
             ),
             _ => format!(

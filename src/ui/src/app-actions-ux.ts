@@ -3,6 +3,7 @@
 import { call } from "./ipc";
 import type {
   AuthorizeKeyResult,
+  CredmanInspectResult,
   DirectSshConfig,
   GeneratedSshKey,
   HostKeyProbeResult,
@@ -63,4 +64,10 @@ export const uxApi = {
     sessionId: string;
     keyPath: string;
   }) => call<AuthorizeKeyResult>("authorize_ssh_key_in_terminal", input),
+  checkWindowsCredmanTarget: (host: string, localPort?: number, profileId?: string) =>
+    call<CredmanInspectResult>("check_windows_credman_target", {
+      host,
+      ...(localPort !== undefined ? { localPort } : {}),
+      ...(profileId ? { profileId } : {}),
+    }),
 };

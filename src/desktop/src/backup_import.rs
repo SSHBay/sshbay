@@ -265,6 +265,19 @@ fn apply_ui_and_thresholds(prefs: &WorkspacePrefs, db_path: &Path, obj: &Map<Str
         let _ = set_meta_string(db_path, "prefer_program_files_openssh", if pref_pf { "true" } else { "false" });
         crate::ssh_win32_verify::set_prefer_program_files_openssh(pref_pf);
     }
+    if let Some(classic) = ui.and_then(|u| u.get("commanderClassicTab")).and_then(Value::as_bool) {
+        let _ = set_meta_string(db_path, "ui_commander_classic_tab", if classic { "true" } else { "false" });
+    }
+    if let Some(lw) = ui.and_then(|u| u.get("layoutWidth")).and_then(Value::as_str) {
+        if matches!(lw, "comfortable" | "wide" | "full") {
+            let _ = set_meta_string(db_path, "ui_layout_width", lw);
+        }
+    }
+    if let Some(sm) = ui.and_then(|u| u.get("sidebarMode")).and_then(Value::as_str) {
+        if matches!(sm, "pinned" | "collapsed") {
+            let _ = set_meta_string(db_path, "ui_sidebar_mode", sm);
+        }
+    }
     if let Some(th_val) = obj.get("alertThresholds") {
         if let Ok(th) = serde_json::from_value::<AlertThresholds>(th_val.clone()) {
             let _ = prefs.set_thresholds(th);
@@ -358,6 +371,10 @@ fn import_rdp_array(
             .get("identityProfileName")
             .and_then(Value::as_str)
             .and_then(|iname| ident_map.get(&("rdp".into(), iname.trim().to_ascii_lowercase())).cloned());
+        input.preferred_loopback_ip = robj
+            .get("dedicatedLoopbackIp")
+            .and_then(Value::as_str)
+            .map(str::to_string);
         let key = input.name.trim().to_ascii_lowercase();
         if let Some(existing_id) = existing.get(&key) {
             if update_existing && rdp_store.save_profile(Some(existing_id), input).is_ok() {

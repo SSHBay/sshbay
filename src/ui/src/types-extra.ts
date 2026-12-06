@@ -293,6 +293,8 @@ export interface RdpProfile {
   targetHost: string;
   targetPort: number;
   localPort: number;
+  useDedicatedLoopback?: boolean;
+  dedicatedLoopbackIp?: string | null;
   username: string | null;
   domain: string | null;
   screenMode: "windowed" | "fullscreen" | "multimon" | string;
@@ -325,6 +327,7 @@ export interface RdpProfileInput {
   targetHost: string;
   targetPort: number;
   localPort: number;
+  useDedicatedLoopback?: boolean;
   username: string | null;
   domain: string | null;
   screenMode: "windowed" | "fullscreen" | "multimon";

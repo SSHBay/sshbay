@@ -233,6 +233,7 @@ pub fn handle_dependent_rdp_on_server_delete(
                     "UPDATE rdp_profiles SET bastion_server_id = NULL, local_port = 0, updated_at = ?1 WHERE id = ?2",
                     params![now, &rdp_id],
                 )?;
+                crate::rdp_credman::clear_rdp_loopback_on(conn, &rdp_id)?;
                 // A loopback target left without its bastion stays blocked by the launch guard.
                 let new_hash = compute_rdp_target_hash_on(conn, &host, u16::try_from(port).unwrap_or(3389), None)?;
                 if let Some((tid, aid)) = conn
@@ -269,6 +270,7 @@ pub fn handle_dependent_rdp_on_server_delete(
                     touched_assets.push(aid);
                 }
                 conn.execute("DELETE FROM rdp_profiles WHERE id = ?1", params![&rdp_id])?;
+                crate::rdp_credman::clear_rdp_loopback_on(conn, &rdp_id)?;
                 ids.push(rdp_id);
             }
             for aid in touched_assets {

@@ -1,10 +1,10 @@
 /** Section builders & resolution presets for the shared 5-page Royal-TS-style RDP modal. */
 
-import { api, errMsg } from "../app-actions";
-import { el, icon } from "../dom";
+import { el } from "../dom";
 import { t } from "../i18n";
 import { checkboxWithHelp, fieldWithHelp } from "../info-popover";
 import type { IdentityProfile, LiveServerSnapshot, RdpProfile, RdpProfileInput } from "../types";
+import { renderRdpCredmanGuide } from "./rdp-credman-guide";
 
 export const RDP_RES_PRESETS: { value: string; label: string; width: number; height: number }[] = [
   { value: "640x480", label: "640 x 480 (VGA)", width: 640, height: 480 },
@@ -27,11 +27,14 @@ export const RDP_RES_PRESETS: { value: string; label: string; width: number; hei
 ];
 
 export interface RdpFormDraft {
+  profileId: string | null;
   name: string;
   bastionServerId: string;
   targetHost: string;
   targetPort: number;
   localPort: number;
+  useDedicatedLoopback: boolean;
+  dedicatedLoopbackIp: string | null;
   identityProfileId: string;
   username: string;
   domain: string;
@@ -61,11 +64,14 @@ export function createInitialRdpDraft(editing: RdpProfile | null, scopedServerId
   const defaultBastion = editing ? (editing.bastionServerId ?? "") : (scopedServerId ?? "");
   const autoHost = !editing && defaultBastion !== "";
   return {
+    profileId: editing?.id ?? null,
     name: editing?.name ?? "",
     bastionServerId: defaultBastion,
     targetHost: editing?.targetHost ?? (autoHost ? "127.0.0.1" : ""),
     targetPort: editing?.targetPort ?? 3389,
     localPort: editing?.localPort ?? 0,
+    useDedicatedLoopback: editing?.useDedicatedLoopback ?? false,
+    dedicatedLoopbackIp: editing?.dedicatedLoopbackIp ?? null,
     identityProfileId: editing?.identityProfileId ?? "",
     username: editing?.username ?? "",
     domain: editing?.domain ?? "",
@@ -100,6 +106,7 @@ export function draftToRdpInput(d: RdpFormDraft): RdpProfileInput {
     targetHost: d.targetHost.trim(),
     targetPort: Number(d.targetPort) || 3389,
     localPort: bastion ? (Number(d.localPort) || 0) : 0,
+    useDedicatedLoopback: Boolean(bastion && d.useDedicatedLoopback),
     identityProfileId: d.identityProfileId.trim() || null,
     username: d.username.trim() || null,
     domain: d.domain.trim() || null,
@@ -148,7 +155,7 @@ export function renderConnectionSection(
 
   const portIn = el("input", {
     className: "input", type: "number", min: "1", max: "65535", value: String(d.targetPort),
-    onInput: () => { d.targetPort = Number(portIn.value) || 3389; },
+    onInput: () => { d.targetPort = Number(portIn.value) || 3389; updateCredHint(); },
   }) as HTMLInputElement;
 
   const localPortIn = el("input", {
@@ -172,6 +179,7 @@ export function renderConnectionSection(
     localPortIn.disabled = isDirect;
     if (isDirect) {
       d.localPort = 0;
+      d.useDedicatedLoopback = false;
       localPortIn.value = "0";
       hostIn.placeholder = "Windows host or IP (e.g. 10.0.1.25)";
       if (d.hostAutoFilled && hostIn.value.trim() === "127.0.0.1") {
@@ -192,11 +200,11 @@ export function renderConnectionSection(
 
   const userIn = el("input", {
     className: "input", type: "text", maxLength: 104, value: d.username, placeholder: "e.g. Administrator",
-    onInput: () => { d.username = userIn.value; },
+    onInput: () => { d.username = userIn.value; updateCredHint(); },
   }) as HTMLInputElement;
   const domainIn = el("input", {
     className: "input", type: "text", maxLength: 128, value: d.domain, placeholder: "e.g. CORP",
-    onInput: () => { d.domain = domainIn.value; },
+    onInput: () => { d.domain = domainIn.value; updateCredHint(); },
   }) as HTMLInputElement;
 
   const rdpIds = (Array.isArray(identities) ? identities : []).filter((i) => i.kind === "rdp");
@@ -212,6 +220,7 @@ export function renderConnectionSection(
           if (found.domain && !domainIn.value.trim()) { domainIn.value = found.domain; d.domain = found.domain; }
           if (found.authMode === "restrictedAdmin") d.restrictedAdmin = true;
           if (found.authMode === "smartcard") d.smartcards = true;
+          updateCredHint();
         }
       },
     },
@@ -221,31 +230,13 @@ export function renderConnectionSection(
     ),
   ) as HTMLSelectElement;
 
-  const credStatus = el("div", { className: "muted", style: "font-size:12px;" });
+  const credGuide = renderRdpCredmanGuide(d, (checked) => {
+    d.useDedicatedLoopback = checked;
+  });
   const updateCredHint = (): void => {
-    const termsrv = d.bastionServerId
-      ? (d.localPort > 0 ? `TERMSRV/127.0.0.1 (fixed local port ${d.localPort})` : "TERMSRV/127.0.0.1 (set a fixed local tunnel port first)")
-      : `TERMSRV/${d.targetHost.trim() || "<host>"}`;
-    credStatus.textContent = `${t("rdp.credmanHint")} Target: ${termsrv}`;
+    credGuide.update();
   };
   updateCredHint();
-
-  const credBtn = el(
-    "button",
-    {
-      type: "button",
-      className: "btn sm",
-      onClick: async () => {
-        try {
-          await api.openWindowsCredman();
-        } catch (err) {
-          credStatus.textContent = errMsg(err);
-        }
-      },
-    },
-    icon("external", 13),
-    t("rdp.openCredman"),
-  );
 
   return el(
     "div",
@@ -262,7 +253,7 @@ export function renderConnectionSection(
       fieldWithHelp(t("rdp.fieldUsername"), userIn),
       fieldWithHelp(t("rdp.fieldDomain"), domainIn),
     ),
-    el("div", { className: "banner", style: "flex-direction:column;align-items:flex-start;gap:8px;" }, credStatus, credBtn),
+    credGuide.element,
   );
 }
 

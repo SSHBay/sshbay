@@ -1,0 +1,403 @@
+/* WP-05 Container-Responsive & Ultrawide Layout + WP-06 Collapsible Pinnable Sidebar + WP-07 RDP CredSSP Guide */
+
+/* Container-query root on workspace and modal scrolling containers (size-aware-styling) */
+.main-scroll,
+.detached-body {
+  container-type: inline-size;
+  container-name: workspace;
+}
+
+.modal-body {
+  container-type: inline-size;
+  container-name: modal-body;
+}
+
+/* Adaptive workspace width tiers (data-layout-width on <html>) */
+html[data-layout-width="comfortable"] .main-inner {
+  max-width: 1200px;
+}
+
+html[data-layout-width="wide"] .main-inner,
+html:not([data-layout-width]) .main-inner {
+  max-width: 1680px;
+}
+
+html[data-layout-width="wide"] .main-inner.cmd-workspace,
+html:not([data-layout-width]) .main-inner.cmd-workspace,
+html[data-layout-width="wide"] .main-inner.terminal-workspace,
+html:not([data-layout-width]) .main-inner.terminal-workspace {
+  max-width: 2200px;
+}
+
+html[data-layout-width="full"] .main-inner {
+  max-width: none;
+}
+
+/* Readable prose measure on ultrawide screens */
+.empty-state p,
+.help-body p,
+.settings-meta small,
+.rdp-guide-note {
+  max-width: 72ch;
+}
+
+/* Dynamic heights scaling cleanly across 720p..4K and 100%-200% DPI */
+.cmd-table-wrap {
+  max-height: clamp(260px, calc(100dvh - 300px), 780px);
+}
+
+.terminal-viewport {
+  height: clamp(240px, calc(100dvh - 280px), 860px);
+  min-height: 220px;
+}
+
+.history-svg {
+  max-height: 260px;
+  width: 100%;
+  height: auto;
+}
+
+/* Wide tabbed modals (5/6 tabs) stay unclipped across 125%-200% DPI */
+dialog.modal.modal-wide {
+  width: min(820px, calc(100vw - 24px));
+}
+
+/* Settings sticky jump bar and grid container (base stacked before container-query enhancement) */
+.settings-jumpbar {
+  position: sticky;
+  top: 0;
+  z-index: 12;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 8px 10px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  border-radius: 9px;
+}
+
+.settings-jump-link {
+  display: inline-flex;
+  align-items: center;
+  min-height: 26px;
+  padding: 2px 9px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--ink-secondary);
+  font-size: 12px;
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.settings-jump-link:hover {
+  background: var(--surface-hover);
+  color: var(--ink);
+  border-color: var(--border);
+}
+
+.settings-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.settings-group,
+#schema-backups-card {
+  scroll-margin-top: 64px;
+}
+
+/* Progressive container queries override viewport media queries when supported */
+@supports (container-type: inline-size) {
+  @media (max-width: 1040px) {
+    .cmd-grid {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+  }
+  @media (max-width: 960px) {
+    .kpi-grid {
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+    }
+    .two-col {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+  }
+  @media (max-width: 720px) {
+    .main-scroll .form-grid,
+    .detached-body .form-grid {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+  }
+
+  @container workspace (max-width: 980px) {
+    .cmd-grid {
+      grid-template-columns: 1fr;
+    }
+    .terminal-stage-split {
+      grid-template-columns: 1fr;
+    }
+  }
+
+  @container workspace (max-width: 860px) {
+    .kpi-grid {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+    .two-col {
+      grid-template-columns: 1fr;
+    }
+  }
+
+  @container workspace (max-width: 560px) {
+    .kpi-grid,
+    .form-grid,
+    .main-scroll .form-grid,
+    .detached-body .form-grid {
+      grid-template-columns: 1fr;
+    }
+    .workload-row > summary {
+      grid-template-columns: 1fr auto;
+    }
+  }
+
+  @container modal-body (max-width: 440px) {
+    .form-grid {
+      grid-template-columns: 1fr;
+    }
+  }
+
+  @container workspace (min-width: 1280px) {
+    .settings-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 16px;
+      align-items: start;
+    }
+    .settings-grid > .settings-span-full {
+      grid-column: 1 / -1;
+    }
+  }
+}
+
+/* WP-06: Collapsible & Pinnable Left Navigation Sidebar (248px expanded / 60px icon rail / <900px overlay drawer) */
+.shell {
+  grid-template-columns: var(--sidebar-width, 248px) minmax(0, 1fr);
+  transition: grid-template-columns 0.16s ease-out;
+}
+
+.shell > .workspace {
+  grid-column: 2;
+}
+
+.sidebar {
+  position: relative;
+  min-width: 0;
+}
+
+.brand-controls {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.nav-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Collapsed icon rail state (explicitly unpinned OR narrow viewport with closed drawer) */
+html[data-sidebar-effective="rail"] .shell {
+  --sidebar-width: 60px;
+}
+
+html[data-sidebar-effective="rail"] .sidebar {
+  padding: 12px 6px;
+  align-items: center;
+}
+
+html[data-sidebar-effective="rail"] .sidebar nav,
+html[data-sidebar-effective="rail"] .sidebar .nav-section,
+html[data-sidebar-effective="rail"] .sidebar .sidebar-footer {
+  width: 100%;
+  align-items: center;
+}
+
+html[data-sidebar-effective="rail"] .brand-row {
+  flex-direction: column;
+  gap: 6px;
+  padding: 2px 0 8px;
+  width: 100%;
+}
+
+html[data-sidebar-effective="rail"] .brand-name,
+html[data-sidebar-effective="rail"] .mode-tag,
+html[data-sidebar-effective="rail"] .nav-heading-text,
+html[data-sidebar-effective="rail"] .nav-switcher,
+html[data-sidebar-effective="rail"] .nav-collapse-btn,
+html[data-sidebar-effective="rail"] .footer-local-label,
+html[data-sidebar-effective="rail"] .nav-btn .spacer {
+  display: none;
+}
+
+html[data-sidebar-effective="rail"] .nav-heading {
+  justify-content: center;
+  padding: 2px 0;
+}
+
+html[data-sidebar-effective="rail"] .nav-btn {
+  position: relative;
+  justify-content: center;
+  width: 44px;
+  height: 36px;
+  padding: 0;
+}
+
+/* Keep accessible names in DOM via sr-only rules so screen readers and tests always resolve them */
+html[data-sidebar-effective="rail"] .nav-btn .nav-label {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.rail-status-dot {
+  display: none;
+  position: absolute;
+  top: 6px;
+  inset-inline-end: 6px;
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--ok);
+}
+
+html[data-sidebar-effective="rail"] .nav-btn .nav-badge {
+  position: absolute;
+  top: 2px;
+  inset-inline-end: 2px;
+  padding: 0 4px;
+  font-size: 9.5px;
+  line-height: 1.3;
+  min-width: 14px;
+  text-align: center;
+}
+
+html[data-sidebar-effective="rail"] .nav-btn .nav-badge-text,
+html[data-sidebar-effective="rail"] .nav-btn .pill {
+  display: none;
+}
+
+html[data-sidebar-effective="rail"] .nav-btn .rail-status-dot {
+  display: block;
+}
+
+html[data-sidebar-effective="rail"] .footer-row {
+  justify-content: center;
+  padding: 4px 0 0;
+}
+
+/* Narrow viewport (<900px) always uses 60px rail track in the grid (never collapses to stacked top sidebar) */
+@media (max-width: 899px) {
+  .shell {
+    grid-template-columns: 60px minmax(0, 1fr) !important;
+    height: 100dvh !important;
+    overflow: hidden !important;
+  }
+  .sidebar {
+    border-inline-end: 1px solid var(--border) !important;
+    border-bottom: 0 !important;
+  }
+  .workspace {
+    grid-column: 2;
+    height: 100dvh !important;
+    overflow: hidden !important;
+  }
+}
+
+/* Narrow modal overlay drawer (when user expands sidebar below 900px; data-sidebar-effective is "drawer", not "rail") */
+html[data-sidebar-drawer="open"] .sidebar {
+  position: fixed;
+  inset-block: 0;
+  inset-inline-start: 0;
+  width: min(260px, calc(100vw - 48px));
+  z-index: 46;
+  box-shadow: var(--shadow);
+}
+
+.sidebar-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 44;
+  background: rgba(4, 7, 12, 0.56);
+}
+
+/* WCAG 1.4.13 Hoverable, Dismissible, Persistent Rail Tooltip */
+.rail-tooltip {
+  position: fixed;
+  z-index: 55;
+  max-width: min(260px, calc(100vw - 80px));
+  overflow: hidden;
+  text-overflow: ellipsis;
+  padding: 5px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-elevated);
+  color: var(--ink);
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  box-shadow: var(--shadow);
+  pointer-events: auto;
+}
+
+/* WP-07: Guided RDP CredSSP & Windows Credential Manager panel */
+.rdp-guide {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: 9px;
+  border: 1px solid var(--border);
+  background: var(--surface-subtle);
+}
+
+.rdp-guide-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 8px 12px;
+}
+
+.rdp-copy-box {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 9px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--code-bg);
+  font-family: var(--mono);
+  font-size: 12px;
+}
+
+.rdp-trouble {
+  border-top: 1px solid var(--border);
+  padding-top: 8px;
+  font-size: 12.5px;
+}
+
+.rdp-trouble > summary {
+  font-weight: 600;
+  color: var(--ink-secondary);
+}
+
+.rdp-trouble-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 8px;
+  color: var(--ink-secondary);
+}

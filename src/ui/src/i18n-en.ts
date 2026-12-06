@@ -1,6 +1,7 @@
 import { EN_B2_STRINGS } from "./i18n-en-b2";
 import { EN_B3A_STRINGS } from "./i18n-en-b3a";
 import { EN_B3B_STRINGS } from "./i18n-en-b3b";
+import { EN_B567_STRINGS } from "./i18n-en-b567";
 import { EN_WAVE2_STRINGS } from "./i18n-en-wave2";
 import { EN_WAVE3_STRINGS } from "./i18n-en-wave3";
 import { EN_WP1B_STRINGS } from "./i18n-en-wp1b";
@@ -161,4 +162,5 @@ export const EN_STRINGS: Record<string, string> = {
   ...EN_B2_STRINGS,
   ...EN_B3A_STRINGS,
   ...EN_B3B_STRINGS,
+  ...EN_B567_STRINGS,
 };
