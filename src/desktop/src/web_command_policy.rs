@@ -63,6 +63,9 @@ const WEB_ALLOWED_COMMANDS: &[&str] = &[
     "list_identity_profiles", "save_identity_profile", "delete_identity_profile",
     "set_server_ssh_options", "export_snippets_catalog", "import_snippets_catalog",
     "export_rdp_catalog", "get_ssh_client_kex_info", "import_rdp_catalog",
+    // commands_ux.rs
+    "get_server_auth_modes", "set_server_auth_mode",
+    "get_server_transfer_protocols", "set_server_transfer_protocol",
 ];
 
 /// Explicit Web Access decision for a core command, or `None` when the core does not dispatch it.
@@ -95,12 +98,13 @@ mod tests {
     use std::collections::HashSet;
     use std::sync::Arc;
 
-    const DISPATCHER_SOURCES: [(&str, &str); 7] = [
+    const DISPATCHER_SOURCES: [(&str, &str); 8] = [
         ("commands.rs", include_str!("commands.rs")),
         ("commands_assets.rs", include_str!("commands_assets.rs")),
         ("commands_commander.rs", include_str!("commands_commander.rs")),
         ("commands_extra.rs", include_str!("commands_extra.rs")),
         ("commands_tools.rs", include_str!("commands_tools.rs")),
+        ("commands_ux.rs", include_str!("commands_ux.rs")),
         ("commands_wave2.rs", include_str!("commands_wave2.rs")),
         ("commands_wave3.rs", include_str!("commands_wave3.rs")),
     ];

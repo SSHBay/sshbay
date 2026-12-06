@@ -6,6 +6,7 @@ import { loadAssetsStateOp, loadSchemaBackupsOp } from "./asset-ops";
 import { renderSidebar, renderTopbar, type ThemePref, type ViewId } from "./chrome";
 import { setTimezonePref } from "./dom";
 import { hydrateCustomLocalesFromMap, setLocale } from "./i18n";
+import { parseThemePref } from "./layout-prefs";
 import { loadRdpStateOp } from "./rdp-ops";
 import type { CommandSnippet, LiveServerSnapshot, ServerProfile } from "./types";
 import type { UiExtensionHost } from "./ui-extensions";
@@ -106,7 +107,8 @@ export async function loadAppSettings(ctx: RouterContext): Promise<void> {
     setTimezonePref(ui.value.timezone);
     if (ui.value.customLocales) hydrateCustomLocalesFromMap(ui.value.customLocales);
     if (ui.value.locale) ctx.locale = setLocale(ui.value.locale);
-    if (ui.value.theme) ctx.theme = ui.value.theme;
+    const hydratedTheme = ui.value.themeExplicit === false ? null : parseThemePref(ui.value.theme);
+    if (hydratedTheme) ctx.theme = hydratedTheme;
     if (typeof ui.value.terminalFontSize === "number") ctx.terminalFontSize = ui.value.terminalFontSize;
     if (typeof ui.value.preferProgramFilesOpenSsh === "boolean") {
       ctx.preferProgramFilesOpenSsh = ui.value.preferProgramFilesOpenSsh;

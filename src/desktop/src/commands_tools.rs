@@ -332,7 +332,9 @@ pub async fn dispatch_tools(state: Arc<AppState>, cmd: &str, args: Value) -> Opt
 fn read_ui_prefs_json(db_path: &std::path::Path) -> AppResult<Value> {
     let tz = storage_v3::get_meta_string(db_path, "ui_timezone")?.unwrap_or_else(|| "local".into());
     let locale = storage_v3::get_meta_string(db_path, "ui_locale")?.unwrap_or_else(|| "en".into());
-    let theme = storage_v3::get_meta_string(db_path, "ui_theme")?.unwrap_or_else(|| "dark".into());
+    let theme_raw = storage_v3::get_meta_string(db_path, "ui_theme")?;
+    let theme_explicit = theme_raw.is_some();
+    let theme = theme_raw.unwrap_or_else(|| "dark".into());
     let term_font = storage_v3::get_meta_string(db_path, "ui_terminal_font_size")?
         .and_then(|v| v.parse::<u16>().ok())
         .unwrap_or(13);
@@ -349,6 +351,7 @@ fn read_ui_prefs_json(db_path: &std::path::Path) -> AppResult<Value> {
         "timezone": tz,
         "locale": locale,
         "theme": theme,
+        "themeExplicit": theme_explicit,
         "terminalFontSize": term_font,
         "commanderHotlist": hotlist,
         "customLocales": custom_locales,

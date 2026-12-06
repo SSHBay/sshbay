@@ -2,10 +2,14 @@ import { api, errMsg } from "./app-actions";
 import { handleTransferProgress, initCommanderIfNeeded, type CommanderHost } from "./commander-ops";
 import { createInitialCommanderState, type TransferInfo } from "./commander-types";
 import { parseDetachedParams, type DetachedWindowParams } from "./detached-pane";
+import { initDndBridge } from "./dnd-bridge";
 import { brandMark, el, isProductionTag, setTimezonePref, statusPill } from "./dom";
 import { createNotice, renderNoticeBanner, runErrorGuidanceAction, type NoticeState } from "./error-guidance";
+import { captureRenderSnapshot, restoreRenderSnapshot } from "./focus-restore";
 import { loadStoredLocale, setLocale, t } from "./i18n";
 import { initTransport, subscribeEvents } from "./ipc";
+import { hydrateLayoutPrefs, loadStoredThemePref, loadStoredTimezonePref, parseThemePref } from "./layout-prefs";
+import { installShortcutManager } from "./shortcuts";
 import type { HostDiagnostics, RdpProfile, RdpSessionInfo, ServerDetailPayload, TunnelInfo, TunnelPreset } from "./types";
 import { renderFilesView } from "./views/files";
 import { openHelpModal } from "./views/help-panel";
@@ -20,7 +24,6 @@ import { renderNetworkView } from "./views/network";
 import { createInitialProcessState } from "./views/processes-panel";
 import { renderRdpWorkspaceCard } from "./views/rdp-panel";
 import { TerminalController } from "./views/terminal";
-import { isTerminalSearchShortcut } from "./views/terminal-toolbar";
 
 export async function startDetachedApp(root: HTMLElement): Promise<void> {
   const params = parseDetachedParams();
@@ -29,12 +32,26 @@ export async function startDetachedApp(root: HTMLElement): Promise<void> {
     return;
   }
 
-  const themePref = localStorage.getItem("sshbay_theme") || "dark";
-  const resolved = themePref === "system"
-    ? window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark"
-    : themePref;
-  document.documentElement.setAttribute("data-theme", resolved);
-  setTimezonePref(localStorage.getItem("sshbay_tz") === "utc" ? "utc" : "local");
+  let activeThemePref = loadStoredThemePref();
+  const applyDetachedTheme = (pref: "dark" | "light" | "system") => {
+    activeThemePref = pref;
+    const resolvedTheme = pref === "system"
+      ? window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark"
+      : pref;
+    document.documentElement.setAttribute("data-theme", resolvedTheme);
+  };
+  applyDetachedTheme(activeThemePref);
+  window.matchMedia("(prefers-color-scheme: light)").addEventListener("change", () => {
+    if (activeThemePref === "system") applyDetachedTheme("system");
+  });
+  window.addEventListener("storage", (ev) => {
+    if (ev.key === "sshbay_theme") {
+      const next = parseThemePref(ev.newValue);
+      if (next) applyDetachedTheme(next);
+    }
+  });
+  hydrateLayoutPrefs();
+  setTimezonePref(loadStoredTimezonePref());
   loadStoredLocale();
 
   const { authenticated } = initTransport();
@@ -114,19 +131,11 @@ export async function startDetachedApp(root: HTMLElement): Promise<void> {
   const bodyWrap = el("main", { className: "detached-body", id: "main" }, noticeSlot, bodySlot, params.pane === "terminal" ? termCtrl.element() : null);
   root.replaceChildren(el("div", { className: "detached-shell" }, topbar, bodyWrap));
 
-  if (params.pane === "terminal") {
-    window.addEventListener(
-      "keydown",
-      (ev) => {
-        if (isTerminalSearchShortcut(ev)) {
-          ev.preventDefault();
-          ev.stopPropagation();
-          termCtrl.toggleSearch();
-        }
-      },
-      true,
-    );
-  }
+  initDndBridge();
+  installShortcutManager({
+    isTerminalActive: () => params.pane === "terminal" && !termCtrl.element().hidden,
+    onToggleTerminalSearch: () => termCtrl.toggleSearch(),
+  });
 
   const renderTopbar = () => {
     const snap = detail?.snapshot ?? null;
@@ -187,7 +196,9 @@ export async function startDetachedApp(root: HTMLElement): Promise<void> {
           flash("ok", `Downloaded ${res.savedPath} (SHA-256 ${res.sha256.slice(0, 12)}).`);
         },
       };
+      const renderSnap = captureRenderSnapshot(bodySlot);
       bodySlot.replaceChildren(renderFilesView(host));
+      restoreRenderSnapshot(bodySlot, renderSnap);
       return;
     }
     if (params.pane === "network") {
@@ -316,6 +327,8 @@ export async function startDetachedApp(root: HTMLElement): Promise<void> {
     if (ui.status === "fulfilled") {
       setTimezonePref(ui.value.timezone);
       if (ui.value.locale) setLocale(ui.value.locale);
+      const hydrated = ui.value.themeExplicit === false ? null : parseThemePref(ui.value.theme);
+      if (hydrated) applyDetachedTheme(hydrated);
     }
     if (params.pane === "terminal") {
       termCtrl.updateSnippets(await api.listSnippets().catch(() => []));

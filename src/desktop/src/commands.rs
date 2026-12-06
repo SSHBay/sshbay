@@ -62,6 +62,9 @@ pub async fn dispatch_command_with_origin(
     if let Some(res) = crate::commands_wave3::dispatch_wave3(state.clone(), cmd, args.clone()).await {
         return res;
     }
+    if let Some(res) = crate::commands_ux::dispatch_ux(state.clone(), cmd, args.clone()).await {
+        return res;
+    }
     match cmd {
         "list_ssh_aliases" => {
             let list = tokio::task::spawn_blocking(list_ssh_config_aliases)

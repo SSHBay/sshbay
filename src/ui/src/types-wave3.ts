@@ -2,6 +2,14 @@ export * from "./types-assets";
 
 export type CloseOnExitPolicy = "always" | "cleanOnly" | "keep";
 
+export type SshAuthMode = "auto" | "publicKey" | "agent" | "password" | "keyboardInteractive";
+
+export type TransferProtocolPref = "autoSftp" | "sftpOnly" | "legacyScp";
+
+export type LayoutWidthMode = "comfortable" | "wide" | "full";
+
+export type SidebarMode = "pinned" | "collapsed";
+
 export interface ServerSshOptions {
   closeOnExit: CloseOnExitPolicy;
   keepaliveInterval: number;
@@ -122,6 +130,7 @@ export interface UiPrefsPayload {
   timezone: "local" | "utc";
   locale: string;
   theme?: "dark" | "light" | "system";
+  themeExplicit?: boolean;
   terminalFontSize?: number;
   preferProgramFilesOpenSsh?: boolean;
   commanderHotlist?: { label: string; path: string }[];
