@@ -1,12 +1,17 @@
 //! ProxyJump (-J) validation, OpenSSH target resolution diagnostics, and ssh-agent checks.
 
 use crate::error::{AppError, AppResult};
-use crate::ssh::{acquire_pinned_known_hosts, is_valid_host, resolve_alias, resolve_binding, ssh_executable, SshAliasBinding};
+use crate::ssh::{is_valid_host, resolve_alias, resolve_binding, ssh_executable, SshAliasBinding};
+use crate::ssh_auth::SshAuthMode;
 use crate::ssh_discovery::{discover_ssh_config_hosts, validate_direct_config, DirectSshConfig};
+use crate::ssh_error_classify::classify_ssh_stderr;
+use crate::ssh_hostkey::collect_revoked_fingerprints;
 use crate::ssh_kex::{classify_connection_kex, probe_client_kex_capabilities, SshKexDiagnostic};
 use crate::ssh_kex_target::connection_kex;
 use crate::ssh_os_probe::probe_ssh_os;
-use crate::ssh_proxyjump::find_known_host_lines_for_endpoint;
+use crate::ssh_trust_store::{
+    acquire_known_endpoint_lease, all_known_hosts_for_binding, inspect_endpoint_trust,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::path::Path;
@@ -30,6 +35,10 @@ pub struct SshConnectionDiagnostic {
     pub ubuntu_supported: bool,
     pub detail: String,
     pub remediation: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remediation_command: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_code: Option<String>,
     pub kex: SshKexDiagnostic,
 }
 
@@ -90,6 +99,15 @@ pub async fn test_connection_spec(
     alias: &str,
     direct: Option<DirectSshConfig>,
 ) -> AppResult<SshConnectionDiagnostic> {
+    test_connection_spec_with_mode(data_dir, alias, direct, SshAuthMode::Auto).await
+}
+
+pub async fn test_connection_spec_with_mode(
+    data_dir: &Path,
+    alias: &str,
+    direct: Option<DirectSshConfig>,
+    auth_mode: SshAuthMode,
+) -> AppResult<SshConnectionDiagnostic> {
     let ssh_bin = ssh_executable()?;
     let client_kex = probe_client_kex_capabilities(&ssh_bin).await;
     let (agent_available, agent_key_count) = probe_ssh_agent().await;
@@ -107,16 +125,50 @@ pub async fn test_connection_spec(
                 jump_hops: vec![],
                 identity_override: None,
                 user_override: None,
+                host_key_alias: None,
             })
             .await?
         }
         None => resolve_alias(alias).await?,
     };
 
-    let (known_status, pinned_fp) = inspect_known_hosts(&binding)?;
-    let lease = match pinned_fp.as_deref() {
-        Some(fp) => Some(acquire_pinned_known_hosts(data_dir, &binding, fp)?),
-        None => None,
+    let target_cli = if binding.direct.is_some() {
+        let host_fmt = if binding.host.contains(':') && !binding.host.starts_with('[') {
+            format!("[{}]", binding.host)
+        } else {
+            binding.host.clone()
+        };
+        if binding.port != 22 {
+            format!("{}@{}:{}", binding.account, host_fmt, binding.port)
+        } else {
+            format!("{}@{}", binding.account, host_fmt)
+        }
+    } else {
+        binding.alias.clone()
+    };
+    let cli_cmd = if binding.direct.is_some() && binding.port != 22 {
+        format!("ssh -p {} {}@{}", binding.port, binding.account, binding.host)
+    } else if binding.direct.is_some() {
+        format!("ssh {}@{}", binding.account, binding.host)
+    } else {
+        format!("ssh {}", binding.alias)
+    };
+
+    let (known_status, ca_trusted, pinned_fps) = inspect_known_hosts(data_dir, &binding)?;
+    if known_status == "revoked" {
+        return Ok(revoked_diag(
+            &binding, None, agent_available, agent_key_count, &client_kex,
+            "This server's host key is marked @revoked in known_hosts. SSHBay blocked the connection.".into(),
+        ));
+    }
+
+    let (lease, lease_err_msg) = match acquire_known_endpoint_lease(data_dir, &binding) {
+        Ok((l, _, _)) => (Some(l), None),
+        Err(e) if e.code == "hostKeyMissing" => (None, Some(e.message)),
+        Err(e) if e.code == "hostKeyRevoked" => {
+            return Ok(revoked_diag(&binding, None, agent_available, agent_key_count, &client_kex, e.message));
+        }
+        Err(e) => return Err(e),
     };
 
     if lease.is_none() {
@@ -125,76 +177,133 @@ pub async fn test_connection_spec(
             reachable: false,
             latency_ms: None,
             resolved_account: Some(binding.account.clone()),
-            resolved_endpoint: Some(endpoint.clone()),
-            known_hosts_status: known_status,
+            resolved_endpoint: Some(endpoint),
+            known_hosts_status: if known_status == "pinned" { "missing".into() } else { known_status },
             agent_available,
             agent_key_count,
             detected_os_family: None,
             distro_id: None,
             distro_pretty: None,
             ubuntu_supported: false,
-            detail: "Host key is not pinned in ~/.ssh/known_hosts yet.".into(),
-            remediation: Some(format!(
-                "Run OpenSSH once in your terminal to verify and pin the fingerprint: ssh {}",
-                if binding.direct.is_some() { format!("-p {} {}@{}", binding.port, binding.account, binding.host) } else { binding.alias.clone() }
-            )),
+            detail: lease_err_msg.unwrap_or_else(|| "Host key is not pinned in ~/.ssh/known_hosts or SSHBay's trust store yet.".into()),
+            remediation: Some("Use 'Verify & pin host key' below or verify the SHA-256 fingerprint once with OpenSSH.".into()),
+            remediation_command: Some(cli_cmd),
+            error_code: Some("hostKeyMissing".into()),
             kex: classify_connection_kex(&client_kex, None),
         });
     }
 
+    let revoked_fps = collect_revoked_fingerprints(&all_known_hosts_for_binding(data_dir, &binding));
     let started = Instant::now();
     let out = probe_ssh_os(&binding, lease.as_ref().map(|l| l.path.as_path())).await;
     let latency_ms = Some(started.elapsed().as_millis() as u64);
     match out {
-        Ok(res) if res.authenticated && pinned_fp.is_some() && res.host_key == pinned_fp => {
-            let ubuntu = res.os_family == "linux" && res.os_distro.as_deref() == Some("ubuntu");
-            let kex = connection_kex(&client_kex, Some(&res.stderr), pinned_fp.as_deref());
-            let detail = if res.os_family == "linux" {
-                "Verified OpenSSH batch authentication and pinned host identity succeeded.".into()
-            } else {
-                format!(
-                    "Verified OpenSSH authentication succeeded on {} (Terminal, Tunnels, and Bastion supported; Linux collectors are skipped).",
-                    res.os_family
-                )
-            };
-            Ok(SshConnectionDiagnostic {
-                reachable: true,
-                latency_ms,
-                resolved_account: Some(binding.account.clone()),
-                resolved_endpoint: Some(binding.endpoint()),
-                known_hosts_status: "pinned".into(),
-                agent_available,
-                agent_key_count,
-                detected_os_family: Some(res.os_family),
-                distro_id: res.os_distro,
-                distro_pretty: res.distro_pretty,
-                ubuntu_supported: ubuntu,
-                detail,
-                remediation: None,
-                kex,
-            })
-        }
         Ok(res) => {
-            let kex = connection_kex(&client_kex, Some(&res.stderr), pinned_fp.as_deref());
-            let detail = if res.authenticated && res.host_key != pinned_fp {
-                "Verified OpenSSH host key did not match the pinned fingerprint in known_hosts.".into()
+            if res.host_key.as_ref().is_some_and(|hk| revoked_fps.contains(hk)) {
+                return Ok(revoked_diag(
+                    &binding, latency_ms, agent_available, agent_key_count, &client_kex,
+                    "The presented SSH host key is marked @revoked in known_hosts. SSHBay blocked the connection.".into(),
+                ));
+            }
+            let matched_fp = res
+                .host_key
+                .as_ref()
+                .filter(|hk| pinned_fps.iter().any(|p| p == *hk))
+                .cloned();
+            let host_key_ok = if ca_trusted {
+                res.host_key.is_some()
             } else {
-                format!("OpenSSH exited with code {} during key authentication.", res.exit_code)
+                matched_fp.is_some()
+            };
+            if res.authenticated && host_key_ok {
+                let ubuntu = res.os_family == "linux" && res.os_distro.as_deref() == Some("ubuntu");
+                let kex = connection_kex(
+                    &client_kex,
+                    Some(&res.stderr),
+                    matched_fp.as_deref().or(res.host_key.as_deref()),
+                );
+                let detail = if res.os_family == "linux" {
+                    "Verified OpenSSH batch authentication and pinned host identity succeeded.".into()
+                } else {
+                    format!(
+                        "Verified OpenSSH authentication succeeded on {} (Terminal, Tunnels, and Bastion supported; Linux collectors are skipped).",
+                        res.os_family
+                    )
+                };
+                return Ok(SshConnectionDiagnostic {
+                    reachable: true,
+                    latency_ms,
+                    resolved_account: Some(binding.account.clone()),
+                    resolved_endpoint: Some(binding.endpoint()),
+                    known_hosts_status: "pinned".into(),
+                    agent_available,
+                    agent_key_count,
+                    detected_os_family: Some(res.os_family),
+                    distro_id: res.os_distro,
+                    distro_pretty: res.distro_pretty,
+                    ubuntu_supported: ubuntu,
+                    detail,
+                    remediation: None,
+                    remediation_command: None,
+                    error_code: None,
+                    kex,
+                });
+            }
+            let kex = connection_kex(
+                &client_kex,
+                Some(&res.stderr),
+                matched_fp.as_deref().or_else(|| pinned_fps.first().map(String::as_str)),
+            );
+            if res.authenticated && !host_key_ok {
+                return Ok(SshConnectionDiagnostic {
+                    reachable: false,
+                    latency_ms,
+                    resolved_account: Some(binding.account.clone()),
+                    resolved_endpoint: Some(binding.endpoint()),
+                    known_hosts_status: "mismatch".into(),
+                    agent_available,
+                    agent_key_count,
+                    detected_os_family: None,
+                    distro_id: None,
+                    distro_pretty: None,
+                    ubuntu_supported: false,
+                    detail: "Verified OpenSSH host key did not match any pinned fingerprint on record.".into(),
+                    remediation: Some("Verify the new SHA-256 fingerprint out of band before rotating the pinned host key.".into()),
+                    remediation_command: None,
+                    error_code: Some("hostKeyMismatch".into()),
+                    kex,
+                });
+            }
+            let classified = classify_ssh_stderr(
+                &res.stderr,
+                res.exit_code,
+                auth_mode,
+                binding.proxy_jump.is_some(),
+                Some(&target_cli),
+            );
+            let next_kh = if classified.code == "hostKeyMismatch" {
+                "mismatch".into()
+            } else if classified.code == "hostKeyRevoked" {
+                "revoked".into()
+            } else {
+                known_status
             };
             Ok(SshConnectionDiagnostic {
                 reachable: false,
                 latency_ms,
                 resolved_account: Some(binding.account.clone()),
                 resolved_endpoint: Some(binding.endpoint()),
-                known_hosts_status: known_status,
+                known_hosts_status: next_kh,
                 agent_available,
                 agent_key_count,
                 detected_os_family: None,
                 distro_id: None,
                 distro_pretty: None,
                 ubuntu_supported: false,
-                detail,
-                remediation: Some("Verify ssh-agent has your key loaded or specify an IdentityFile (-i), and verify jump host reachability.".into()),
+                detail: classified.detail,
+                remediation: Some(classified.remediation),
+                remediation_command: classified.remediation_command,
+                error_code: Some(classified.code),
                 kex,
             })
         }
@@ -212,8 +321,38 @@ pub async fn test_connection_spec(
             ubuntu_supported: false,
             detail: err.message,
             remediation: Some("Verify host reachability, firewall rules, ProxyJump hop, and known_hosts key pinning.".into()),
+            remediation_command: None,
+            error_code: Some(err.code),
             kex: classify_connection_kex(&client_kex, None),
         }),
+    }
+}
+
+fn revoked_diag(
+    binding: &SshAliasBinding,
+    latency_ms: Option<u64>,
+    agent_available: bool,
+    agent_key_count: usize,
+    client_kex: &crate::ssh_kex::ClientKexCapabilities,
+    detail: String,
+) -> SshConnectionDiagnostic {
+    SshConnectionDiagnostic {
+        reachable: false,
+        latency_ms,
+        resolved_account: Some(binding.account.clone()),
+        resolved_endpoint: Some(binding.endpoint()),
+        known_hosts_status: "revoked".into(),
+        agent_available,
+        agent_key_count,
+        detected_os_family: None,
+        distro_id: None,
+        distro_pretty: None,
+        ubuntu_supported: false,
+        detail,
+        remediation: Some("Confirm the host key rotation out of band with the server administrator before updating known_hosts.".into()),
+        remediation_command: None,
+        error_code: Some("hostKeyRevoked".into()),
+        kex: classify_connection_kex(client_kex, None),
     }
 }
 
@@ -240,7 +379,11 @@ async fn probe_ssh_agent() -> (bool, usize) {
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .kill_on_drop(true);
+        .kill_on_drop(true)
+        .env_remove("SSH_ASKPASS")
+        .env_remove("SSH_SK_PROVIDER")
+        .env_remove("OPENSSH_STDIO_MODE")
+        .env("SSH_ASKPASS_REQUIRE", "never");
     #[cfg(windows)]
     {
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -261,18 +404,21 @@ async fn probe_ssh_agent() -> (bool, usize) {
     (out.status.success() || count > 0 || text.contains("no identities"), count)
 }
 
-fn inspect_known_hosts(binding: &SshAliasBinding) -> AppResult<(String, Option<String>)> {
-    let (_lines, fp) = find_known_host_lines_for_endpoint(&binding.known_hosts, &binding.host, binding.port)?;
-    if fp.is_some() {
-        return Ok(("pinned".into(), fp));
+fn inspect_known_hosts(data_dir: &Path, binding: &SshAliasBinding) -> AppResult<(String, bool, Vec<String>)> {
+    let state = inspect_endpoint_trust(data_dir, None, binding)?;
+    if state.status == "revoked" {
+        return Ok(("revoked".into(), false, vec![]));
+    }
+    if state.status == "pinned" {
+        return Ok(("pinned".into(), state.ca_trusted, state.fingerprints));
     }
     if binding.direct.is_none() {
         let discovered = discover_ssh_config_hosts(&HashSet::new());
         if let Some(found) = discovered.into_iter().find(|d| d.alias.eq_ignore_ascii_case(&binding.alias)) {
-            return Ok((found.host_key_status, None));
+            return Ok((found.host_key_status, false, vec![]));
         }
     }
-    Ok(("missing".into(), None))
+    Ok(("missing".into(), false, vec![]))
 }
 
 #[cfg(test)]

@@ -26,6 +26,8 @@ export interface TerminalControllerCallbacks {
   onFontSizeChange?: (size: number) => void;
   onEnableShell: () => Promise<void>;
   onOpenAccess: () => void;
+  onAuthorizeKey?: (session: TerminalSessionInfo) => void;
+  isDesktop?: () => boolean;
   onDetach?: () => void;
   onFlash?: (tone: "ok" | "err" | "warn", text: string, err?: unknown) => void;
   canUpload?: (serverId: string) => boolean;
@@ -302,9 +304,21 @@ export class TerminalController {
     return [this.activeId, sec];
   }
 
+  private hasInteractiveSplitPane(primary: string | null, secondary: string | null): boolean {
+    const pAuth = Boolean(primary && this.mounted.get(primary)?.info.interactiveAuth);
+    const sAuth = Boolean(secondary && this.mounted.get(secondary)?.info.interactiveAuth);
+    return pAuth || sAuth;
+  }
+
   private dispatchWrite(originSessionId: string, data: string): void {
     const [primary, secondary] = this.visibleSplitIds();
-    if (this.broadcastMode && primary && secondary && (originSessionId === primary || originSessionId === secondary)) {
+    if (
+      this.broadcastMode &&
+      primary &&
+      secondary &&
+      !this.hasInteractiveSplitPane(primary, secondary) &&
+      (originSessionId === primary || originSessionId === secondary)
+    ) {
       this.cb.onWrite(primary, data);
       this.cb.onWrite(secondary, data);
       return;
@@ -332,13 +346,15 @@ export class TerminalController {
     }
     const [, secondaryId] = this.visibleSplitIds();
     const isSplit = Boolean(this.splitMode && secondaryId);
-    if (!isSplit) this.broadcastMode = false;
+    const interactiveSplitBlocked = isSplit && this.hasInteractiveSplitPane(this.activeId, secondaryId);
+    if (!isSplit || interactiveSplitBlocked) this.broadcastMode = false;
     this.stageSlot.classList.toggle("terminal-stage-split", isSplit);
 
     let idx = 1;
     for (const [id, entry] of this.mounted) {
       const active = id === this.activeId;
       entry.shell.hidden = !(active || (isSplit && id === secondaryId));
+      const suffix = `${entry.info.interactiveAuth ? ` (${t("term.interactiveBadge")})` : ""}${entry.exited ? " (exited)" : ""}`;
       this.tabsSlot.appendChild(
         el(
           "button",
@@ -348,16 +364,23 @@ export class TerminalController {
             "aria-pressed": active ? "true" : "false",
             onClick: () => this.select(id),
           },
-          `${entry.info.displayName} / ${entry.info.alias} #${idx++}${entry.exited ? " (exited)" : ""}`,
+          `${entry.info.displayName} / ${entry.info.alias} #${idx++}${suffix}`,
         ),
       );
     }
 
     if (this.mounted.size > 0 && this.activeId) {
       const cur = this.mounted.get(this.activeId);
-      this.toolsSlot.append(
+      const toolBtns: HTMLElement[] = [
         el("button", { type: "button", className: "btn sm", onClick: () => this.searchStrip.toggle() }, icon("search", 13), t("terminal.search")),
         el("button", { type: "button", className: "btn sm", onClick: () => { if (cur) exportTerminalTranscript(cur.term, cur.info.alias); } }, t("terminal.exportLog")),
+      ];
+      if (cur && !cur.exited && this.cb.onAuthorizeKey && (!this.cb.isDesktop || this.cb.isDesktop())) {
+        toolBtns.push(
+          el("button", { type: "button", className: "btn sm", onClick: () => this.cb.onAuthorizeKey?.(cur.info) }, icon("key", 13), t("term.authorizeKeyBtn")),
+        );
+      }
+      toolBtns.push(
         el("button", {
           type: "button",
           className: "btn sm",
@@ -376,17 +399,27 @@ export class TerminalController {
           },
         }, isSplit ? t("terminal.singlePane") : t("terminal.splitView")),
       );
+      this.toolsSlot.append(...toolBtns);
       if (isSplit) {
         this.toolsSlot.append(
           el("button", {
             type: "button",
             className: this.broadcastMode ? "btn danger sm" : "btn sm",
+            disabled: interactiveSplitBlocked,
             "aria-pressed": this.broadcastMode ? "true" : "false",
-            onClick: () => { this.broadcastMode = !this.broadcastMode; this.syncVisibility(); },
+            onClick: () => {
+              if (interactiveSplitBlocked) return;
+              this.broadcastMode = !this.broadcastMode;
+              this.syncVisibility();
+            },
           }, this.broadcastMode ? t("term.broadcastOn") : t("term.broadcastOff")),
         );
       }
-      if (isSplit && this.broadcastMode && secondaryId) {
+      if (interactiveSplitBlocked) {
+        this.broadcastSlot.appendChild(
+          el("div", { className: "banner warn", role: "status" }, t("term.broadcastBlockedInteractive")),
+        );
+      } else if (isSplit && this.broadcastMode && secondaryId) {
         const pProd = Boolean(cur && isProductionTag(this.serverTags[cur.info.serverId]));
         const sEntry = this.mounted.get(secondaryId);
         const sProd = Boolean(sEntry && isProductionTag(this.serverTags[sEntry.info.serverId]));

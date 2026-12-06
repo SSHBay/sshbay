@@ -136,3 +136,59 @@ export interface UiPrefsPayload {
   commanderHotlist?: { label: string; path: string }[];
   customLocales?: Record<string, unknown>;
 }
+
+export type HostKeyVerificationMethod = "independent" | "tofu";
+
+export interface HostKeyProbeResult {
+  status: "unknown" | "pinned" | "mismatch" | "revoked" | string;
+  endpoint: string;
+  hostKeyAlias?: string | null;
+  lookupHost: string;
+  lookupPort: number;
+  keyType: string;
+  fingerprint: string;
+  knownHostLine: string;
+  existingFingerprints: string[];
+  verificationMethod?: HostKeyVerificationMethod | string | null;
+}
+
+export interface PinHostKeyResult {
+  pinned: boolean;
+  fingerprint: string;
+  verificationMethod: HostKeyVerificationMethod | string;
+  exportedToOpenssh: boolean;
+  lookupKey: string;
+}
+
+export interface RotateHostKeyResult {
+  rotated: boolean;
+  serverId: string;
+  newGeneration: number;
+  fingerprint: string;
+  verificationMethod: HostKeyVerificationMethod | string;
+  updatedOpensshKnownHosts: boolean;
+}
+
+export interface GeneratedSshKey {
+  path: string;
+  pubPath: string;
+  keyType: string;
+  publicKey: string;
+  fingerprint: string;
+}
+
+export interface PreparedKeyAuthorization {
+  keyPath: string;
+  pubPath: string;
+  keyType: string;
+  publicKey: string;
+  fingerprint: string;
+  scriptPreview: string;
+}
+
+export interface AuthorizeKeyResult {
+  sent: boolean;
+  verified: boolean;
+  fingerprint: string;
+  detail: string;
+}

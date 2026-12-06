@@ -16,7 +16,8 @@ export type ErrorActionKind =
   | "open-updates"
   | "open-fleet"
   | "open-assets"
-  | "open-settings";
+  | "open-settings"
+  | "open-terminal";
 
 export interface ErrorGuidanceAction {
   kind: ErrorActionKind;

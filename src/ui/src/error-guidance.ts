@@ -8,7 +8,7 @@ import {
   type ErrorGuidance,
 } from "./error-rules";
 import { t } from "./i18n";
-import type { DirectSshConfig } from "./types";
+import type { DirectSshConfig, ServerProfile, SshAuthMode } from "./types";
 import type { HelpTopic } from "./views/help-panel";
 import { populateSshDiagSlots, renderSshDiagPendingSlots } from "./views/ssh-diag-panel";
 
@@ -131,7 +131,14 @@ export function renderNoticeBanner(
 }
 
 export function openQuickSshTestModal(
-  target: { displayName: string; alias: string; direct?: DirectSshConfig | null },
+  target: {
+    displayName: string;
+    alias: string;
+    direct?: DirectSshConfig | null;
+    serverProfile?: ServerProfile | null;
+    authMode?: SshAuthMode;
+    runtimeMode?: "desktop" | "browser";
+  },
   onOpenAccess?: () => void,
   onJump?: (next: DiagnosticJumpTarget) => void,
 ): void {
@@ -166,24 +173,42 @@ export function openQuickSshTestModal(
       }
     : undefined;
 
-  void api
-    .testSshConnection(target.alias, target.direct)
-    .then((diag) => populateSshDiagSlots(slots, diag, handleJump))
-    .catch((err) => {
-      const code = extractErrorCode(err);
-      const g = resolveGuidanceByCode(code);
-      slots.failSlot("handshake", errMsg(err), code, g?.why, g?.whatToDo);
-      slots.resolveSlot("trust-agent", null);
-      slots.resolveSlot("kex", null);
-    });
+  const runProbe = (): void => {
+    void api
+      .testSshConnection(target.alias, target.direct, target.authMode)
+      .then((diag) =>
+        populateSshDiagSlots(slots, diag, handleJump, {
+          alias: target.alias,
+          direct: target.direct,
+          serverProfile: target.serverProfile ?? null,
+          runtimeMode: target.runtimeMode,
+          onRetryTest: runProbe,
+        }),
+      )
+      .catch((err) => {
+        const code = extractErrorCode(err);
+        const g = resolveGuidanceByCode(code);
+        slots.failSlot("handshake", errMsg(err), code, g?.why, g?.whatToDo);
+        slots.resolveSlot("trust-agent", null);
+        slots.resolveSlot("kex", null);
+      });
+  };
+  runProbe();
 }
 
 export function runErrorGuidanceAction(
   kind: ErrorActionKind,
   host: {
-    navigate: (view: "access" | "fleet" | "workloads" | "network" | "updates" | "settings") => void;
+    navigate: (view: "access" | "fleet" | "workloads" | "network" | "updates" | "settings" | "terminal") => void;
     openHelp: (topic: HelpTopic) => void;
-    currentTarget: () => { displayName: string; alias: string; direct?: DirectSshConfig | null } | null;
+    currentTarget: () => {
+      displayName: string;
+      alias: string;
+      direct?: DirectSshConfig | null;
+      serverProfile?: ServerProfile | null;
+      authMode?: SshAuthMode;
+      runtimeMode?: "desktop" | "browser";
+    } | null;
   },
 ): void {
   if (kind === "open-helper") {
@@ -221,6 +246,10 @@ export function runErrorGuidanceAction(
   }
   if (kind === "open-settings") {
     host.navigate("settings");
+    return;
+  }
+  if (kind === "open-terminal") {
+    host.navigate(host.currentTarget() ? "terminal" : "fleet");
     return;
   }
   if (kind === "guide-ssh") {

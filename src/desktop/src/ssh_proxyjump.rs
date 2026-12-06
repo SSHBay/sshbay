@@ -5,8 +5,11 @@
 use crate::error::{AppError, AppResult};
 use crate::ssh::{is_valid_account, is_valid_host, ssh_executable, REQUIRED_OPTIONS};
 use crate::ssh_diagnostics::validate_proxy_jump;
-use crate::ssh_discovery::{expand_ssh_path, split_ssh_tokens};
-pub use crate::ssh_proxyjump_cmd::{build_hardened_proxy_command, find_known_host_lines_for_endpoint};
+use crate::ssh_discovery::expand_ssh_path;
+use crate::ssh_hostkey::append_known_hosts_tokens;
+pub use crate::ssh_proxyjump_cmd::{
+    build_hardened_proxy_command, find_known_host_lines_for_endpoint, find_known_host_lines_for_target,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -29,6 +32,18 @@ pub struct ResolvedJumpHop {
     pub identities_only: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub known_hosts: Vec<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_key_alias: Option<String>,
+}
+
+impl ResolvedJumpHop {
+    pub fn effective_host_key_target(&self) -> (&str, u16, bool) {
+        if let Some(ref alias) = self.host_key_alias {
+            (alias.as_str(), self.port, true)
+        } else {
+            (self.host.as_str(), self.port, false)
+        }
+    }
 }
 
 pub use crate::ssh::ssh_keygen_executable;
@@ -98,13 +113,18 @@ async fn resolve_single_hop_spec(
         .kill_on_drop(true)
         .env_remove("SSH_ASKPASS")
         .env_remove("SSH_SK_PROVIDER")
+        .env_remove("OPENSSH_STDIO_MODE")
         .env("SSH_ASKPASS_REQUIRE", "never");
     #[cfg(windows)]
     {
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
-    let out = tokio::time::timeout(Duration::from_secs(8), cmd.output())
+    let child = cmd
+        .spawn()
+        .map_err(|_| AppError::unavailable("nativeClientUnavailable", "Could not run ssh -G for ProxyJump hop."))?;
+    crate::job_object::assign_child_to_job(child.id());
+    let out = tokio::time::timeout(Duration::from_secs(8), child.wait_with_output())
         .await
         .map_err(|_| AppError::unavailable("timeout", "OpenSSH ProxyJump resolution timed out."))?
         .map_err(|_| AppError::unavailable("nativeClientUnavailable", "Could not run ssh -G for ProxyJump hop."))?;
@@ -125,6 +145,7 @@ async fn resolve_single_hop_spec(
     let mut identity_files = Vec::new();
     let mut known_hosts = Vec::new();
     let mut nested_jump: Option<String> = None;
+    let mut host_key_alias: Option<String> = None;
 
     for line in stdout.lines() {
         let Some((k, v)) = line.split_once(' ') else { continue };
@@ -137,6 +158,9 @@ async fn resolve_single_hop_spec(
                     if p > 0 { port = p; }
                 }
             }
+            "hostkeyalias" if !val.eq_ignore_ascii_case("none") && is_valid_host(val) => {
+                host_key_alias = Some(val.to_string());
+            }
             "identitiesonly" => identities_only = val.eq_ignore_ascii_case("yes"),
             "identityfile" => {
                 let p = expand_ssh_path(val);
@@ -148,21 +172,7 @@ async fn resolve_single_hop_spec(
                 nested_jump = Some(val.to_string());
             }
             "userknownhostsfile" | "globalknownhostsfile" => {
-                for tok in split_ssh_tokens(val) {
-                    if tok.eq_ignore_ascii_case("none") || known_hosts.len() >= 16 {
-                        continue;
-                    }
-                    let expanded = if let Some(rest) = tok.strip_prefix("~/").or_else(|| tok.strip_prefix("~\\")) {
-                        home.join(rest)
-                    } else if let Some(rest) = tok.strip_prefix("__PROGRAMDATA__") {
-                        PathBuf::from(&prog_data).join(rest.trim_start_matches(['/', '\\']))
-                    } else {
-                        PathBuf::from(&tok)
-                    };
-                    if expanded.is_absolute() && !known_hosts.contains(&expanded) {
-                        known_hosts.push(expanded);
-                    }
-                }
+                append_known_hosts_tokens(val, &home, &prog_data, &mut known_hosts);
             }
             _ => {}
         }
@@ -196,6 +206,7 @@ async fn resolve_single_hop_spec(
             identity_files,
             identities_only,
             known_hosts,
+            host_key_alias,
         },
         nested_jump,
     ))

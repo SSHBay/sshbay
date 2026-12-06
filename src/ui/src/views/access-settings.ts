@@ -10,6 +10,7 @@ import type {
   ServerDetailPayload,
   ServerProfile,
   SshAgentInspectResult,
+  SshAuthMode,
 } from "../types";
 import { renderChecksCard, renderRecoveryCard, type ChecksCallbacks } from "./access-checks";
 import { renderInlineHelp } from "./help-panel";
@@ -33,6 +34,8 @@ export interface AccessViewData {
   localProbeBusy?: boolean;
   sshAgentReport?: SshAgentInspectResult | null;
   sshAgentLoading?: boolean;
+  authMode?: SshAuthMode;
+  runtimeMode?: "desktop" | "browser";
 }
 
 export interface AccessCallbacks extends ChecksCallbacks {
@@ -80,7 +83,17 @@ export function renderAccessView(data: AccessViewData, cb: AccessCallbacks): HTM
     ),
   );
 
-  const diag = createConnectionTester(() => ({ alias: profile.alias, direct: profile.direct }), undefined, cb.onJump);
+  const diag = createConnectionTester(
+    () => ({
+      alias: profile.alias,
+      direct: profile.direct,
+      serverProfile: profile,
+      authMode: data.authMode,
+      runtimeMode: data.runtimeMode,
+    }),
+    undefined,
+    cb.onJump,
+  );
   const isProd = isProductionTag(data.tag);
   const removeSlot = el("span", { className: "row-actions" });
   const renderRemoveControls = (confirming: boolean) => {

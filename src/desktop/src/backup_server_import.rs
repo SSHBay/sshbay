@@ -122,6 +122,16 @@ fn apply_server_meta(
     if let Some(view) = eobj.get("access").and_then(|a| a.get("view")).and_then(Value::as_bool) {
         store.set_access(&server.id, generation, policy_revision, ServerAccess { view, ..access })?;
     }
+    if let Some(raw_mode) = eobj.get("authMode").and_then(Value::as_str) {
+        if let Ok(mode) = crate::ssh_auth::SshAuthMode::parse(raw_mode) {
+            crate::ssh_auth::set_server_auth_mode(db_path, &server.id, mode)?;
+        }
+    }
+    if let Some(raw_proto) = eobj.get("transferProtocol").and_then(Value::as_str) {
+        if let Ok(proto) = crate::ssh_auth::TransferProtocolPref::parse(raw_proto) {
+            crate::ssh_auth::set_server_transfer_protocol(db_path, &server.id, proto)?;
+        }
+    }
     Ok(())
 }
 

@@ -3,28 +3,45 @@
 
 use crate::error::{AppError, AppResult};
 use crate::ssh::is_valid_host;
-use crate::ssh_hostkey::known_host_line_fingerprint;
+use crate::ssh_hostkey::{host_pattern_matches_list, known_host_line_fingerprint};
 use crate::ssh_proxyjump::{ssh_keygen_executable, ResolvedJumpHop};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::time::{Duration, Instant};
 
-/// Collects matching non-`@revoked` known_hosts lines for `(host, port)`, supporting both
-/// plain entries and hashed `|1|...` entries via `ssh-keygen -F`.
+/// Collects matching non-`@revoked` known_hosts lines (including `@cert-authority` and hashed `|1|...`)
+/// for `(host, port)`.
 pub fn find_known_host_lines_for_endpoint(
     known_hosts: &[PathBuf],
     host: &str,
     port: u16,
+) -> AppResult<(Vec<String>, Option<String>)> {
+    find_known_host_lines_for_target(known_hosts, host, port, false)
+}
+
+/// Target-aware lookup supporting `HostKeyAlias` (`allow_bare_host_on_non22 = true`),
+/// `@cert-authority` host CA lines, `@revoked` fail-closed precedence, and hashed `|1|...` lines.
+pub fn find_known_host_lines_for_target(
+    known_hosts: &[PathBuf],
+    host: &str,
+    port: u16,
+    allow_bare_host_on_non22: bool,
 ) -> AppResult<(Vec<String>, Option<String>)> {
     if !is_valid_host(host) {
         return Ok((vec![], None));
     }
     let clean_host = host.trim_matches(['[', ']']).to_ascii_lowercase();
     let target_bracket = format!("[{clean_host}]:{port}");
-    let lookup_target = if port == 22 { clean_host.clone() } else { target_bracket.clone() };
+    let lookup_target = if port == 22 || allow_bare_host_on_non22 {
+        clean_host.clone()
+    } else {
+        target_bracket.clone()
+    };
 
     let mut revoked_fps = HashSet::new();
     let mut matched = Vec::new();
+    let mut ca_matched = Vec::new();
     let mut hashed_files = Vec::new();
 
     for path in known_hosts {
@@ -39,10 +56,20 @@ pub fn find_known_host_lines_for_endpoint(
             if line.is_empty() || line.starts_with('#') {
                 continue;
             }
-            let Some(first) = line.split_whitespace().next() else { continue };
+            let mut parts = line.split_whitespace();
+            let Some(first) = parts.next() else { continue };
             if first.eq_ignore_ascii_case("@revoked") {
                 if let Some(fp) = known_host_line_fingerprint(line) {
                     revoked_fps.insert(fp);
+                }
+                continue;
+            }
+            if first.eq_ignore_ascii_case("@cert-authority") {
+                let Some(host_pats) = parts.next() else { continue };
+                if host_pattern_matches_list(host_pats, host, port, allow_bare_host_on_non22)
+                    && known_host_line_fingerprint(line).is_some()
+                {
+                    ca_matched.push(line.to_string());
                 }
                 continue;
             }
@@ -53,11 +80,9 @@ pub fn find_known_host_lines_for_endpoint(
                 saw_hash = true;
                 continue;
             }
-            let hits = first.split(',').any(|p| {
-                let pat = p.trim().to_ascii_lowercase();
-                if port == 22 { pat == clean_host || pat == target_bracket } else { pat == target_bracket }
-            });
-            if hits && known_host_line_fingerprint(line).is_some() {
+            if host_pattern_matches_list(first, host, port, allow_bare_host_on_non22)
+                && known_host_line_fingerprint(line).is_some()
+            {
                 matched.push(line.to_string());
             }
         }
@@ -69,29 +94,54 @@ pub fn find_known_host_lines_for_endpoint(
     if !hashed_files.is_empty() {
         if let Ok(keygen) = ssh_keygen_executable() {
             let mut seen: HashSet<String> = matched.iter().cloned().collect();
+            let hash_targets: Vec<&str> = if allow_bare_host_on_non22 && port != 22 {
+                vec![clean_host.as_str(), target_bracket.as_str()]
+            } else {
+                vec![lookup_target.as_str()]
+            };
             for kh_path in hashed_files {
-                let mut cmd = std::process::Command::new(&keygen);
-                cmd.arg("-F").arg(&lookup_target).arg("-f").arg(&kh_path)
-                    .stdin(Stdio::null())
-                    .stdout(Stdio::piped())
-                    .stderr(Stdio::null());
-                #[cfg(windows)]
-                {
-                    use std::os::windows::process::CommandExt;
-                    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-                    cmd.creation_flags(CREATE_NO_WINDOW);
-                }
-                if let Ok(child) = cmd.spawn() {
-                    crate::job_object::assign_child_to_job(Some(child.id()));
-                    if let Ok(out) = child.wait_with_output() {
-                        if out.status.success() {
-                            for raw in String::from_utf8_lossy(&out.stdout).lines() {
-                                let line = raw.trim();
-                                if line.is_empty() || line.starts_with('#') || line.starts_with('@') {
-                                    continue;
+                for ht in &hash_targets {
+                    let mut cmd = std::process::Command::new(&keygen);
+                    cmd.arg("-F").arg(ht).arg("-f").arg(&kh_path)
+                        .stdin(Stdio::null())
+                        .stdout(Stdio::piped())
+                        .stderr(Stdio::null())
+                        .env_remove("SSH_ASKPASS")
+                        .env_remove("SSH_SK_PROVIDER")
+                        .env_remove("OPENSSH_STDIO_MODE")
+                        .env("SSH_ASKPASS_REQUIRE", "never");
+                    #[cfg(windows)]
+                    {
+                        use std::os::windows::process::CommandExt;
+                        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+                        cmd.creation_flags(CREATE_NO_WINDOW);
+                    }
+                    if let Ok(mut child) = cmd.spawn() {
+                        crate::job_object::assign_child_to_job(Some(child.id()));
+                        let deadline = Instant::now() + Duration::from_secs(4);
+                        let done = loop {
+                            match child.try_wait() {
+                                Ok(Some(_)) => break true,
+                                Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(15)),
+                                _ => {
+                                    let _ = child.kill();
+                                    let _ = child.wait();
+                                    break false;
                                 }
-                                if known_host_line_fingerprint(line).is_some() && seen.insert(line.to_string()) {
-                                    matched.push(line.to_string());
+                            }
+                        };
+                        if done {
+                            if let Ok(out) = child.wait_with_output() {
+                                if out.status.success() {
+                                    for raw in String::from_utf8_lossy(&out.stdout).lines() {
+                                        let line = raw.trim();
+                                        if line.is_empty() || line.starts_with('#') || line.starts_with('@') {
+                                            continue;
+                                        }
+                                        if known_host_line_fingerprint(line).is_some() && seen.insert(line.to_string()) {
+                                            matched.push(line.to_string());
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -106,12 +156,20 @@ pub fn find_known_host_lines_for_endpoint(
         if let Some(fp) = known_host_line_fingerprint(line) {
             if revoked_fps.contains(&fp) {
                 return Err(AppError::forbidden(
-                    "hostTrustRequired",
+                    "hostKeyRevoked",
                     format!("Verified SSH host key for '{lookup_target}' is marked @revoked in known_hosts."),
                 ));
             }
             if first_fp.is_none() {
                 first_fp = Some(fp);
+            }
+        }
+    }
+    let mut seen: HashSet<String> = matched.iter().cloned().collect();
+    for ca_line in ca_matched {
+        if let Some(ca_fp) = known_host_line_fingerprint(&ca_line) {
+            if !revoked_fps.contains(&ca_fp) && seen.insert(ca_line.clone()) {
+                matched.push(ca_line);
             }
         }
     }
@@ -175,14 +233,27 @@ pub fn build_hardened_proxy_command(
         let kh_arg = if let Some(kh) = pinned_kh {
             format_known_hosts_option(&[kh.to_path_buf()])
         } else {
-            let (lines, _) = find_known_host_lines_for_endpoint(&hop.known_hosts, &hop.host, hop.port)?;
+            let (h_host, h_port, h_bare) = hop.effective_host_key_target();
+            let mut search_paths = Vec::with_capacity(hop.known_hosts.len() + 1);
+            if let Some(base) = dirs::data_local_dir() {
+                let p = base.join("SSHBay").join("pinned_known_hosts");
+                if p.is_file() {
+                    search_paths.push(p);
+                }
+            }
+            for p in &hop.known_hosts {
+                if !search_paths.contains(p) {
+                    search_paths.push(p.clone());
+                }
+            }
+            let (lines, _) = find_known_host_lines_for_target(&search_paths, h_host, h_port, h_bare)?;
             if lines.is_empty() {
                 return Err(AppError::forbidden(
                     "hostKeyMissing",
                     format!("ProxyJump hop '{}' is not pinned in known_hosts yet.", hop.spec),
                 ));
             }
-            let kh_files: Vec<PathBuf> = hop.known_hosts.iter().filter(|p| p.is_file()).cloned().collect();
+            let kh_files: Vec<PathBuf> = search_paths.into_iter().filter(|p| p.is_file()).collect();
             if kh_files.is_empty() {
                 return Err(AppError::forbidden(
                     "hostKeyMissing",
@@ -242,6 +313,10 @@ pub fn build_hardened_proxy_command(
             parts.push("-i".into());
             parts.push(quote_ssh_path_arg(id));
         }
+        if let Some(ref hka) = hop.host_key_alias {
+            parts.push("-o".into());
+            parts.push(format!("HostKeyAlias={hka}"));
+        }
         parts.push("-p".into());
         parts.push(hop.port.to_string());
         parts.push("-l".into());
@@ -270,6 +345,7 @@ mod tests {
                 identity_files: vec![],
                 identities_only: false,
                 known_hosts: vec![],
+                host_key_alias: None,
             },
             ResolvedJumpHop {
                 spec: "admin@10.0.0.5".into(),
@@ -279,6 +355,7 @@ mod tests {
                 identity_files: vec![],
                 identities_only: false,
                 known_hosts: vec![],
+                host_key_alias: None,
             },
         ];
         let cmd = build_hardened_proxy_command(
@@ -302,9 +379,9 @@ mod tests {
     #[test]
     fn hardened_proxy_command_preserves_escaping_for_three_hops_and_spaces_in_path() {
         let hops = vec![
-            ResolvedJumpHop { spec: "h1".into(), host: "198.51.100.1".into(), user: "ops".into(), port: 22, identity_files: vec![], identities_only: false, known_hosts: vec![] },
-            ResolvedJumpHop { spec: "h2".into(), host: "198.51.100.2".into(), user: "ops".into(), port: 22, identity_files: vec![], identities_only: false, known_hosts: vec![] },
-            ResolvedJumpHop { spec: "h3".into(), host: "198.51.100.3".into(), user: "ops".into(), port: 22, identity_files: vec![], identities_only: false, known_hosts: vec![] },
+            ResolvedJumpHop { spec: "h1".into(), host: "198.51.100.1".into(), user: "ops".into(), port: 22, identity_files: vec![], identities_only: false, known_hosts: vec![], host_key_alias: None },
+            ResolvedJumpHop { spec: "h2".into(), host: "198.51.100.2".into(), user: "ops".into(), port: 22, identity_files: vec![], identities_only: false, known_hosts: vec![], host_key_alias: None },
+            ResolvedJumpHop { spec: "h3".into(), host: "198.51.100.3".into(), user: "ops".into(), port: 22, identity_files: vec![], identities_only: false, known_hosts: vec![], host_key_alias: None },
         ];
         let cmd = build_hardened_proxy_command(
             Path::new(r"C:\Windows\System32\OpenSSH\ssh.exe"),

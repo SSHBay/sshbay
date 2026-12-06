@@ -280,6 +280,7 @@ test("Wave 3: 5-page RDP modal, hostAutoFilled fix, ? popover Escape isolation, 
   // Check PQ-KEX diagnostic display inside Quick connect
   await dialog.getByRole("button", { name: "Quick connect" }).click();
   await dialog.getByRole("textbox", { name: "Host or IP" }).fill("203.0.113.80");
+  await dialog.getByRole("textbox", { name: "SSH user" }).fill("ops");
   await dialog.getByRole("button", { name: "Test SSH & agent" }).click();
   await expect(dialog.getByText("PQ-Hybrid KEX", { exact: true })).toBeVisible();
   await expect(dialog.getByText("mlkem768x25519-sha256", { exact: true })).toBeVisible();

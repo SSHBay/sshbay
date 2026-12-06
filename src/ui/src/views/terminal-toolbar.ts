@@ -218,11 +218,11 @@ export function renderTerminalHeaderCard(
   },
 ): HTMLElement {
   const shellEnabled = snap.profile.access.interactiveShell;
-  const canOpen = snap.connection.state === "connected" && snap.profile.access.view && shellEnabled;
+  const canOpen = snap.profile.access.view && shellEnabled;
   const notice = !shellEnabled
     ? `Interactive shell is disabled for ${snap.profile.displayName}. Enable it right here or manage permissions in Access & checks.`
     : snap.connection.state !== "connected"
-      ? `Connect ${snap.profile.displayName} before opening a terminal.`
+      ? t("term.openDisconnectedHint")
       : "Interactive shells inherit the actual permissions and sudo rules of your SSH account.";
 
   const actionEl = !shellEnabled

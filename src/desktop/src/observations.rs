@@ -176,13 +176,39 @@ impl ObservationManager {
             }
         };
 
-        let (target, probed_os, effective_os) = match probe_target_for_os(&binding, &current_os, needs_os_meta).await {
+        let auth_mode = crate::ssh_auth::get_server_auth_mode(self.store.db_path(), server_id).unwrap_or_default();
+        let (probe_lease, _, _) = match crate::ssh_trust_store::acquire_known_endpoint_lease(&self.data_dir, &binding) {
             Ok(v) => v,
             Err(err) => {
                 self.record_failure_if_current(server_id, &attempt_id, &err);
                 return Err(err);
             }
         };
+
+        let (target, probed_os, effective_os, linux_python_available) = match probe_target_for_os(
+            &binding,
+            Some(&probe_lease.path),
+            auth_mode,
+            &current_os,
+            needs_os_meta,
+        )
+        .await
+        {
+            Ok(v) => v,
+            Err(err) => {
+                self.record_failure_if_current(server_id, &attempt_id, &err);
+                return Err(err);
+            }
+        };
+        let all_kh = crate::ssh_trust_store::all_known_hosts_for_binding(&self.data_dir, &binding);
+        if crate::ssh_hostkey::collect_revoked_fingerprints(&all_kh).contains(&target.host_key) {
+            let err = AppError::forbidden(
+                "hostKeyRevoked",
+                "The presented SSH host key is marked @revoked in known_hosts.",
+            );
+            self.record_failure_if_current(server_id, &attempt_id, &err);
+            return Err(err);
+        }
 
         // Abort if disconnect() or another connect() superseded this attempt while probing.
         {
@@ -224,7 +250,7 @@ impl ObservationManager {
         let post_asset_conflicting = crate::asset_store::AssetStore::open(self.store.db_path())
             .and_then(|s| s.get_asset_for_server(server_id))
             .is_ok_and(|a| a.os_source == "conflicting");
-        let can_poll_linux = effective_os == "linux" && !post_asset_conflicting;
+        let can_poll_linux = effective_os == "linux" && linux_python_available && !post_asset_conflicting;
         let revision = Uuid::new_v4().to_string();
         let (diagnostic, diagnostic_detail) = if post_asset_conflicting {
             (
@@ -240,6 +266,14 @@ impl ObservationManager {
                 Some(format!(
                     "Connected over SSH ({effective_os}). Terminal, SSH Tunnels, and Bastion forwarding are active; Linux collectors are skipped."
                 )),
+            )
+        } else if !linux_python_available {
+            (
+                Some("pythonUnavailable".into()),
+                Some(
+                    "Connected over SSH (minimal Linux without /usr/bin/python3). Terminal, SSH Tunnels, and Bastion forwarding are active; Python telemetry collectors are skipped."
+                        .into(),
+                ),
             )
         } else if clone_collision {
             (

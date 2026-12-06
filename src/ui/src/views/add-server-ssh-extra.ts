@@ -4,23 +4,57 @@ import { api, errMsg } from "../app-actions";
 import { el, icon } from "../dom";
 import { t } from "../i18n";
 import { fieldWithHelp } from "../info-popover";
-import type { CloseOnExitPolicy, DiscoveredLocalSshKey, IdentityProfile, ServerSshOptions } from "../types";
+import type {
+  CloseOnExitPolicy,
+  DiscoveredLocalSshKey,
+  IdentityProfile,
+  ServerSshOptions,
+  SshAuthMode,
+  TransferProtocolPref,
+} from "../types";
 
 export interface SshExtraControls {
   element: HTMLElement;
   keyToolsRow?: HTMLElement;
-  getValues: () => { notes: string; sshOptions: ServerSshOptions };
+  getValues: () => {
+    notes: string;
+    sshOptions: ServerSshOptions;
+    authMode: SshAuthMode;
+    transferProtocol: TransferProtocolPref;
+  };
 }
 
 export function createSshExtraControls(opts: {
   initialNotes?: string | null;
   initialSshOptions?: ServerSshOptions;
+  initialAuthMode?: SshAuthMode;
+  initialTransferProtocol?: TransferProtocolPref;
   identities: IdentityProfile[];
   keyInput?: HTMLInputElement | null;
   userInput?: HTMLInputElement | null;
 }): SshExtraControls {
   const cur = opts.initialSshOptions ?? { closeOnExit: "always", keepaliveInterval: 15 };
+  const curAuthMode: SshAuthMode = opts.initialAuthMode ?? "auto";
+  const curTransferProto: TransferProtocolPref = opts.initialTransferProtocol ?? "autoSftp";
   const sshIds = (Array.isArray(opts.identities) ? opts.identities : []).filter((i) => i.kind === "ssh");
+
+  const authModeSel = el(
+    "select",
+    { className: "select" },
+    el("option", { value: "auto", selected: curAuthMode === "auto" }, t("ssh.authAuto")),
+    el("option", { value: "publicKey", selected: curAuthMode === "publicKey" }, t("ssh.authPublicKey")),
+    el("option", { value: "agent", selected: curAuthMode === "agent" }, t("ssh.authAgent")),
+    el("option", { value: "password", selected: curAuthMode === "password" }, t("ssh.authPassword")),
+    el("option", { value: "keyboardInteractive", selected: curAuthMode === "keyboardInteractive" }, t("ssh.authKbdInteractive")),
+  ) as HTMLSelectElement;
+
+  const transferProtoSel = el(
+    "select",
+    { className: "select" },
+    el("option", { value: "autoSftp", selected: curTransferProto === "autoSftp" }, t("ssh.protoAutoSftp")),
+    el("option", { value: "sftpOnly", selected: curTransferProto === "sftpOnly" }, t("ssh.protoSftpOnly")),
+    el("option", { value: "legacyScp", selected: curTransferProto === "legacyScp" }, t("ssh.protoLegacyScp")),
+  ) as HTMLSelectElement;
 
   const identSel = el(
     "select",
@@ -201,6 +235,8 @@ export function createSshExtraControls(opts: {
     el(
       "div",
       { className: "form-grid" },
+      fieldWithHelp(t("ssh.authMode"), authModeSel),
+      fieldWithHelp(t("ssh.transferProtocol"), transferProtoSel),
       fieldWithHelp(t("ssh.identityProfile"), identSel, "help.sshIdentity"),
       fieldWithHelp(t("ssh.closeOnExit"), closeSel, "help.sshCloseOnExit"),
       fieldWithHelp(t("ssh.keepalive"), keepaliveIn, "help.sshKeepalive"),
@@ -216,6 +252,8 @@ export function createSshExtraControls(opts: {
     keyToolsRow,
     getValues: () => ({
       notes: notesIn.value.trim(),
+      authMode: (authModeSel.value as SshAuthMode) || "auto",
+      transferProtocol: (transferProtoSel.value as TransferProtocolPref) || "autoSftp",
       sshOptions: {
         closeOnExit: (closeSel.value as CloseOnExitPolicy) || "always",
         keepaliveInterval: Number(keepaliveIn.value) || 0,

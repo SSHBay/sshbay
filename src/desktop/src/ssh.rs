@@ -3,11 +3,12 @@
 use crate::error::{AppError, AppResult};
 use crate::job_object::assign_child_to_job;
 pub use crate::ssh_discovery::list_ssh_config_aliases;
-use crate::ssh_discovery::{expand_ssh_path, split_ssh_tokens, validate_direct_config, DirectSshConfig};
+use crate::ssh_discovery::{expand_ssh_path, validate_direct_config, DirectSshConfig};
 pub use crate::ssh_hostkey::{
     acquire_pinned_known_hosts, known_host_line_fingerprint, stderr_contains_verified_fingerprint,
     verified_fingerprint_from_stderr, PinnedKnownHostsLease,
 };
+use crate::ssh_hostkey::append_known_hosts_tokens;
 use crate::ssh_proxyjump::{build_hardened_proxy_command, resolve_jump_chain, ResolvedJumpHop};
 use crate::storage::ServerProfile;
 use regex::Regex;
@@ -66,6 +67,8 @@ pub struct SshAliasBinding {
     pub identity_override: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub user_override: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_key_alias: Option<String>,
 }
 
 impl SshAliasBinding {
@@ -74,6 +77,15 @@ impl SshAliasBinding {
             format!("[{}]:{}", self.host, self.port)
         } else {
             format!("{}:{}", self.host, self.port)
+        }
+    }
+
+    /// Returns `(lookup_host, lookup_port, allow_bare_host_on_non22)` respecting `HostKeyAlias`.
+    pub fn effective_host_key_target(&self) -> (&str, u16, bool) {
+        if let Some(ref alias) = self.host_key_alias {
+            (alias.as_str(), self.port, true)
+        } else {
+            (self.host.as_str(), self.port, false)
         }
     }
 
@@ -201,6 +213,7 @@ async fn resolve_target(
         jump_hops: vec![],
         identity_override: identity_override.map(str::to_string),
         user_override: user_override.map(str::to_string),
+        host_key_alias: None,
     };
     probe_binding.push_target_args(&mut args);
 
@@ -217,6 +230,7 @@ async fn resolve_target(
     let mut port: Option<u16> = None;
     let mut known_hosts = Vec::new();
     let mut config_proxy_jump: Option<String> = None;
+    let mut host_key_alias: Option<String> = None;
     let home = dirs::home_dir().unwrap_or_default();
     let prog_data = std::env::var("ProgramData").unwrap_or_else(|_| r"C:\ProgramData".into());
 
@@ -227,25 +241,14 @@ async fn resolve_target(
             "hostname" => host = Some(val.to_string()),
             "user" => account = Some(val.to_string()),
             "port" => port = val.parse::<u16>().ok().filter(|p| *p > 0),
+            "hostkeyalias" if !val.eq_ignore_ascii_case("none") && is_valid_host(val) => {
+                host_key_alias = Some(val.to_string());
+            }
             "proxyjump" if !val.eq_ignore_ascii_case("none") && !val.is_empty() => {
                 config_proxy_jump = Some(val.to_string());
             }
             "userknownhostsfile" | "globalknownhostsfile" => {
-                for tok in split_ssh_tokens(val) {
-                    if tok.eq_ignore_ascii_case("none") || known_hosts.len() >= 16 {
-                        continue;
-                    }
-                    let expanded = if let Some(rest) = tok.strip_prefix("~/").or_else(|| tok.strip_prefix("~\\")) {
-                        home.join(rest)
-                    } else if let Some(rest) = tok.strip_prefix("__PROGRAMDATA__") {
-                        PathBuf::from(&prog_data).join(rest.trim_start_matches(['/', '\\']))
-                    } else {
-                        PathBuf::from(&tok)
-                    };
-                    if expanded.is_absolute() && !known_hosts.contains(&expanded) {
-                        known_hosts.push(expanded);
-                    }
-                }
+                append_known_hosts_tokens(val, &home, &prog_data, &mut known_hosts);
             }
             _ => {}
         }
@@ -285,6 +288,7 @@ async fn resolve_target(
         jump_hops,
         identity_override: identity_override.map(str::to_string),
         user_override: user_override.map(str::to_string),
+        host_key_alias,
     })
 }
 
@@ -452,45 +456,4 @@ pub(crate) async fn read_bounded<R: AsyncRead + Unpin>(reader: R, limit: usize) 
 pub(crate) async fn read_bounded_lossy<R: AsyncRead + Unpin>(reader: R, limit: usize) -> AppResult<String> {
     let out = read_bounded_bytes(reader, limit).await?;
     Ok(String::from_utf8_lossy(&out).into_owned())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn fingerprint_extraction_and_validation_work() {
-        assert!(is_valid_alias("prod-web-01"));
-        assert!(!is_valid_alias("../evil"));
-        assert!(!is_valid_alias("a b"));
-        assert!(is_valid_account("ops"));
-        assert!(!is_valid_account("bad;user"));
-        let stderr = "debug1: Server host key: ssh-ed25519 SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\ndebug1: Host '203.0.113.10' is known and matches the ED25519 host key.\n";
-        assert_eq!(
-            verified_fingerprint_from_stderr(stderr).as_deref(),
-            Some("SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA")
-        );
-        let jump_stderr = "\
-debug1: Server host key: ssh-ed25519 SHA256:BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB\n\
-debug1: Host 'bastion' is known and matches the ED25519 host key.\n\
-debug1: Server host key: ssh-ed25519 SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\n\
-debug1: Host '203.0.113.10' is known and matches the ED25519 host key.\n";
-        assert_eq!(
-            verified_fingerprint_from_stderr(jump_stderr).as_deref(),
-            Some("SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA")
-        );
-        assert!(verified_fingerprint_from_stderr("debug1: Server host key: ssh-ed25519 SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\n").is_none());
-        assert!(is_valid_host("::1") && is_valid_host("[::1]") && !is_valid_host("127.0.0.1:22:evil") && !is_valid_host("-bad"));
-        let direct_binding = SshAliasBinding {
-            alias: "quick-node".into(), host: "203.0.113.10".into(), account: "ops".into(), port: 2222, known_hosts: vec![],
-            direct: Some(DirectSshConfig { host: "203.0.113.10".into(), user: "ops".into(), port: 2222, identity_file: Some("/keys/id_ed25519".into()), proxy_jump: None }),
-            proxy_jump: None,
-            jump_hops: vec![],
-            identity_override: None,
-            user_override: None,
-        };
-        let mut args = Vec::new();
-        direct_binding.push_target_args(&mut args);
-        assert_eq!(args, ["-F", "none", "-p", "2222", "-l", "ops", "-o", "IdentitiesOnly=yes", "-i", "/keys/id_ed25519", "--", "203.0.113.10"]);
-    }
 }

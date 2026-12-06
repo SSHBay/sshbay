@@ -24,10 +24,18 @@ pub async fn dispatch_tools(state: Arc<AppState>, cmd: &str, args: Value) -> Opt
                 #[serde(default)]
                 alias: String,
                 direct: Option<DirectSshConfig>,
+                auth_mode: Option<String>,
             }
             let input: Input = match parse(args) {
                 Ok(v) => v,
                 Err(e) => return Some(Err(e)),
+            };
+            let mode = match input.auth_mode.as_deref() {
+                Some(raw) if !raw.trim().is_empty() => match crate::ssh_auth::SshAuthMode::parse(raw) {
+                    Ok(m) => m,
+                    Err(e) => return Some(Err(e)),
+                },
+                _ => crate::ssh_auth::SshAuthMode::Auto,
             };
             let alias = if input.alias.trim().is_empty() && input.direct.is_some() {
                 "direct-probe".to_string()
@@ -35,7 +43,7 @@ pub async fn dispatch_tools(state: Arc<AppState>, cmd: &str, args: Value) -> Opt
                 input.alias.trim().to_string()
             };
             Some(
-                ssh_diagnostics::test_connection_spec(&state.data_dir, &alias, input.direct)
+                ssh_diagnostics::test_connection_spec_with_mode(&state.data_dir, &alias, input.direct, mode)
                     .await
                     .map(|d| serde_json::to_value(d).unwrap_or(Value::Null)),
             )

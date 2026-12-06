@@ -376,6 +376,8 @@ export function renderActiveView(ctx: RouterContext, act: RouterActions): HTMLEl
       localProbeBusy: ctx.localProbeBusy,
       sshAgentReport: ctx.sshAgentReport,
       sshAgentLoading: ctx.sshAgentLoading,
+      authMode: ctx.serverAuthModes[p.id],
+      runtimeMode: ctx.runtimeMode,
     },
     {
       onInspectSshAgent: () => {
@@ -386,12 +388,26 @@ export function renderActiveView(ctx: RouterContext, act: RouterActions): HTMLEl
           .catch((err) => act.flash("err", errMsg(err), err))
           .finally(() => { ctx.sshAgentLoading = false; act.renderBody(); });
       },
-      onEditProfile: (prof) => openEditProfileDialog(prof, ctx.discoveredHosts.map((d) => d.alias), async (name, alias, direct, notes, sshOptions) => {
-        await api.editServer(prof, name, alias, direct, notes, sshOptions);
-        act.flash("ok", `Updated profile for ${name}.`);
-        await Promise.all([act.loadFleet(), loadAssetsStateOp(ctx)]);
-        if (ctx.serverId) await act.loadDetail(ctx.serverId);
-      }, ctx.identities),
+      onEditProfile: (prof) =>
+        openEditProfileDialog(
+          prof,
+          ctx.discoveredHosts.map((d) => d.alias),
+          async (name, alias, direct, notes, sshOptions, authMode, transferProtocol) => {
+            await api.editServer(prof, name, alias, direct, notes, sshOptions);
+            await Promise.all([
+              api.setServerAuthMode(prof.id, authMode),
+              api.setServerTransferProtocol(prof.id, transferProtocol),
+            ]);
+            ctx.serverAuthModes[prof.id] = authMode;
+            ctx.serverTransferProtocols[prof.id] = transferProtocol;
+            act.flash("ok", `Updated profile for ${name}.`);
+            await Promise.all([act.loadFleet(), loadAssetsStateOp(ctx)]);
+            if (ctx.serverId) await act.loadDetail(ctx.serverId);
+          },
+          ctx.identities,
+          ctx.serverAuthModes[prof.id] ?? "auto",
+          ctx.serverTransferProtocols[prof.id] ?? "autoSftp",
+        ),
       onSetTag: async (sid, tag) => {
         try {
           ctx.serverTags = await api.setTag(sid, tag);

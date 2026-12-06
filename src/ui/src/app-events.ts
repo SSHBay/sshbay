@@ -158,7 +158,17 @@ export function handleBackendEvent(bridge: EventBridge, event: string, payload: 
     );
     void bridge.loadFleet(true, refreshDiscovery, needsDetail).then(() => {
       if (event === "fleet-changed") {
-        void loadAssetsStateOp(bridge.ctx).then(() => {
+        void Promise.allSettled([
+          api.getServerAuthModes(),
+          api.getServerTransferProtocols(),
+          loadAssetsStateOp(bridge.ctx),
+        ]).then(([modes, protos]) => {
+          if (modes.status === "fulfilled" && modes.value && typeof modes.value === "object") {
+            bridge.ctx.serverAuthModes = modes.value;
+          }
+          if (protos.status === "fulfilled" && protos.value && typeof protos.value === "object") {
+            bridge.ctx.serverTransferProtocols = protos.value;
+          }
           if (bridge.ctx.view === "fleet") bridge.renderBody(true);
         });
       }

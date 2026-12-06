@@ -125,12 +125,14 @@ export async function loadAppWorkspacePrefs(
   ctx: RouterContext,
   onSnippets: (snippets: CommandSnippet[]) => void,
 ): Promise<void> {
-  const [snips, thresh, tags, tuns, ids] = await Promise.allSettled([
+  const [snips, thresh, tags, tuns, ids, authModes, transferProtos] = await Promise.allSettled([
     api.listSnippets(),
     api.getThresholds(),
     api.listTags(),
     api.listTunnels(),
     api.listIdentityProfiles(),
+    api.getServerAuthModes(),
+    api.getServerTransferProtocols(),
     loadRdpStateOp(ctx),
     loadAssetsStateOp(ctx),
   ]);
@@ -139,6 +141,12 @@ export async function loadAppWorkspacePrefs(
   if (tags.status === "fulfilled") ctx.serverTags = tags.value;
   if (tuns.status === "fulfilled") ctx.tunnels = tuns.value;
   if (ids.status === "fulfilled" && Array.isArray(ids.value)) ctx.identities = ids.value;
+  if (authModes.status === "fulfilled" && authModes.value && typeof authModes.value === "object") {
+    ctx.serverAuthModes = authModes.value;
+  }
+  if (transferProtos.status === "fulfilled" && transferProtos.value && typeof transferProtos.value === "object") {
+    ctx.serverTransferProtocols = transferProtos.value;
+  }
 }
 
 export function shouldSkipBackgroundRender(ctx: RouterContext, contentSlot: HTMLElement): boolean {

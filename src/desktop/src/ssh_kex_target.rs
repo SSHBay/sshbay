@@ -76,12 +76,24 @@ pub fn target_kex<'a>(stderr: &'a str, pinned_host_key: &str) -> TargetKex<'a> {
     TargetKex { block: first.filter(|_| !conflicting), conflicting, authenticated }
 }
 
-/// The fingerprint in `debug1: Server host key: <type> <fingerprint>`.
+/// The fingerprint in `debug1: Server host key: <type> <fingerprint>` or
+/// `debug1: Server host certificate: <type> <fingerprint>, serial ...`.
 fn server_host_key(line: &str) -> Option<&str> {
-    let rest = line.strip_prefix("debug1: Server host key: ")?;
-    let mut parts = rest.split(' ');
-    let (_key_type, fingerprint) = (parts.next()?, parts.next()?);
-    parts.next().is_none().then_some(fingerprint)
+    if let Some(rest) = line.strip_prefix("debug1: Server host key: ") {
+        let mut parts = rest.split(' ');
+        let (_key_type, fingerprint) = (parts.next()?, parts.next()?);
+        return parts.next().is_none().then_some(fingerprint);
+    }
+    if let Some(rest) = line.strip_prefix("debug1: Server host certificate: ") {
+        let mut parts = rest.split(' ');
+        let (key_type, raw_fp) = (parts.next()?, parts.next()?);
+        if !key_type.ends_with("-cert-v01@openssh.com") {
+            return None;
+        }
+        let fingerprint = raw_fp.strip_suffix(',').unwrap_or(raw_fp);
+        return fingerprint.starts_with("SHA256:").then_some(fingerprint);
+    }
+    None
 }
 
 /// KEX diagnostic for one connection test: only the key exchange that presented
@@ -229,5 +241,9 @@ mod tests {
         assert_eq!(server_host_key("debug1: Server host key: ssh-ed25519 SHA256:x extra"), None);
         assert_eq!(server_host_key("  debug1: Server host key: ssh-ed25519 SHA256:x"), None);
         assert_eq!(server_host_key("debug1: Server host key: ssh-ed25519\r"), None);
+        assert_eq!(
+            server_host_key("debug1: Server host certificate: ssh-ed25519-cert-v01@openssh.com SHA256:abc, serial 42 ID \"prod\""),
+            Some("SHA256:abc")
+        );
     }
 }

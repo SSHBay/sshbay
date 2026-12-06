@@ -36,6 +36,7 @@ export function errorActionToJumpTarget(kind: ErrorActionKind, serverId?: string
   if (kind === "open-fleet") return { kind: "view", view: "fleet" };
   if (kind === "open-assets") return { kind: "assets" };
   if (kind === "open-settings") return { kind: "view", view: "settings" };
+  if (kind === "open-terminal") return { kind: "view", view: "terminal", serverId };
   if (kind === "guide-ssh") return { kind: "help", topic: "fleet" };
   if (kind === "guide-tunnel") return { kind: "help", topic: "network" };
   if (kind === "open-workloads") return { kind: "workloads", serverId };
@@ -83,7 +84,14 @@ export function executeDiagnosticJump(target: DiagnosticJumpTarget, ctx: RouterC
       return;
     }
     openQuickSshTestModal(
-      { displayName: profile.displayName, alias: profile.alias, direct: profile.direct },
+      {
+        displayName: profile.displayName,
+        alias: profile.alias,
+        direct: profile.direct,
+        serverProfile: profile,
+        authMode: ctx.serverAuthModes[profile.id],
+        runtimeMode: ctx.runtimeMode,
+      },
       () => act.navigate("access", profile.id),
       (next) =>
         executeDiagnosticJump(

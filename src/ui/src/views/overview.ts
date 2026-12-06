@@ -44,9 +44,9 @@ export function renderOverviewView(
   if (!m) {
     const conn = snapshot.connection;
     const connected = conn.state === "connected";
-    // Connected non-Linux or conflicting assets skip Linux collectors, so no metrics will ever arrive.
+    // Connected non-Linux, minimal Linux without python3, or conflicting assets skip Linux collectors.
     const noCollectors = connected
-      && (conn.diagnostic === "unsupportedPlatform" || conn.diagnostic === "assetIdentityConflict");
+      && (conn.diagnostic === "unsupportedPlatform" || conn.diagnostic === "assetIdentityConflict" || conn.diagnostic === "pythonUnavailable");
     let title: string;
     let detailText: string;
     if (noCollectors) {
@@ -68,7 +68,14 @@ export function renderOverviewView(
         el("strong", null, title),
         el("p", null, detailText),
         noCollectors
-          ? el("button", { type: "button", className: "btn sm", onClick: () => handleJump({ kind: "assets" }) }, t("err.act.openAssets"))
+          ? el(
+              "div",
+              { className: "row-actions", style: "justify-content:center;" },
+              conn.diagnostic === "pythonUnavailable"
+                ? el("button", { type: "button", className: "btn sm primary", onClick: () => handleJump({ kind: "view", view: "terminal" }) }, t("err.act.openTerminal"))
+                : null,
+              el("button", { type: "button", className: "btn sm", onClick: () => handleJump({ kind: "assets" }) }, t("err.act.openAssets")),
+            )
           : null,
       ),
     );

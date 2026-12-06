@@ -105,8 +105,8 @@ const HELP_DOCS: HelpTopicDoc[] = [
     intro: "Register hosts via ~/.ssh/config discovery (read-only), Quick connect / ssh parser, OpenSSH alias, read-only PuTTY SSH import, CSV/JSON import, or Remote Desktop (RDP).",
     recipes: [
       {
-        heading: "Pinning an unknown host key once",
-        summary: "SSHBay never silently accepts new or changed host keys. Run the printed ssh command once in your terminal to verify the fingerprint in ~/.ssh/known_hosts, then click Test SSH & agent.",
+        heading: "Pinning or rotating a host key (desktop-only)",
+        summary: "SSHBay never silently accepts new or changed host keys. In SSHBay Desktop, click Verify & pin host key (or Rotate pinned host key on mismatch) to inspect the SHA-256 fingerprint, choose independent verification or TOFU, and pin into SSHBay's private trust store (with optional ~/.ssh/known_hosts backup and export). On password-only hosts, open the SSH Terminal directly and use Authorize SSH key in the toolbar to append a .pub key without touching private keys or sshd_config.",
       },
       {
         heading: "Direct profiles, ProxyJump (-J) & Production tags",
@@ -178,7 +178,7 @@ const HELP_DOCS: HelpTopicDoc[] = [
       },
       {
         heading: "Loopback Web access (127.0.0.1) & desktop-only boundaries",
-        summary: "Browser Web access binds strictly to 127.0.0.1 and requires a rotatable 256-bit ephemeral token. Desktop-only operations (local Commander paths, launching mstsc.exe RDP, detaching windows, schema backup recovery, and installing app updates) are blocked in browser sessions. An authenticated browser session can still run server operator actions (container, Compose, process and remote file actions).",
+        summary: "Browser Web access binds strictly to 127.0.0.1 and requires a rotatable 256-bit ephemeral token. Desktop-only operations (host-key pinning/rotation, active-terminal SSH key authorization, local Commander paths, launching mstsc.exe RDP, detaching windows, schema backup recovery, and installing app updates) are blocked in browser sessions. An authenticated browser session can still run server operator actions (container, Compose, process and remote file actions).",
       },
     ],
   },

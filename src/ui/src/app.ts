@@ -69,8 +69,7 @@ export class App {
         if (!snap) return null;
         this.ctx.busy = true;
         this.renderHeaderAndChrome();
-        try { return await api.openTerminal(snap.profile, cols, rows); }
-        catch (err) { this.flash("err", errMsg(err), err); return null; }
+        try { return await appOpsExtra.openTerminalWithTrustOp(this.ctx, snap.profile, cols, rows, { flash: (t, m, e) => this.flash(t, m, e), loadFleet: () => this.loadFleet(), attachTerminal: (info) => this.terminalCtrl.attach(info) }); }
         finally { this.ctx.busy = false; this.renderHeaderAndChrome(); }
       },
       onWrite: (sid, data) => { void api.writeTerminal(sid, data).catch(() => {}); },
@@ -86,6 +85,8 @@ export class App {
       onFontSizeChange: (sz) => { this.ctx.terminalFontSize = sz; void api.setUiPrefs({ terminalFontSize: sz }).catch(() => {}); },
       onEnableShell: () => appOps.enableInteractiveShellOp(this.opsHost()),
       onOpenAccess: () => this.navigate("access"),
+      isDesktop: () => this.runtimeMode === "desktop",
+      onAuthorizeKey: (sess) => appOpsExtra.openAuthorizeKeyOp(this.ctx, sess, { flash: (t, m, e) => this.flash(t, m, e), loadFleet: () => this.loadFleet(), loadDetail: (id) => this.loadDetail(id) }),
       onDetach: () => { if (this.ctx.serverId) void detachPaneOp(this.detachHost(), "terminal", this.ctx.serverId); },
       onFlash: (t, m, e) => this.flash(t, m, e),
       canUpload: (sid) => {
@@ -108,6 +109,7 @@ export class App {
     setTimezonePref(this.ctx.timezone);
     const { mode, authenticated } = initTransport();
     this.runtimeMode = mode;
+    this.ctx.runtimeMode = mode;
     if (!authenticated) {
       this.root.replaceChildren(
         el("div", { className: "empty-state", style: "margin-top:18vh;" },
