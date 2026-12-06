@@ -174,23 +174,45 @@ finish()
 
 pub const UPDATES_BODY: &str = r#"
 u={'items':[],'state':'unavailable','indexTime':None,'automatic':'Unknown',
-    'constraints':'Candidate pin policy is read when available; phasing, dependency transactions and restart impact remain unverified.'}
+    'constraints':'Evaluated via read-only APT DepCache (phasing, holds, and --no-remove dependency checks); restart impact remains unverified.'}
 try:
     import apt_pkg
     apt_pkg.init_config()
     apt_pkg.config.set('Dir::Cache::pkgcache',''); apt_pkg.config.set('Dir::Cache::srcpkgcache','')
+    root_pins_unreadable=False
+    pref_file=apt_pkg.config.find_file('Dir::Etc::preferences')
+    if pref_file and os.path.exists(pref_file) and not os.access(pref_file, os.R_OK):
+        apt_pkg.config.set('Dir::Etc::preferences','/dev/null'); root_pins_unreadable=True
+    pref_dir=apt_pkg.config.find_dir('Dir::Etc::preferencesparts')
+    if pref_dir and os.path.isdir(pref_dir):
+        try:
+            with os.scandir(pref_dir) as p_entries:
+                for pe in p_entries:
+                    if pe.is_file(follow_symlinks=True) and not os.access(pe.path, os.R_OK):
+                        apt_pkg.config.set('Dir::Etc::preferencesparts','/dev/null'); root_pins_unreadable=True; break
+        except OSError:
+            apt_pkg.config.set('Dir::Etc::preferencesparts','/dev/null'); root_pins_unreadable=True
+    if root_pins_unreadable:
+        u['constraints']='Evaluated via read-only APT DepCache (some root-only pin files were unreadable; helper preview verifies exact root policy).'
     apt_pkg.init_system()
-    cache=apt_pkg.Cache(None); policy=apt_pkg.Policy(cache)
-    policy.read_pinfile(apt_pkg.config.find_file('Dir::Etc::preferences'))
-    policy.read_pindir(apt_pkg.config.find_dir('Dir::Etc::preferencesparts'))
+    cache=apt_pkg.Cache(None); depcache=apt_pkg.DepCache(cache)
+    phasing_fn=getattr(depcache,'phasing_applied',None)
+    def is_phased(p):
+        if not callable(phasing_fn): return False
+        try: return bool(phasing_fn(p))
+        except (AttributeError,TypeError,SystemError,apt_pkg.Error): return False
+    native_arch=apt_pkg.config.find('APT::Architecture')
     u['state']='fresh'
+    held_pkgs=[p for p in cache.packages if p.current_ver is not None and p.selected_state==apt_pkg.SELSTATE_HOLD]
+    raw_rows=[]; sim_pkgs=[]
     for pkg in cache.packages:
         installed=pkg.current_ver
         if installed is None: continue
-        candidate=policy.get_candidate_ver(pkg)
+        candidate=depcache.get_candidate_ver(pkg)
         held=pkg.selected_state==apt_pkg.SELSTATE_HOLD
-        if not held and (candidate is None or apt_pkg.version_compare(candidate.ver_str,installed.ver_str)<=0): continue
-        if len(u['items'])>=256: u['state']='partial'; break
+        newer=candidate is not None and apt_pkg.version_compare(candidate.ver_str,installed.ver_str)>0
+        if not held and not newer: continue
+        if len(raw_rows)>=256: u['state']='partial'; break
         origins=[]; category='unknown'
         if candidate:
             for f,_ in candidate.file_list:
@@ -199,12 +221,77 @@ try:
             if any(f.archive.endswith('-security') for f in ubuntu): category='security'
             elif ubuntu: category='ubuntu'
             elif origins: category='vendor'
-        name=pkg.name+(':'+installed.arch if installed.arch not in [apt_pkg.config.find('APT::Architecture'),'all'] else '')
-        u['items'].append({'name':safe(name),'installed':safe(installed.ver_str),
+        elig='installable'
+        if held: elig='held'
+        elif is_phased(pkg): elig='phased'
+        elif not depcache.is_upgradable(pkg): elig='pinnedBlocked'
+        else: sim_pkgs.append(pkg)
+        get_full=getattr(pkg,'get_fullname',None)
+        name=get_full(True) if callable(get_full) else (pkg.name+(':'+installed.arch if installed.arch not in [native_arch,'all'] else ''))
+        raw_rows.append((pkg,{'name':safe(name),'installed':safe(installed.ver_str),
             'candidate':safe(candidate.ver_str) if candidate else None,'category':'held' if held else category,
-            'origin':'; '.join(sorted(set(origins)))[:256] or 'Unknown'})
+            'origin':'; '.join(sorted(set(origins)))[:256] or 'Unknown','eligibility':elig}))
+    sim_states={}; sim_incomplete=False
+    if sim_pkgs:
+        def held_or_down_bad(dc):
+            if any(dc.marked_upgrade(h) or dc.marked_delete(h) or dc.marked_downgrade(h) for h in held_pkgs): return True
+            return any(dc.marked_downgrade(x) for x in cache.packages if x.current_ver is not None)
+        sim_start=time.monotonic()
+        try:
+            with apt_pkg.ActionGroup(depcache):
+                res=apt_pkg.ProblemResolver(depcache)
+                for p in sim_pkgs: depcache.mark_install(p,False,True); res.clear(p); res.protect(p)
+                for hp in held_pkgs: res.protect(hp)
+                for p in sim_pkgs: depcache.mark_install(p,True,True)
+                if depcache.broken_count>0:
+                    try: res.resolve(True)
+                    except SystemError: pass
+            batch_clean=(depcache.broken_count==0 and depcache.del_count==0 and not held_or_down_bad(depcache))
+            retest=[]
+            if batch_clean:
+                for p in sim_pkgs:
+                    if depcache.marked_upgrade(p): sim_states[p.id]='installable'
+                    else: retest.append(p)
+            else:
+                try:
+                    depcache.init()
+                    depcache.upgrade(False)
+                    up_clean=(depcache.broken_count==0 and depcache.del_count==0 and not held_or_down_bad(depcache))
+                    for p in sim_pkgs:
+                        if up_clean and depcache.marked_upgrade(p): sim_states[p.id]='installable'
+                        else: retest.append(p)
+                except (SystemError,RuntimeError,apt_pkg.Error):
+                    retest=list(sim_pkgs)
+            for idx,p in enumerate(retest):
+                if idx>=64 or (time.monotonic()-sim_start)>=8.0:
+                    sim_incomplete=True; break
+                try:
+                    depcache.init()
+                    with apt_pkg.ActionGroup(depcache):
+                        r1=apt_pkg.ProblemResolver(depcache)
+                        depcache.mark_install(p,False,True); r1.clear(p); r1.protect(p)
+                        for hp in held_pkgs: r1.protect(hp)
+                        depcache.mark_install(p,True,True)
+                        if depcache.broken_count>0:
+                            try: r1.resolve(True)
+                            except SystemError: pass
+                    if depcache.del_count>0: sim_states[p.id]='requiresRemoval'
+                    elif depcache.broken_count>0 or not depcache.marked_upgrade(p) or held_or_down_bad(depcache): sim_states[p.id]='dependencyConflict'
+                    else: sim_states[p.id]='installable'
+                except (SystemError,RuntimeError,apt_pkg.Error):
+                    sim_states[p.id]='dependencyConflict'
+        except (SystemError,RuntimeError,apt_pkg.Error):
+            sim_incomplete=True
+    for pkg,row in raw_rows:
+        if pkg.id in sim_states: row['eligibility']=sim_states[pkg.id]
+        elif pkg in sim_pkgs:
+            row['eligibility']='unverified'; sim_incomplete=True
+        u['items'].append(row)
+    if sim_incomplete:
+        if u['state']=='fresh': u['state']='partial'
+        u['constraints']+=' Some kept-back candidates exceeded read-only check budget and stay unverified until preview.'
 except PermissionError: u['state']='denied'
-except (ImportError,OSError,ValueError,AttributeError,apt_pkg.Error if 'apt_pkg' in globals() else RuntimeError):
+except (ImportError,OSError,ValueError,AttributeError,SystemError,apt_pkg.Error if 'apt_pkg' in globals() else RuntimeError):
     u['state']='unavailable'; u['items']=[]
 try:
     times=[]

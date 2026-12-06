@@ -39,6 +39,9 @@ class ActionService:
         except Rejected as error:
             prefix = "The action profile is unavailable: " if self.production else "The isolated action profile is unavailable: "
             blockers = [prefix + error.code + "."]
+            detail = getattr(error, "detail", None)
+            if isinstance(detail, str) and detail.strip():
+                blockers.append(detail.strip()[:240])
             manifest = {"protocol": 1, "machineId": self.host.machine, "bootId": self.host.boot,
                         "policyHash": self.host.policy_hash, "kind": request["kind"],
                         "targets": request["targets"], "baseline": {"blocked": error.code}}

@@ -133,6 +133,15 @@ export interface WorkloadsSample {
   items: WorkloadItem[];
 }
 
+export type PackageEligibilityState =
+  | "installable"
+  | "phased"
+  | "held"
+  | "pinnedBlocked"
+  | "requiresRemoval"
+  | "dependencyConflict"
+  | "unverified";
+
 export interface PackageItem {
   name: string;
   installed: string;
@@ -140,6 +149,7 @@ export interface PackageItem {
   category: "security" | "ubuntu" | "vendor" | "held" | "unknown";
   origin: string;
   eligible: boolean;
+  eligibilityState?: PackageEligibilityState;
   reason: string;
 }
 

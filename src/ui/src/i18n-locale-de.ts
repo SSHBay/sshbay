@@ -1,6 +1,7 @@
 /** Full German (de) locale catalog covering core and Wave 2 UI strings. */
 
 import type { LocalePack } from "./i18n-en";
+import { DE_B2_STRINGS } from "./i18n-locale-de-b2";
 import { DE_WAVE3_STRINGS } from "./i18n-locale-de-wave3";
 import { DE_WP1B_STRINGS } from "./i18n-locale-de-wp1b";
 
@@ -252,5 +253,6 @@ export const DE_LOCALE: LocalePack = {
     "rdp.securityNote": "Windows-Sicherheit (CredSSP / NLA) übernimmt die Anmeldung nativ über Windows Credential Manager, Hello oder Smartcard. SSHBay fragt oder speichert nie RDP-Passwörter, erzwingt Serverprüfung (Stufe 2 standardmäßig), hält Laufwerksfreigaben standardmäßig aus und löscht temporäre .rdp-Dateien automatisch.",
     ...DE_WAVE3_STRINGS,
     ...DE_WP1B_STRINGS,
+    ...DE_B2_STRINGS,
   },
 };

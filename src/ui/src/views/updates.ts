@@ -28,6 +28,29 @@ export interface UpdatesCallbacks {
   renderSlot?: ContextualSlotRenderer;
 }
 
+function packageStatusBadge(item: PackageItem): HTMLElement {
+  const st = item.category === "held" ? "held" : item.eligibilityState;
+  if (st === "held") return statusPill("warn", t("updates.pillHold"));
+  if (st === "phased") return statusPill("muted", t("updates.pillPhased"));
+  if (st === "pinnedBlocked") return statusPill("warn", t("updates.pillPinned"));
+  if (st === "requiresRemoval") return statusPill("warn", t("updates.pillRemoval"));
+  if (st === "dependencyConflict") return statusPill("warn", t("updates.pillConflict"));
+  if (st === "unverified") return statusPill("muted", t("updates.pillUnverified"));
+  if (item.eligible) return statusPill("ok", t("updates.pillReady"));
+  return statusPill("muted", t("updates.pillReadOnly"));
+}
+
+function localizedPackageReason(item: PackageItem): string {
+  const st = item.category === "held" ? "held" : item.eligibilityState;
+  if (st === "held") return t("updates.reasonHeld");
+  if (st === "phased") return t("updates.reasonPhased");
+  if (st === "pinnedBlocked") return t("updates.reasonPinned");
+  if (st === "requiresRemoval") return t("updates.reasonRemoval");
+  if (st === "dependencyConflict") return t("updates.reasonConflict");
+  if (st === "unverified") return t("updates.reasonUnverified");
+  return item.reason;
+}
+
 export function renderUpdatesView(
   detail: ServerDetailPayload,
   state: UpdatesState,
@@ -108,6 +131,17 @@ export function renderUpdatesView(
         ? t("updates.helperRequired")
         : `Cached inspection: ${formatAge(u.identity.observedAt)}. Refreshing package lists runs apt-get update only (no packages installed; Ubuntu release upgrades excluded).`,
     ),
+    u.constraints
+      ? el(
+          "div",
+          {
+            className: /unreadable|budget|partial/i.test(u.constraints) ? "banner warn" : "muted",
+            style: /unreadable|budget|partial/i.test(u.constraints) ? "margin-top:8px;" : "margin-top:4px;font-size:12px;",
+            role: /unreadable|budget|partial/i.test(u.constraints) ? "status" : undefined,
+          },
+          u.constraints,
+        )
+      : null,
   );
 
   const tabs = el(
@@ -166,8 +200,8 @@ export function renderUpdatesView(
         el(
           "td",
           null,
-          statusPill(item.category === "held" ? "warn" : item.eligible ? "ok" : "muted", item.category === "held" ? "Hold" : item.eligible ? "Qualified" : "Read-only"),
-          el("div", { className: "muted", style: "margin-top:3px;" }, item.reason),
+          packageStatusBadge(item),
+          el("div", { className: "muted", style: "margin-top:3px;" }, localizedPackageReason(item)),
         ),
       ),
     );
@@ -270,7 +304,15 @@ export function renderUpdatesView(
                 el(
                   "thead",
                   null,
-                  el("tr", null, el("th", { style: "width:36px;" }, headerCheck), el("th", null, "Package"), el("th", null, "Installed"), el("th", null, "Candidate"), el("th", null, "Policy")),
+                  el(
+                    "tr",
+                    null,
+                    el("th", { scope: "col", style: "width:36px;" }, headerCheck ?? el("span", { className: "sr-only" }, t("updates.selectCol"))),
+                    el("th", { scope: "col" }, "Package"),
+                    el("th", { scope: "col" }, "Installed"),
+                    el("th", { scope: "col" }, "Candidate"),
+                    el("th", { scope: "col" }, "Policy"),
+                  ),
                 ),
                 tbody,
               ),
