@@ -237,12 +237,15 @@ test.describe("WP-05, WP-06 & WP-07 Responsive Layout, Collapsible Sidebar & Gui
     await page.setViewportSize({ width: 1920, height: 1080 });
     await page.getByRole("button", { name: "Settings", exact: true }).click();
     await expect(page.getByRole("navigation", { name: "Settings sections" })).toBeVisible();
-    const gridInfo = await page.locator(".settings-grid").evaluate((el) => {
-      const cs = getComputedStyle(el);
-      return { display: cs.display, cols: cs.gridTemplateColumns.trim().split(/\s+/).length };
-    });
-    expect(gridInfo.display).toBe("grid");
-    expect(gridInfo.cols).toBe(2);
+    await expect.poll(async () =>
+      page.evaluate(() => {
+        const el = document.querySelector(".settings-grid");
+        if (!el || !el.isConnected) return null;
+        const cs = getComputedStyle(el);
+        if (!cs.display) return null;
+        return { display: cs.display, cols: cs.gridTemplateColumns.trim().split(/\s+/).length };
+      }),
+    ).toEqual({ display: "grid", cols: 2 });
 
     await page.getByRole("button", { name: "Full width", exact: true }).click();
     await expect(page.locator("html")).toHaveAttribute("data-layout-width", "full");
@@ -445,10 +448,11 @@ test.describe("WP-05, WP-06 & WP-07 Responsive Layout, Collapsible Sidebar & Gui
     await dlg.getByPlaceholder("e.g. Administrator").fill("opsadmin");
 
     await page.setViewportSize({ width: 640, height: 700 });
-    const modalCols = await dlg.locator(".form-grid").first().evaluate((el) =>
-      getComputedStyle(el).gridTemplateColumns.trim().split(/\s+/).length,
-    );
-    expect(modalCols).toBe(1);
+    await expect.poll(async () =>
+      dlg.locator(".form-grid").first().evaluate((el) =>
+        el.isConnected ? getComputedStyle(el).gridTemplateColumns.trim().split(/\s+/).length : 0,
+      ),
+    ).toBe(1);
     await page.setViewportSize({ width: 1280, height: 860 });
 
     await dlg.getByLabel("Isolate saved credential with dedicated loopback IP (127.0.x.y)").check();

@@ -11,6 +11,15 @@ const origin = "http://127.0.0.1:47343";
 const distDir = fileURLToPath(new URL("../../src/ui/dist", import.meta.url));
 const AXE_TAGS = ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"];
 
+async function stableBoundingBox(locator) {
+  let box = null;
+  await expect.poll(async () => {
+    box = await locator.boundingBox().catch(() => null);
+    return Boolean(box && box.width > 0 && box.height > 0);
+  }).toBe(true);
+  return box;
+}
+
 async function mountMockApp(page, handleInvoke) {
   await page.route(`${origin}/**`, async (route) => {
     const url = new URL(route.request().url());
@@ -313,7 +322,7 @@ test.describe("WP-03A Unified SFTP/SCP Transfer UI & Accessibility", () => {
       window.__EMIT_EVENT__("terminal-output", { sessionId: "sess-osc7", data: btoa(osc7), seq: 1 });
     });
 
-    const termBox = await page.locator(".terminal-shell").boundingBox();
+    const termBox = await stableBoundingBox(page.locator(".terminal-shell"));
     expect(termBox).not.toBeNull();
     await page.evaluate(({ x, y }) => {
       const dpr = window.devicePixelRatio || 1;
@@ -345,7 +354,8 @@ test.describe("WP-03A Unified SFTP/SCP Transfer UI & Accessibility", () => {
     await page.getByRole("button", { name: "Files" }).click();
     const rightPane = page.locator('[data-drop-zone="commander-right"]');
     await expect(rightPane).toBeVisible();
-    const rightBox = await rightPane.boundingBox();
+    await expect(page.locator('[data-drop-zone="commander-left"]').getByLabel("Select configs")).toBeVisible();
+    const rightBox = await stableBoundingBox(rightPane);
     const uploadsBeforeDrop = calls.filter((c) => c.cmd === "commander_upload").length;
     await page.evaluate(({ x, y }) => {
       const dpr = window.devicePixelRatio || 1;
@@ -405,7 +415,7 @@ test.describe("WP-03A Unified SFTP/SCP Transfer UI & Accessibility", () => {
     await page.getByRole("button", { name: "Open SSH terminal" }).click();
     await expect(page.locator(".terminal-shell")).toBeVisible();
 
-    const termBox = await page.locator(".terminal-shell").boundingBox();
+    const termBox = await stableBoundingBox(page.locator(".terminal-shell"));
     await page.evaluate(({ x, y }) => {
       const dpr = window.devicePixelRatio || 1;
       window.__SSHBAY_DND_DISPATCH__({
