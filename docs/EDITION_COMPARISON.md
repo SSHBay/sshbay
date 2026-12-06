@@ -72,8 +72,9 @@ Status values: `Implemented (OS)`, `Planned (OS)`, `Planned (Pro)`, `Planned (OS
 | Terminal Split-Broadcast Mode & Drag-and-Drop File Upload (`OS-11`) | Yes | Same | Implemented (OS) |
 | SSH tunnel manager (`-N -L`, `-R`, `-D` SOCKS5, up to 32 presets per server) | Yes | Same | Implemented (OS) |
 | Dual-pane file manager over SSH ("SSHBay Commander", `OS-08`: Local <-> Remote & Remote <-> Remote, keyboard-first, F3 Text/Hex viewer, SHA-256 transfers, chmod) | Yes | Same (plus Pro Commander Power-Tools) | Implemented (OS) / Planned (PRO-15) |
+| Shared SFTP/SCP Transfer Engine (`FUT-03` / `ADR-010`: SFTP v3 over verified `ssh.exe -s sftp`, Modern SCP & explicit opt-in Legacy `scp -O`, bounded session Transfer Queue, recursive directory transfers, interactive client-mediated `Server A <-> Server B` copy with `ForwardAgent=no`, and parameterized transfer templates) | Yes | Same (shared core transfer engine) | Planned (OS) |
 | Detachable & Re-dockable Multi-Window Tool Panes (`OS-12`) | Yes | Same | Implemented (OS) |
-| Pro Commander Power-Tools (`PRO-15`: Directory Sync, Multi-Rename, Server-to-Server, `F4` Diff Edit, Transfer Queue, Archives, FTP/FTPS) | No | Yes | Planned (Pro) |
+| Pro Commander Power-Tools (`PRO-15`: Persistent Cross-Restart Transfer Workflows, Fleet 1-to-N File Distribution, Asymmetric Directory Sync & Compare, Multi-Rename Tool, `F4` Validated Diff Edit, Remote Archive Browsing, FTPS with unencrypted FTP disabled by default if introduced, and Client Transfer Audit Exports) | No | Yes | Planned (Pro) |
 | Validated remote config editing with diff, syntax check and auto-backup | No | Yes | Planned (Pro) |
 
 ### Remote desktop and hybrid Windows fleets
