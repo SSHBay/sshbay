@@ -46,6 +46,7 @@ const WEB_ALLOWED_COMMANDS: &[&str] = &[
     "commander_remote_move", "commander_remote_delete", "commander_remote_chmod",
     "commander_upload_bytes", "commander_cancel_transfer", "commander_list_transfers",
     "clear_finished_transfers", "get_transfer_settings", "set_transfer_settings",
+    "commander_bridge_transfer",
     // commands_extra.rs
     "list_tunnels", "start_tunnel", "stop_tunnel", "get_host_diagnostics", "list_remote_dir",
     "preview_remote_file", "list_snippets", "get_metric_history", "list_tunnel_presets",

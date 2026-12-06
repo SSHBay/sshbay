@@ -41,6 +41,7 @@ function formatProtocolLabel(raw?: string | null): string | null {
   if (raw === "sftp") return t("transfer.protoDisplaySftp");
   if (raw === "modernScp") return t("transfer.protoDisplayModernScp");
   if (raw === "legacyScp") return t("transfer.protoDisplayLegacyScp");
+  if (raw === "sftpBridge") return t("transfer.protoSftpBridge");
   return raw;
 }
 
@@ -235,7 +236,7 @@ function renderTransferRow(tr: TransferInfo, ctx: RouterContext, hooks: Transfer
   const active = isActiveTransferStatus(tr.status);
   const pct = computePct(tr);
   const meta = statusMeta(tr.status);
-  const dirLabel = tr.direction === "upload" ? t("transfer.dirUpload") : t("transfer.dirDownload");
+  const dirLabel = tr.direction === "upload" ? t("transfer.dirUpload") : tr.direction === "bridge" ? t("transfer.dirBridge") : t("transfer.dirDownload");
   const name = shortItemName(tr.sourcePath);
   const protoLabel = formatProtocolLabel(tr.protocolUsed);
   const isDesktop = ctx.runtimeMode === "desktop";
@@ -256,7 +257,7 @@ function renderTransferRow(tr: TransferInfo, ctx: RouterContext, hooks: Transfer
         t("common.cancel"),
       ),
     );
-  } else if (isDesktop && (tr.status === "failed" || tr.status === "interrupted" || tr.status === "cancelled")) {
+  } else if (isDesktop && tr.direction !== "bridge" && (tr.status === "failed" || tr.status === "interrupted" || tr.status === "cancelled")) {
     if (tr.resumable) {
       actionBtns.push(
         el(

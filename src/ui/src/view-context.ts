@@ -2,6 +2,7 @@ import { api, DEFAULT_THRESHOLDS } from "./app-actions";
 import * as appOpsExtra from "./app-ops-extra";
 import type { ThemePref, ViewId } from "./chrome";
 import { createInitialCommanderState, type CommanderState } from "./commander-types";
+import { loadStoredCommanderClassicTab } from "./layout-prefs";
 import type { DetachedPaneInfo, DetachedPaneKind } from "./detached-pane";
 import { FALLBACK_EDITION_INFO } from "./pro-catalog";
 import type { AddServerTab } from "./server-import";
@@ -101,6 +102,7 @@ export interface RouterContext {
   sshAgentLoading: boolean;
   filesLoading: boolean;
   commanderState: CommanderState;
+  commanderClassicTab: boolean;
   serverTags: Record<string, string>;
   serverAuthModes: Record<string, SshAuthMode>;
   serverTransferProtocols: Record<string, TransferProtocolPref>;
@@ -222,6 +224,7 @@ export function createInitialContext(theme: ThemePref, timezone: TimezonePref = 
     metricHistoryLoading: false,
     filesLoading: false,
     commanderState: createInitialCommanderState(),
+    commanderClassicTab: loadStoredCommanderClassicTab(),
     serverTags: {},
     serverAuthModes: {},
     serverTransferProtocols: {},
@@ -284,7 +287,7 @@ export function resetServerContext(ctx: RouterContext, serverId: string): void {
   ctx.scheduleFirewall = null;
   ctx.scheduleLoading = false;
   ctx.filesLoading = false;
-  ctx.commanderState = createInitialCommanderState();
+  ctx.commanderState.inlinePreview = null;
   ctx.metricHistory = null;
   ctx.metricHistoryLoading = false;
   ctx.workloadsState = { subtab: "all", filter: "all", search: "", openIds: new Set<string>(), logsByTarget: {} };

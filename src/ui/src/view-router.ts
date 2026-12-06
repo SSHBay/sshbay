@@ -1,4 +1,5 @@
 import { api, errMsg } from "./app-actions";
+import { saveStoredCommanderClassicTab } from "./layout-prefs";
 import * as appOpsExtra from "./app-ops-extra";
 import { buildSettingsRouteCallbacks } from "./app-tools";
 import { loadAssetsStateOp, loadSchemaBackupsOp } from "./asset-ops";
@@ -338,10 +339,21 @@ export function renderActiveView(ctx: RouterContext, act: RouterActions): HTMLEl
       interactiveShell: p.access.interactiveShell,
       isProd: isProductionTag(ctx.serverTags[p.id]),
       defaultRemoteDir: p.sshOptions?.defaultRemoteDir,
+      fleet: ctx.fleet,
+      serverTags: ctx.serverTags,
+      serverProtocols: ctx.serverTransferProtocols,
+      classicTabMode: ctx.commanderClassicTab,
+      onToggleClassicTabMode: (next) => {
+        ctx.commanderClassicTab = next;
+        saveStoredCommanderClassicTab(next);
+        void api.setUiPrefs({ commanderClassicTab: next }).catch(() => {});
+        act.renderBody();
+      },
+      onSaveSnippet: async (title, cat, cmd) => { await api.saveSnippet(title, cat, cmd); },
       state: ctx.commanderState,
       render: act.renderBody,
       flash: act.flash,
-      quickDownload: (path) => act.downloadRemoteFile(p.id, path),
+      quickDownload: (path, sid) => act.downloadRemoteFile(sid ?? p.id, path),
     }, popOutFiles);
   }
   if (ctx.view === "review") {

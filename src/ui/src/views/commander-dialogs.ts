@@ -1,14 +1,16 @@
 /** Confirmation, prompt, overwrite, and hotlist modals for SSHBay Commander (with focus restoration). */
 
-import type { HotlistBookmark, PaneMode } from "../commander-types";
+import type { HotlistBookmark, PaneMode, PaneSide } from "../commander-types";
 import { el, icon, showManagedModal, statusPill } from "../dom";
 import { t } from "../i18n";
+import { commanderModalFallback } from "./commander-menus";
 
 export function openTextPromptModal(opts: {
   title: string;
   label: string;
   initialValue?: string;
   confirmLabel: string;
+  activeSide?: PaneSide;
   onConfirm: (value: string) => Promise<void>;
 }): void {
   let closeModal = () => {};
@@ -44,7 +46,7 @@ export function openTextPromptModal(opts: {
     el("div", { className: "modal-head" }, el("h3", null, opts.title), el("button", { type: "button", className: "icon-btn", "aria-label": t("common.close"), onClick: () => closeModal() }, icon("close", 16))),
     form,
   );
-  closeModal = showManagedModal(dialog);
+  closeModal = showManagedModal(dialog, { fallbackFocus: commanderModalFallback(opts.activeSide ?? "left") });
   input.focus();
   input.select();
 }
@@ -53,6 +55,7 @@ export function openDeleteConfirmModal(opts: {
   side: PaneMode;
   paths: string[];
   isProd: boolean;
+  activeSide?: PaneSide;
   onConfirm: () => Promise<void>;
 }): void {
   let closeModal = () => {};
@@ -92,7 +95,7 @@ export function openDeleteConfirmModal(opts: {
     ),
     el("div", { className: "modal-foot" }, el("button", { type: "button", className: "btn sm", onClick: () => closeModal() }, t("common.cancel")), delBtn),
   );
-  closeModal = showManagedModal(dialog);
+  closeModal = showManagedModal(dialog, { fallbackFocus: commanderModalFallback(opts.activeSide ?? "left") });
   if (confirmIn) confirmIn.focus();
 }
 
@@ -102,6 +105,7 @@ export function openMoveConfirmModal(opts: {
   paths: string[];
   destPath: string;
   isProd: boolean;
+  activeSide?: PaneSide;
 }): Promise<boolean> {
   return new Promise((resolve) => {
     let settled = false;
@@ -133,7 +137,7 @@ export function openMoveConfirmModal(opts: {
       el("div", { className: "modal-foot" }, el("button", { type: "button", className: "btn sm", onClick: () => finish(false) }, t("common.cancel")), confirmBtn),
     );
     dialog.addEventListener("close", () => { if (!settled) { settled = true; resolve(false); } });
-    closeModal = showManagedModal(dialog);
+    closeModal = showManagedModal(dialog, { fallbackFocus: commanderModalFallback(opts.activeSide ?? "left") });
   });
 }
 
@@ -142,6 +146,7 @@ export function openOverwriteConfirmModal(opts: {
   destPath: string;
   dstIsRemote: boolean;
   isProd: boolean;
+  activeSide?: PaneSide;
 }): Promise<boolean> {
   return new Promise((resolve) => {
     let settled = false;
@@ -171,7 +176,7 @@ export function openOverwriteConfirmModal(opts: {
       el("div", { className: "modal-foot" }, el("button", { type: "button", className: "btn sm", onClick: () => finish(false) }, t("common.cancel")), confirmBtn),
     );
     dialog.addEventListener("close", () => { if (!settled) { settled = true; resolve(false); } });
-    closeModal = showManagedModal(dialog);
+    closeModal = showManagedModal(dialog, { fallbackFocus: commanderModalFallback(opts.activeSide ?? "left") });
   });
 }
 
@@ -179,6 +184,7 @@ export function openHotlistModal(opts: {
   hotlist: HotlistBookmark[];
   currentSide: PaneMode;
   currentPath: string;
+  activeSide?: PaneSide;
   onJump: (bm: HotlistBookmark) => void;
   onAdd: (label: string, side: PaneMode, path: string) => void;
   onRemove: (id: string) => void;
@@ -249,5 +255,5 @@ export function openHotlistModal(opts: {
     el("div", { className: "modal-foot" }, el("button", { type: "button", className: "btn sm", onClick: () => closeModal() }, t("common.close"))),
   );
   renderList();
-  closeModal = showManagedModal(dialog);
+  closeModal = showManagedModal(dialog, { fallbackFocus: commanderModalFallback(opts.activeSide ?? "left") });
 }

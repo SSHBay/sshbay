@@ -50,11 +50,17 @@ pub struct TransferOutcome {
 pub fn write_motw_zone_identifier(target_path: &Path) {
     #[cfg(windows)]
     {
-        // Never create stray `:Zone.Identifier` sibling files on WSL2 ext4 mounts.
-        if is_wsl_unc_path(target_path) {
-            return;
-        }
-        let mut ads = target_path.as_os_str().to_os_string();
+        // Never create stray `:Zone.Identifier` sibling files on WSL2 ext4 mounts,
+        // but still tag Windows NTFS targets accessed via `\\wsl.localhost\<distro>\mnt\<drive>`.
+        let effective = if is_wsl_unc_path(target_path) {
+            let Some(projected) = crate::commander_local_guard::project_wsl_mnt_to_windows(target_path) else {
+                return;
+            };
+            projected
+        } else {
+            target_path.to_path_buf()
+        };
+        let mut ads = effective.as_os_str().to_os_string();
         ads.push(":Zone.Identifier");
         let _ = std::fs::write(PathBuf::from(ads), "[ZoneTransfer]\r\nZoneId=3\r\n");
     }
@@ -108,16 +114,17 @@ async fn hash_local_range(file: &mut tokio::fs::File, start: u64, len: u64) -> A
     Ok(hasher.finalize().into())
 }
 
-async fn resolve_remote_conflict<W: AsyncWrite + Unpin, R: AsyncRead + Unpin>(
+pub(crate) async fn resolve_remote_conflict<W: AsyncWrite + Unpin, R: AsyncRead + Unpin>(
     session: &mut SftpSession<W, R>,
     dest_dir: &str,
     name: &str,
     policy: ConflictPolicy,
 ) -> AppResult<Option<String>> {
     let base_dest = join_sftp_path(dest_dir, name);
-    let existing = session.lstat(&base_dest).await.ok();
-    let Some(attrs) = existing else {
-        return Ok(Some(base_dest));
+    let attrs = match session.lstat(&base_dest).await {
+        Ok(a) => a,
+        Err(e) if e.code == "notFound" => return Ok(Some(base_dest)),
+        Err(e) => return Err(e),
     };
     if attrs.is_dir() && !attrs.is_symlink() {
         return Err(AppError::conflict("fileExists", "Cannot overwrite an existing remote directory."));
@@ -129,8 +136,10 @@ async fn resolve_remote_conflict<W: AsyncWrite + Unpin, R: AsyncRead + Unpin>(
         ConflictPolicy::Rename => {
             for idx in 1..=999u32 {
                 let cand = join_sftp_path(dest_dir, &numbered_rename_candidate(name, idx));
-                if session.lstat(&cand).await.is_err() {
-                    return Ok(Some(cand));
+                match session.lstat(&cand).await {
+                    Ok(_) => continue,
+                    Err(e) if e.code == "notFound" => return Ok(Some(cand)),
+                    Err(e) => return Err(e),
                 }
             }
             Err(AppError::conflict("fileExists", "Could not allocate a unique remote filename."))

@@ -20,6 +20,7 @@ struct LocalWalkPlan {
     files: Vec<(PathBuf, String, String, u64)>,
     total_bytes: u64,
     symlinks_skipped: u64,
+    non_regular_skipped: u64,
 }
 
 fn collect_local_dir_plan(root: &Path, remote_root: &str) -> AppResult<LocalWalkPlan> {
@@ -28,6 +29,7 @@ fn collect_local_dir_plan(root: &Path, remote_root: &str) -> AppResult<LocalWalk
         files: Vec::new(),
         total_bytes: 0,
         symlinks_skipped: 0,
+        non_regular_skipped: 0,
     };
     let mut stack: Vec<(PathBuf, String, usize)> = vec![(root.to_path_buf(), remote_root.to_string(), 0)];
     while let Some((cur_local, cur_remote, depth)) = stack.pop() {
@@ -60,6 +62,8 @@ fn collect_local_dir_plan(root: &Path, remote_root: &str) -> AppResult<LocalWalk
             } else if meta.is_file() {
                 plan.total_bytes = plan.total_bytes.saturating_add(meta.len());
                 plan.files.push((path, cur_remote.clone(), safe_name, meta.len()));
+            } else {
+                plan.non_regular_skipped += 1;
             }
         }
     }
@@ -166,7 +170,7 @@ where
     }
     let mut agg_bytes = 0u64;
     let mut files_done = 0u64;
-    let mut files_skipped = 0u64;
+    let mut files_skipped = plan.non_regular_skipped;
     for (local_file, parent_remote, name, _fsize) in plan.files {
         check_cancel(&mut cancel_rx, "upload")?;
         let base_bytes = agg_bytes;
@@ -259,6 +263,7 @@ where
     let mut files: Vec<(String, PathBuf, u64)> = Vec::new();
     let mut total_bytes = 0u64;
     let mut symlinks_skipped = 0u64;
+    let mut non_regular_skipped = 0u64;
     let mut stack: Vec<(String, PathBuf, usize)> = vec![(remote_path.clone(), local_root.clone(), 0)];
 
     while let Some((cur_rem, cur_loc, depth)) = stack.pop() {
@@ -289,6 +294,8 @@ where
                 let sz = e.attrs.size.unwrap_or(0);
                 total_bytes = total_bytes.saturating_add(sz);
                 files.push((child_rem, cur_loc.clone(), sz));
+            } else {
+                non_regular_skipped += 1;
             }
         }
     }
@@ -300,7 +307,7 @@ where
     let files_total = files.len() as u64;
     let mut agg_bytes = 0u64;
     let mut files_done = 0u64;
-    let mut files_skipped = 0u64;
+    let mut files_skipped = non_regular_skipped;
     for (rem_file, dst_dir, _fsize) in files {
         check_cancel(&mut cancel_rx, "download")?;
         let base_bytes = agg_bytes;

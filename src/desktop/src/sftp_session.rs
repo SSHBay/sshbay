@@ -7,7 +7,7 @@ use crate::sftp_wire::{
     sftp_status_to_error, write_packet, SftpAttrs, SftpDirEntry, WireBuf, SFTP_PROTOCOL_VERSION,
     SSH_FXP_ATTRS, SSH_FXP_CLOSE, SSH_FXP_EXTENDED, SSH_FXP_FSTAT, SSH_FXP_HANDLE, SSH_FXP_INIT,
     SSH_FXP_LSTAT, SSH_FXP_MKDIR, SSH_FXP_NAME, SSH_FXP_OPEN, SSH_FXP_OPENDIR, SSH_FXP_READDIR,
-    SSH_FXP_REALPATH, SSH_FXP_REMOVE, SSH_FXP_RENAME, SSH_FXP_RMDIR, SSH_FXP_SETSTAT, SSH_FXP_STAT,
+    SSH_FXP_READLINK, SSH_FXP_REALPATH, SSH_FXP_REMOVE, SSH_FXP_RENAME, SSH_FXP_RMDIR, SSH_FXP_SETSTAT, SSH_FXP_STAT,
     SSH_FXP_STATUS, SSH_FXP_VERSION, SSH_FX_EOF, SSH_FX_OK,
 };
 use std::collections::BTreeMap;
@@ -348,5 +348,35 @@ impl<W: AsyncWrite + Unpin, R: AsyncRead + Unpin> SftpSession<W, R> {
             write_packet(&mut self.writer, SSH_FXP_RENAME, &wb.into_inner()).await?;
         }
         self.expect_status(id).await
+    }
+
+    pub async fn readlink(&mut self, path: &str) -> AppResult<String> {
+        let id = self.alloc_id();
+        let mut wb = WireBuf::with_capacity(8 + path.len());
+        wb.push_u32(id);
+        wb.push_str(path);
+        write_packet(&mut self.writer, SSH_FXP_READLINK, &wb.into_inner()).await?;
+        let (ty, payload) = read_packet(&mut self.reader, false).await?;
+        match ty {
+            SSH_FXP_NAME => {
+                let (rid, names) = decode_names(&payload)?;
+                if rid != id {
+                    return Err(AppError::unavailable("invalidSftpPacket", "SFTP readlink ID mismatch."));
+                }
+                names
+                    .into_iter()
+                    .next()
+                    .map(|n| n.filename)
+                    .ok_or_else(|| AppError::unavailable("invalidSftpPacket", "SFTP readlink returned empty name."))
+            }
+            SSH_FXP_STATUS => {
+                let st = decode_status(&payload)?;
+                if st.req_id != id {
+                    return Err(AppError::unavailable("invalidSftpPacket", "SFTP readlink status ID mismatch."));
+                }
+                Err(sftp_status_to_error(&st))
+            }
+            _ => Err(AppError::unavailable("invalidSftpPacket", "Unexpected packet in SFTP READLINK.")),
+        }
     }
 }

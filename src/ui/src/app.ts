@@ -255,12 +255,18 @@ export class App {
       serverId: id, connected: snap?.connection.state === "connected",
       interactiveShell: Boolean(snap?.profile.access.interactiveShell), isProd: isProductionTag(this.ctx.serverTags[id]),
       defaultRemoteDir: snap?.profile.sshOptions?.defaultRemoteDir,
+      fleet: this.ctx.fleet, serverTags: this.ctx.serverTags, serverProtocols: this.ctx.serverTransferProtocols,
+      classicTabMode: this.ctx.commanderClassicTab,
       state: this.ctx.commanderState, render: () => this.renderBody(),
       flash: (t: "ok" | "err" | "warn", m: string, e?: unknown) => this.flash(t, m, e),
-      quickDownload: (rp: string) => this.downloadRemoteFile(id, rp),
+      quickDownload: (rp: string, sid?: string) => this.downloadRemoteFile(sid ?? id, rp),
     };
   }
-  private openRemoteDir(id: string, path: string): Promise<void> { return loadTab(this.commanderHost(id), "right", path); }
+  private openRemoteDir(id: string, path: string): Promise<void> {
+    const rt = this.ctx.commanderState.right.tabs.find((x) => x.id === this.ctx.commanderState.right.activeTabId) ?? this.ctx.commanderState.right.tabs[0];
+    if (rt) { rt.mode = "remote"; rt.remoteServerId = id; rt.transferOnlyMode = false; }
+    return loadTab(this.commanderHost(id), "right", path);
+  }
   private initCommander(id: string): Promise<void> { return initCommanderIfNeeded(this.commanderHost(id)); }
 
   private downloadRemoteFile(id: string, path: string): Promise<void> {

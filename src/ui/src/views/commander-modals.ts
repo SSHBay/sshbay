@@ -1,8 +1,9 @@
 import { copyTextSafe } from "../app-actions";
-import type { CommanderFilePreview, CommanderFileStat, PaneMode } from "../commander-types";
+import type { CommanderFilePreview, CommanderFileStat, PaneMode, PaneSide } from "../commander-types";
 import { formatShortBytes } from "../commander-types";
 import { el, formatTimestamp, icon, showManagedModal, statusPill } from "../dom";
 import { t } from "../i18n";
+import { commanderModalFallback } from "./commander-menus";
 
 export {
   openDeleteConfirmModal,
@@ -15,6 +16,7 @@ export {
 export function openViewerModal(
   preview: CommanderFilePreview,
   onDownload?: () => void,
+  activeSide: PaneSide = "left",
 ): void {
   let mode: "text" | "hex" = preview.binary ? "hex" : "text";
   let query = "";
@@ -78,7 +80,7 @@ export function openViewerModal(
     el(
       "div",
       { className: "modal-head" },
-      el("div", null, el("h3", null, `F3 Viewer - ${preview.path}`), el("div", { className: "muted" }, `${formatShortBytes(preview.size)}${preview.truncated ? " (capped at 128 KiB)" : ""}${preview.binary ? " · Binary" : ""}`)),
+      el("div", null, el("h3", null, `F3 Viewer - ${preview.path}`), el("div", { className: "muted" }, `${formatShortBytes(preview.size)}${preview.truncated ? ` (${t("cmd.viewerTruncated")})` : ""}${preview.binary ? " · Binary" : ""}`)),
       el("button", { type: "button", className: "icon-btn", "aria-label": t("common.close"), onClick: () => closeModal() }, icon("close", 16)),
     ),
     el(
@@ -110,10 +112,21 @@ export function openViewerModal(
       ev.preventDefault();
       searchIn.focus();
       searchIn.select();
+      return;
+    }
+    if (ev.key === "F3") {
+      ev.preventDefault();
+      ev.stopPropagation();
+      if (query) {
+        matchIdx += ev.shiftKey ? -1 : 1;
+        renderBody();
+      } else {
+        closeModal();
+      }
     }
   });
   renderBody();
-  closeModal = showManagedModal(dialog);
+  closeModal = showManagedModal(dialog, { fallbackFocus: commanderModalFallback(activeSide) });
 }
 
 export function openPropertiesModal(opts: {
@@ -121,6 +134,7 @@ export function openPropertiesModal(opts: {
   side: PaneMode;
   canWriteRemote: boolean;
   isProd: boolean;
+  activeSide?: PaneSide;
   onComputeSha256: () => Promise<CommanderFileStat>;
   onApplyChmod?: (modeOctal: string) => Promise<void>;
 }): void {
@@ -256,7 +270,7 @@ export function openPropertiesModal(opts: {
     ),
     el("div", { className: "modal-foot" }, el("button", { type: "button", className: "btn sm", onClick: () => closeModal() }, t("common.close"))),
   );
-  closeModal = showManagedModal(dialog);
+  closeModal = showManagedModal(dialog, { fallbackFocus: commanderModalFallback(opts.activeSide ?? "left") });
 }
 
 function formatOctal(val: number): string {

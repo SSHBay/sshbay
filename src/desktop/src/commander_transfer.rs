@@ -29,7 +29,7 @@ use tokio::sync::{broadcast, oneshot};
 use uuid::Uuid;
 
 /// RAII guard guaranteeing queue slot release and staged temp-file cleanup even on dropped/panicked futures.
-struct TransferSlotGuard {
+pub(crate) struct TransferSlotGuard {
     queue: Arc<TransferQueueState>,
     transfer_id: String,
     stage_file: Option<PathBuf>,
@@ -37,11 +37,11 @@ struct TransferSlotGuard {
 }
 
 impl TransferSlotGuard {
-    fn new(queue: Arc<TransferQueueState>, transfer_id: String, stage_file: Option<PathBuf>) -> Self {
+    pub(crate) fn new(queue: Arc<TransferQueueState>, transfer_id: String, stage_file: Option<PathBuf>) -> Self {
         Self { queue, transfer_id, stage_file, armed: true }
     }
 
-    fn disarm(&mut self) {
+    pub(crate) fn disarm(&mut self) {
         self.armed = false;
         if let Some(f) = self.stage_file.take() {
             let _ = std::fs::remove_file(f);
@@ -62,7 +62,7 @@ impl Drop for TransferSlotGuard {
 
 pub struct TransferManager {
     pub(crate) data_dir: PathBuf,
-    store: Arc<Store>,
+    pub(crate) store: Arc<Store>,
     observations: Arc<ObservationManager>,
     pub queue: Arc<TransferQueueState>,
     teardown_epoch: Mutex<Arc<AtomicU64>>,
@@ -104,7 +104,7 @@ impl TransferManager {
         *self.teardown_epoch.lock().unwrap_or_else(|e| e.into_inner()) = epoch;
     }
 
-    fn current_epoch(&self) -> u64 {
+    pub(crate) fn current_epoch(&self) -> u64 {
         self.teardown_epoch.lock().unwrap_or_else(|e| e.into_inner()).load(Ordering::SeqCst)
     }
 
@@ -152,7 +152,7 @@ impl TransferManager {
         Ok((fresh, target.host_key, lease, auth_mode))
     }
 
-    fn verify_still_permitted(&self, server_id: &str, start_epoch: u64, require_shell: bool) -> AppResult<()> {
+    pub(crate) fn verify_still_permitted(&self, server_id: &str, start_epoch: u64, require_shell: bool) -> AppResult<()> {
         let ok = self.current_epoch() == start_epoch
             && self
                 .store
@@ -420,8 +420,8 @@ impl TransferManager {
                 }
                 TransferProtocol::ModernScp | TransferProtocol::LegacyScp => {
                     let legacy = proto == TransferProtocol::LegacyScp;
-                    let sq = rpath.replace('\'', "'\\''");
-                    let recursive = run_ssh(&binding, Some(&lease.path), &format!("if [ -d '{sq}' ]; then printf DIR; fi"), None, Duration::from_secs(8), 64)
+                    let quoted = crate::scp_provider::shell_quote_remote_path_allowing_tilde(rpath);
+                    let recursive = run_ssh(&binding, Some(&lease.path), &format!("if [ -d {quoted} ]; then printf DIR; fi"), None, Duration::from_secs(8), 64)
                         .await
                         .is_ok_and(|o| o.host_key.as_deref() == Some(expected_hk.as_str()) && o.stdout.trim() == "DIR");
                     let kbps = self.queue.limiter.limit_kbps();
