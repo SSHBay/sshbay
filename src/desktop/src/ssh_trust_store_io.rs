@@ -39,7 +39,10 @@ pub(crate) fn trust_lookup_key(host: &str, port: u16, allow_bare: bool) -> Strin
 /// and propagating all other I/O errors so transient failures or non-UTF-8 comments never wipe keys.
 pub(crate) fn read_existing_lines_lossy(path: &Path) -> AppResult<Vec<String>> {
     match std::fs::read(path) {
-        Ok(bytes) => Ok(String::from_utf8_lossy(&bytes).lines().map(str::to_string).collect()),
+        Ok(bytes) => Ok(crate::ssh_trust_resolve::split_lines_cr_lf(&bytes)
+            .into_iter()
+            .map(|raw| String::from_utf8_lossy(raw).into_owned())
+            .collect()),
         Err(err) if err.kind() == ErrorKind::NotFound => Ok(Vec::new()),
         Err(err) => Err(AppError::internal(format!("Could not read known_hosts file: {err}"))),
     }

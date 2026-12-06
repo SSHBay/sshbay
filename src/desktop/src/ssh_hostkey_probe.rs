@@ -12,8 +12,7 @@ use crate::ssh_auth::SshAuthMode;
 use crate::ssh_discovery::{validate_direct_config, DirectSshConfig};
 use crate::ssh_error_classify::classify_ssh_stderr;
 use crate::ssh_hostkey::{
-    collect_revoked_fingerprints, collect_revoked_lines, known_host_line_fingerprint,
-    verified_fingerprint_from_stderr, write_known_hosts_lease,
+    known_host_line_fingerprint, verified_fingerprint_from_stderr, write_known_hosts_lease,
 };
 use crate::ssh_trust_resolve::resolve_authoritative_jump_hops_lines;
 use crate::ssh_trust_store::{all_known_hosts_for_binding, inspect_endpoint_trust};
@@ -273,7 +272,8 @@ pub async fn probe_candidate_host_key(
         let (mut hop_lines, all_hop_paths) =
             resolve_authoritative_jump_hops_lines(data_dir, &binding.jump_hops, &binding.known_hosts)?;
         let mut seen: HashSet<String> = hop_lines.iter().cloned().collect();
-        for rev in collect_revoked_lines(&all_hop_paths) {
+        let (hop_revoked, _) = crate::ssh_trust_resolve::collect_validated_revoked(&all_hop_paths)?;
+        for rev in hop_revoked {
             if seen.insert(rev.clone()) {
                 hop_lines.push(rev);
             }
@@ -315,16 +315,16 @@ pub async fn probe_candidate_host_key(
     let (_, mut key_type, b64, mut fingerprint) = parse_single_known_host_key(&raw_line)?;
     let lookup_key = trust_lookup_key(eff_host, eff_port, allow_bare);
     let mut canonical_line = format!("{lookup_key} {key_type} {b64}");
-    let revoked = collect_revoked_fingerprints(&all_paths);
+    let (revoked_lines, revoked) = crate::ssh_trust_resolve::collect_validated_revoked(&all_paths)?;
 
     // Multi-key check (`L-3`): if a different key algorithm is already pinned (e.g. RSA pinned while
     // default probe negotiated Ed25519), check whether the server still proves a pinned key first.
     let mut verified_existing = existing.fingerprints.iter().any(|fp| fp == &fingerprint);
     if !verified_existing && !existing.lines.is_empty() && existing.status != "revoked" && !revoked.contains(&fingerprint) {
         let mut verify_lines = existing.lines.clone();
-        for rev_l in collect_revoked_lines(&all_paths) {
-            if !verify_lines.contains(&rev_l) {
-                verify_lines.push(rev_l);
+        for rev_l in &revoked_lines {
+            if !verify_lines.contains(rev_l) {
+                verify_lines.push(rev_l.clone());
             }
         }
         if let Ok(verify_lease) = write_known_hosts_lease(data_dir, &verify_lines) {

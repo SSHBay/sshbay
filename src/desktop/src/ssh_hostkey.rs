@@ -6,7 +6,9 @@ use crate::error::{AppError, AppResult};
 use crate::ssh::SshAliasBinding;
 use crate::ssh_discovery::split_ssh_tokens;
 use crate::ssh_trust_resolve::{
-    collect_all_trust_paths, resolve_authoritative_jump_hops_lines, resolve_authoritative_target_lines,
+    collect_all_trust_paths, collect_validated_revoked, resolve_authoritative_jump_hops_lines,
+    resolve_authoritative_target_lines, split_lines_cr_lf, trim_ascii_horiz,
+    validate_private_trust_store,
 };
 use crate::ssh_trust_store::pinned_known_hosts_path;
 use base64::Engine;
@@ -116,17 +118,14 @@ pub fn collect_revoked_lines(paths: &[PathBuf]) -> Vec<String> {
             continue;
         }
         let Ok(bytes) = std::fs::read(path) else { continue };
-        let content = String::from_utf8_lossy(&bytes);
-        for raw in content.lines() {
-            let line = raw.trim();
-            if line.is_empty() || line.starts_with('#') {
-                continue;
-            }
-            if line.split_whitespace().next().is_some_and(|t| t.eq_ignore_ascii_case("@revoked"))
-                && known_host_line_fingerprint(line).is_some()
-                && seen.insert(line.to_string())
+        for raw in split_lines_cr_lf(&bytes) {
+            let trimmed = trim_ascii_horiz(raw);
+            if let Ok(Some((canonical, _))) =
+                crate::ssh_trust_resolve::parse_validated_revoked_raw_line(trimmed)
             {
-                lines.push(line.to_string());
+                if seen.insert(canonical.clone()) {
+                    lines.push(canonical);
+                }
             }
         }
     }
@@ -149,8 +148,9 @@ pub fn acquire_pinned_known_hosts(
         return Err(AppError::forbidden("hostTrustRequired", "Invalid pinned SSH host key fingerprint."));
     }
     let all_paths = collect_all_trust_paths(data_dir, &binding.known_hosts, &binding.jump_hops);
-    crate::ssh_trust_resolve::ensure_known_hosts_size_bounds(&all_paths)?;
-    let revoked_fps = collect_revoked_fingerprints(&all_paths);
+    let private_store = pinned_known_hosts_path(data_dir);
+    validate_private_trust_store(&private_store)?;
+    let (revoked_lines, revoked_fps) = collect_validated_revoked(&all_paths)?;
     if revoked_fps.contains(expected_host_key) {
         return Err(AppError::forbidden(
             "hostKeyRevoked",
@@ -160,7 +160,7 @@ pub fn acquire_pinned_known_hosts(
 
     let (eff_host, eff_port, allow_bare) = binding.effective_host_key_target();
     let target_trust = resolve_authoritative_target_lines(
-        &pinned_known_hosts_path(data_dir),
+        &private_store,
         &binding.known_hosts,
         &revoked_fps,
         eff_host,
@@ -204,7 +204,7 @@ pub fn acquire_pinned_known_hosts(
             matched.push(line);
         }
     }
-    for rev_line in collect_revoked_lines(&all_paths) {
+    for rev_line in revoked_lines {
         if seen.insert(rev_line.clone()) {
             matched.push(rev_line);
         }

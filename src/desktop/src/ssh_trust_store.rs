@@ -6,17 +6,15 @@ use crate::asset_model::sync_ssh_transport_after_change_on;
 use crate::error::{AppError, AppResult};
 use crate::ssh::{resolve_profile_with_identity, SshAliasBinding};
 use crate::ssh_discovery::DirectSshConfig;
-use crate::ssh_hostkey::{
-    collect_revoked_fingerprints, collect_revoked_lines, known_host_line_fingerprint,
-    write_known_hosts_lease, PinnedKnownHostsLease,
-};
+use crate::ssh_hostkey::{known_host_line_fingerprint, write_known_hosts_lease, PinnedKnownHostsLease};
 use crate::ssh_hostkey_probe::resolve_probe_binding;
 pub use crate::ssh_hostkey_probe::{
     parse_single_known_host_key, probe_candidate_host_key, validate_known_host_line_for_binding,
     HostKeyProbeResult,
 };
 use crate::ssh_trust_resolve::{
-    collect_all_trust_paths, resolve_authoritative_jump_hops_lines, resolve_authoritative_target_lines,
+    collect_all_trust_paths, collect_validated_revoked, resolve_authoritative_jump_hops_lines,
+    resolve_authoritative_target_lines, validate_private_trust_store,
 };
 pub use crate::ssh_trust_store_io::{append_line_atomic, META_HOST_KEY_TRUST};
 use crate::ssh_trust_store_io::{
@@ -117,10 +115,10 @@ pub fn inspect_endpoint_trust(
     binding: &SshAliasBinding,
 ) -> AppResult<EndpointTrustState> {
     let all_paths = all_known_hosts_for_binding(data_dir, binding);
-    crate::ssh_trust_resolve::ensure_known_hosts_size_bounds(&all_paths)?;
-    let revoked_fps = collect_revoked_fingerprints(&all_paths);
-    let (eff_host, eff_port, allow_bare) = binding.effective_host_key_target();
     let private_store = pinned_known_hosts_path(data_dir);
+    validate_private_trust_store(&private_store)?;
+    let (_, revoked_fps) = collect_validated_revoked(&all_paths)?;
+    let (eff_host, eff_port, allow_bare) = binding.effective_host_key_target();
 
     let lines = match resolve_authoritative_target_lines(
         &private_store,
@@ -207,7 +205,8 @@ pub fn acquire_known_endpoint_lease(
     }
     // Always include every @revoked line across all known_hosts files so OpenSSH enforces
     // revocation even when @cert-authority trusts the signing CA (`C-2`).
-    for rev_line in collect_revoked_lines(&all_kh_paths) {
+    let (revoked_lines, _) = collect_validated_revoked(&all_kh_paths)?;
+    for rev_line in revoked_lines {
         if seen.insert(rev_line.clone()) {
             all_lines.push(rev_line);
         }
@@ -232,8 +231,8 @@ pub async fn pin_ssh_host_key(
     let (canonical_line, key_type, fp) =
         validate_known_host_line_for_binding(&input.known_host_line, &input.expected_fingerprint, &binding)?;
     let all_paths = all_known_hosts_for_binding(data_dir, &binding);
-    crate::ssh_trust_resolve::ensure_known_hosts_size_bounds(&all_paths)?;
-    if collect_revoked_fingerprints(&all_paths).contains(&fp) {
+    let (_, revoked_fps) = collect_validated_revoked(&all_paths)?;
+    if revoked_fps.contains(&fp) {
         return Err(AppError::forbidden("hostKeyRevoked", "Cannot pin a host key marked @revoked in known_hosts."));
     }
     let existing = inspect_endpoint_trust(data_dir, Some(db_path), &binding)?;
@@ -297,8 +296,8 @@ pub async fn rotate_ssh_host_key(
     let (canonical_line, key_type, new_fp) =
         validate_known_host_line_for_binding(&input.known_host_line, &input.expected_fingerprint, &binding)?;
     let all_paths = all_known_hosts_for_binding(data_dir, &binding);
-    crate::ssh_trust_resolve::ensure_known_hosts_size_bounds(&all_paths)?;
-    if collect_revoked_fingerprints(&all_paths).contains(&new_fp) {
+    let (_, revoked_fps) = collect_validated_revoked(&all_paths)?;
+    if revoked_fps.contains(&new_fp) {
         return Err(AppError::forbidden("hostKeyRevoked", "Cannot rotate to a host key marked @revoked."));
     }
 

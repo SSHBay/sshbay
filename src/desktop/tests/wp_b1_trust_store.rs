@@ -492,3 +492,96 @@ fn non_utf8_pinned_store_reused_alias_symmetry_and_oversized_fail_closed() {
         "knownHostsTooLarge"
     );
 }
+
+#[test]
+fn malformed_and_invalid_utf8_known_hosts_never_weaken_trust_precedence_or_revocation() {
+    let dir = tempfile::tempdir().unwrap();
+    let user_kh = dir.path().join("user_known_hosts");
+    let private_kh = pinned_known_hosts_path(dir.path());
+
+    let old_b64 = sample_key_b64("ssh-ed25519", 51);
+    let new_b64 = sample_key_b64("ssh-ed25519", 52);
+    let old_line = format!("198.51.100.95 ssh-ed25519 {old_b64}");
+    let new_line = format!("198.51.100.95 ssh-ed25519 {new_b64}");
+    let old_fp = known_host_line_fingerprint(&old_line).unwrap();
+    let new_fp = known_host_line_fingerprint(&new_line).unwrap();
+
+    let binding = SshAliasBinding {
+        alias: "utf8-edge".into(),
+        host: "198.51.100.95".into(),
+        account: "ops".into(),
+        port: 22,
+        known_hosts: vec![user_kh.clone()],
+        direct: None,
+        proxy_jump: None,
+        jump_hops: vec![],
+        identity_override: None,
+        user_override: None,
+        host_key_alias: None,
+    };
+
+    // 1. Corrupted non-comment line or invalid UTF-8 key data in private pinned_known_hosts
+    //    MUST fail closed (`corruptTrustStore`) and NEVER fall back to user_kh.
+    std::fs::write(&user_kh, format!("{old_line}\n")).unwrap();
+    std::fs::write(&private_kh, b"198.51.100.95 ssh-ed25519 \xff\xfeCORRUPT\n").unwrap();
+    assert_eq!(
+        inspect_endpoint_trust(dir.path(), None, &binding).err().unwrap().code,
+        "corruptTrustStore"
+    );
+    assert_eq!(
+        acquire_pinned_known_hosts(dir.path(), &binding, &old_fp).err().unwrap().code,
+        "corruptTrustStore"
+    );
+    std::fs::write(&private_kh, format!("{new_line}\0extra\n").as_bytes()).unwrap();
+    assert_eq!(
+        acquire_pinned_known_hosts(dir.path(), &binding, &new_fp).err().unwrap().code,
+        "corruptTrustStore"
+    );
+
+    // 2. Bare `\r` smuggling `@revoked` after a `#` comment MUST still enforce revocation.
+    let _ = std::fs::remove_file(&private_kh);
+    let mut cr_smuggled = b"# benign comment\r".to_vec();
+    cr_smuggled.extend_from_slice(format!("@revoked * ssh-ed25519 {old_b64}\n{old_line}\n").as_bytes());
+    std::fs::write(&user_kh, &cr_smuggled).unwrap();
+    assert_eq!(inspect_endpoint_trust(dir.path(), None, &binding).unwrap().status, "revoked");
+    assert_eq!(
+        acquire_pinned_known_hosts(dir.path(), &binding, &old_fp).err().unwrap().code,
+        "hostKeyRevoked"
+    );
+
+    // 3. Malformed / truncated `@revoked` directive MUST fail closed (`malformedRevokedEntry`).
+    std::fs::write(&user_kh, format!("@revoked * ssh-ed25519 !!!not-base64!!!\n{old_line}\n")).unwrap();
+    assert_eq!(
+        inspect_endpoint_trust(dir.path(), None, &binding).err().unwrap().code,
+        "malformedRevokedEntry"
+    );
+    assert_eq!(
+        acquire_pinned_known_hosts(dir.path(), &binding, &old_fp).err().unwrap().code,
+        "malformedRevokedEntry"
+    );
+
+    // 4. Invalid UTF-8 in a `@revoked` host pattern or 12 KiB trailing comment still revokes globally
+    //    and canonicalizes every leased line to pure printable ASCII well under OpenSSH's 8192-byte cap.
+    let other_rev_b64 = sample_key_b64("ssh-ed25519", 53);
+    let long_comment = vec![b'x'; 12 * 1024];
+    let mut fallback_bytes = Vec::new();
+    fallback_bytes.extend_from_slice(b"@revoked host\xff.bad ssh-ed25519 ");
+    fallback_bytes.extend_from_slice(other_rev_b64.as_bytes());
+    fallback_bytes.extend_from_slice(b" \xdf\xe4");
+    fallback_bytes.extend_from_slice(&long_comment);
+    fallback_bytes.push(b'\n');
+    fallback_bytes.extend_from_slice(old_line.as_bytes());
+    fallback_bytes.extend_from_slice(b" trailing-\xff-comment-");
+    fallback_bytes.extend_from_slice(&long_comment);
+    fallback_bytes.push(b'\n');
+    std::fs::write(&user_kh, &fallback_bytes).unwrap();
+
+    let lease = acquire_pinned_known_hosts(dir.path(), &binding, &old_fp).unwrap();
+    let lease_txt = std::fs::read_to_string(&lease.path).unwrap();
+    assert!(lease_txt.contains(&format!("198.51.100.95 ssh-ed25519 {old_b64}")));
+    assert!(lease_txt.contains(&format!("@revoked * ssh-ed25519 {other_rev_b64}")));
+    for l in lease_txt.lines() {
+        assert!(l.len() < 4096, "canonical lease line must stay under OpenSSH SSH_MAX_LINE: len={}", l.len());
+        assert!(l.is_ascii(), "canonical lease line must be strict ASCII: {l}");
+    }
+}

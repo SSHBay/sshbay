@@ -5,7 +5,10 @@ use crate::error::{AppError, AppResult};
 use crate::ssh::is_valid_host;
 use crate::ssh_hostkey::{host_pattern_matches_list, known_host_line_fingerprint};
 use crate::ssh_proxyjump::{ssh_keygen_executable, ResolvedJumpHop};
-use crate::ssh_trust_resolve::ensure_known_hosts_size_bounds;
+use crate::ssh_trust_resolve::{
+    ensure_known_hosts_size_bounds, is_printable_ascii_token, parse_validated_revoked_raw_line,
+    split_lines_cr_lf, trim_ascii_horiz,
+};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -52,41 +55,67 @@ pub fn find_known_host_lines_for_target(
             continue;
         }
         let Ok(bytes) = std::fs::read(path) else { continue };
-        let content = String::from_utf8_lossy(&bytes);
         let mut saw_hash = false;
-        for raw in content.lines() {
-            let line = raw.trim();
-            if line.is_empty() || line.starts_with('#') {
+        for raw in split_lines_cr_lf(&bytes) {
+            let trimmed = trim_ascii_horiz(raw);
+            if trimmed.is_empty() || trimmed.starts_with(b"#") {
                 continue;
             }
-            let mut parts = line.split_whitespace();
-            let Some(first) = parts.next() else { continue };
-            if first.eq_ignore_ascii_case("@revoked") {
-                if let Some(fp) = known_host_line_fingerprint(line) {
-                    revoked_fps.insert(fp);
-                }
+            if let Some((_, fp)) = parse_validated_revoked_raw_line(trimmed)? {
+                revoked_fps.insert(fp);
                 continue;
             }
-            if first.eq_ignore_ascii_case("@cert-authority") {
-                let Some(host_pats) = parts.next() else { continue };
-                if host_pattern_matches_list(host_pats, host, port, allow_bare_host_on_non22)
-                    && known_host_line_fingerprint(line).is_some()
+            if trimmed.contains(&0) {
+                continue;
+            }
+            let tokens: Vec<&[u8]> = trimmed
+                .split(|&b| b == b' ' || b == b'\t')
+                .filter(|s| !s.is_empty())
+                .collect();
+            let Some(&first_b) = tokens.first() else { continue };
+            if first_b.eq_ignore_ascii_case(b"@cert-authority") {
+                if tokens.len() < 4
+                    || !is_printable_ascii_token(tokens[1])
+                    || !is_printable_ascii_token(tokens[2])
+                    || !is_printable_ascii_token(tokens[3])
+                    || tokens[3].len() > 3800
                 {
-                    ca_matched.push(line.to_string());
+                    continue;
+                }
+                let host_pats = std::str::from_utf8(tokens[1]).unwrap_or("");
+                let key_type = std::str::from_utf8(tokens[2]).unwrap_or("");
+                let b64 = std::str::from_utf8(tokens[3]).unwrap_or("");
+                let canonical = format!("@cert-authority {host_pats} {key_type} {b64}");
+                if host_pattern_matches_list(host_pats, host, port, allow_bare_host_on_non22)
+                    && known_host_line_fingerprint(&canonical).is_some()
+                {
+                    ca_matched.push(canonical);
                 }
                 continue;
             }
-            if first.starts_with('@') {
+            if first_b.starts_with(b"@") {
                 continue;
             }
-            if first.starts_with("|1|") {
+            if first_b.starts_with(b"|1|") {
                 saw_hash = true;
                 continue;
             }
-            if host_pattern_matches_list(first, host, port, allow_bare_host_on_non22)
-                && known_host_line_fingerprint(line).is_some()
+            if tokens.len() < 3
+                || !is_printable_ascii_token(first_b)
+                || !is_printable_ascii_token(tokens[1])
+                || !is_printable_ascii_token(tokens[2])
+                || tokens[2].len() > 3800
             {
-                matched.push(line.to_string());
+                continue;
+            }
+            let first = std::str::from_utf8(first_b).unwrap_or("");
+            let key_type = std::str::from_utf8(tokens[1]).unwrap_or("");
+            let b64 = std::str::from_utf8(tokens[2]).unwrap_or("");
+            let canonical = format!("{first} {key_type} {b64}");
+            if host_pattern_matches_list(first, host, port, allow_bare_host_on_non22)
+                && known_host_line_fingerprint(&canonical).is_some()
+            {
+                matched.push(canonical);
             }
         }
         if saw_hash {
@@ -136,13 +165,37 @@ pub fn find_known_host_lines_for_target(
                         if done {
                             if let Ok(out) = child.wait_with_output() {
                                 if out.status.success() {
-                                    for raw in String::from_utf8_lossy(&out.stdout).lines() {
-                                        let line = raw.trim();
-                                        if line.is_empty() || line.starts_with('#') || line.starts_with('@') {
+                                    for raw in split_lines_cr_lf(&out.stdout) {
+                                        let trimmed = trim_ascii_horiz(raw);
+                                        if trimmed.is_empty()
+                                            || trimmed.starts_with(b"#")
+                                            || trimmed.starts_with(b"@")
+                                            || trimmed.contains(&0)
+                                        {
                                             continue;
                                         }
-                                        if known_host_line_fingerprint(line).is_some() && seen.insert(line.to_string()) {
-                                            matched.push(line.to_string());
+                                        let tokens: Vec<&[u8]> = trimmed
+                                            .split(|&b| b == b' ' || b == b'\t')
+                                            .filter(|s| !s.is_empty())
+                                            .collect();
+                                        if tokens.len() < 3
+                                            || !is_printable_ascii_token(tokens[0])
+                                            || !is_printable_ascii_token(tokens[1])
+                                            || !is_printable_ascii_token(tokens[2])
+                                            || tokens[2].len() > 3800
+                                        {
+                                            continue;
+                                        }
+                                        let canonical = format!(
+                                            "{} {} {}",
+                                            std::str::from_utf8(tokens[0]).unwrap_or(""),
+                                            std::str::from_utf8(tokens[1]).unwrap_or(""),
+                                            std::str::from_utf8(tokens[2]).unwrap_or(""),
+                                        );
+                                        if known_host_line_fingerprint(&canonical).is_some()
+                                            && seen.insert(canonical.clone())
+                                        {
+                                            matched.push(canonical);
                                         }
                                     }
                                 }

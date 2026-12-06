@@ -11,15 +11,242 @@
 
 use crate::error::{AppError, AppResult};
 use crate::ssh::is_valid_host;
-use crate::ssh_hostkey::{
-    collect_revoked_fingerprints, host_pattern_matches_list, known_host_line_fingerprint,
-};
+use crate::ssh_hostkey::{host_pattern_matches_list, known_host_line_fingerprint};
 use crate::ssh_proxyjump::{find_known_host_lines_for_target, ResolvedJumpHop};
 use crate::ssh_trust_store::pinned_known_hosts_path;
 use std::collections::HashSet;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 pub const MAX_KNOWN_HOSTS_BYTES: u64 = 2 * 1024 * 1024;
+const MAX_CANONICAL_B64_BYTES: usize = 3800;
+const MAX_PRIVATE_STORE_LINE_BYTES: usize = 4096;
+
+/// Splits raw `known_hosts` bytes on `\r\n`, `\n`, and bare `\r` after stripping an optional UTF-8 BOM,
+/// so bare `\r` can never hide `@revoked` entries behind `#` comments or merge two directives.
+pub fn split_lines_cr_lf(bytes: &[u8]) -> Vec<&[u8]> {
+    let input = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
+    let mut lines = Vec::new();
+    let mut start = 0usize;
+    let mut i = 0usize;
+    while i < input.len() {
+        if input[i] == b'\r' {
+            lines.push(&input[start..i]);
+            if i + 1 < input.len() && input[i + 1] == b'\n' {
+                i += 2;
+            } else {
+                i += 1;
+            }
+            start = i;
+        } else if input[i] == b'\n' {
+            lines.push(&input[start..i]);
+            i += 1;
+            start = i;
+        } else {
+            i += 1;
+        }
+    }
+    if start < input.len() {
+        lines.push(&input[start..]);
+    }
+    lines
+}
+
+pub(crate) fn trim_ascii_horiz(raw: &[u8]) -> &[u8] {
+    let mut s = raw;
+    while let Some((&first, rest)) = s.split_first() {
+        if first == b' ' || first == b'\t' {
+            s = rest;
+        } else {
+            break;
+        }
+    }
+    while let Some((&last, rest)) = s.split_last() {
+        if last == b' ' || last == b'\t' {
+            s = rest;
+        } else {
+            break;
+        }
+    }
+    s
+}
+
+pub(crate) fn is_printable_ascii_token(tok: &[u8]) -> bool {
+    !tok.is_empty() && tok.iter().all(|&b| (0x21..=0x7e).contains(&b))
+}
+
+fn split_ascii_ws_bytes(line: &[u8]) -> Vec<&[u8]> {
+    line.split(|&b| b == b' ' || b == b'\t')
+        .filter(|s| !s.is_empty())
+        .collect()
+}
+
+pub(crate) fn is_revoked_marker_prefix(first_tok: &[u8]) -> bool {
+    first_tok.len() >= 8 && first_tok[..8].eq_ignore_ascii_case(b"@revoked")
+}
+
+/// Validates and canonicalizes a `@revoked` raw line to `@revoked * <key_type> <base64>` and its SHA-256 fingerprint.
+/// Fails closed with `malformedRevokedEntry` whenever a `@revoked` directive is truncated, NUL-corrupted, or invalid.
+pub(crate) fn parse_validated_revoked_raw_line(trimmed: &[u8]) -> AppResult<Option<(String, String)>> {
+    if trimmed.is_empty() || trimmed.starts_with(b"#") {
+        return Ok(None);
+    }
+    let tokens = split_ascii_ws_bytes(trimmed);
+    let Some(&first) = tokens.first() else {
+        return Ok(None);
+    };
+    let mentions_revoked_with_nul = trimmed.contains(&0)
+        && trimmed
+            .to_ascii_lowercase()
+            .starts_with(b"@revoked");
+    if !mentions_revoked_with_nul && !is_revoked_marker_prefix(first) {
+        return Ok(None);
+    }
+    if !first.eq_ignore_ascii_case(b"@revoked") || tokens.len() < 4 {
+        return Err(AppError::forbidden(
+            "malformedRevokedEntry",
+            "SSH known_hosts contains a malformed @revoked entry; refusing connection fail-closed.",
+        ));
+    }
+    let key_type_b = tokens[2];
+    let b64_b = tokens[3];
+    if !is_printable_ascii_token(key_type_b)
+        || !is_printable_ascii_token(b64_b)
+        || b64_b.len() > MAX_CANONICAL_B64_BYTES
+    {
+        return Err(AppError::forbidden(
+            "malformedRevokedEntry",
+            "SSH known_hosts contains a malformed @revoked key entry; refusing connection fail-closed.",
+        ));
+    }
+    let hosts = if is_printable_ascii_token(tokens[1]) && tokens[1].len() <= 256 {
+        std::str::from_utf8(tokens[1]).unwrap_or("*")
+    } else {
+        "*"
+    };
+    let key_type = std::str::from_utf8(key_type_b).unwrap_or("");
+    let b64 = std::str::from_utf8(b64_b).unwrap_or("");
+    let canonical = format!("@revoked {hosts} {key_type} {b64}");
+    let Some(fp) = known_host_line_fingerprint(&canonical) else {
+        return Err(AppError::forbidden(
+            "malformedRevokedEntry",
+            "SSH known_hosts contains an undecodable @revoked key; refusing connection fail-closed.",
+        ));
+    };
+    Ok(Some((canonical, fp)))
+}
+
+/// Validates SSHBay's private `pinned_known_hosts` store fail-closed so corrupted or non-UTF-8
+/// key entries never degrade into silent fallback to `~/.ssh/known_hosts`.
+pub fn validate_private_trust_store(private_store: &Path) -> AppResult<()> {
+    let bytes = match std::fs::read(private_store) {
+        Ok(b) => b,
+        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(()),
+        Err(err) => {
+            return Err(AppError::forbidden(
+                "corruptTrustStore",
+                format!("Could not read SSHBay private pinned_known_hosts store: {err}"),
+            ))
+        }
+    };
+    if bytes.len() as u64 > MAX_KNOWN_HOSTS_BYTES {
+        return Err(AppError::forbidden(
+            "knownHostsTooLarge",
+            format!(
+                "SSH known_hosts file '{}' exceeds the 2 MiB safety limit and cannot be verified safely.",
+                private_store.display()
+            ),
+        ));
+    }
+    for raw in split_lines_cr_lf(&bytes) {
+        let trimmed = trim_ascii_horiz(raw);
+        if trimmed.is_empty() || trimmed.starts_with(b"#") {
+            continue;
+        }
+        if trimmed.contains(&0) || trimmed.len() > MAX_PRIVATE_STORE_LINE_BYTES {
+            return Err(AppError::forbidden(
+                "corruptTrustStore",
+                "SSHBay private pinned_known_hosts contains malformed or oversized key data.",
+            ));
+        }
+        let Ok(line) = std::str::from_utf8(trimmed) else {
+            return Err(AppError::forbidden(
+                "corruptTrustStore",
+                "SSHBay private pinned_known_hosts contains invalid UTF-8 key data.",
+            ));
+        };
+        let tokens = split_ascii_ws_bytes(trimmed);
+        let valid = match tokens.first().copied() {
+            Some(first) if first.eq_ignore_ascii_case(b"@revoked") => {
+                parse_validated_revoked_raw_line(trimmed)?.is_some()
+            }
+            Some(first) if first.eq_ignore_ascii_case(b"@cert-authority") => {
+                tokens.len() >= 4
+                    && is_printable_ascii_token(tokens[1])
+                    && is_printable_ascii_token(tokens[2])
+                    && is_printable_ascii_token(tokens[3])
+                    && tokens[3].len() <= MAX_CANONICAL_B64_BYTES
+                    && known_host_line_fingerprint(line).is_some()
+            }
+            Some(first) if !first.starts_with(b"@") => {
+                tokens.len() >= 3
+                    && is_printable_ascii_token(first)
+                    && is_printable_ascii_token(tokens[1])
+                    && is_printable_ascii_token(tokens[2])
+                    && tokens[2].len() <= MAX_CANONICAL_B64_BYTES
+                    && known_host_line_fingerprint(line).is_some()
+            }
+            _ => false,
+        };
+        if !valid {
+            return Err(AppError::forbidden(
+                "corruptTrustStore",
+                "SSHBay private pinned_known_hosts contains a malformed host-key entry.",
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Collects canonical `@revoked * <key_type> <base64>` lines and fingerprints across all trust paths,
+/// failing closed on oversized files, unreadable existing files, or malformed `@revoked` directives.
+pub fn collect_validated_revoked(paths: &[PathBuf]) -> AppResult<(Vec<String>, HashSet<String>)> {
+    ensure_known_hosts_size_bounds(paths)?;
+    let mut lines = Vec::new();
+    let mut seen = HashSet::new();
+    let mut fps = HashSet::new();
+    for path in paths {
+        let meta = match std::fs::metadata(path) {
+            Ok(m) => m,
+            Err(err) if err.kind() == ErrorKind::NotFound => continue,
+            Err(err) => {
+                return Err(AppError::forbidden(
+                    "knownHostsUnreadable",
+                    format!("Could not inspect known_hosts file '{}': {err}", path.display()),
+                ))
+            }
+        };
+        if !meta.is_file() {
+            continue;
+        }
+        let bytes = std::fs::read(path).map_err(|err| {
+            AppError::forbidden(
+                "knownHostsUnreadable",
+                format!("Could not read known_hosts file '{}': {err}", path.display()),
+            )
+        })?;
+        for raw in split_lines_cr_lf(&bytes) {
+            let trimmed = trim_ascii_horiz(raw);
+            if let Some((canonical, fp)) = parse_validated_revoked_raw_line(trimmed)? {
+                fps.insert(fp);
+                if seen.insert(canonical.clone()) {
+                    lines.push(canonical);
+                }
+            }
+        }
+    }
+    Ok((lines, fps))
+}
 
 /// Fails closed when any configured `known_hosts` file exceeds `MAX_KNOWN_HOSTS_BYTES`,
 /// preventing oversized files from silently skipping `@revoked` entries.
@@ -92,17 +319,27 @@ fn has_revoked_matching_ca(
             continue;
         }
         let Ok(bytes) = std::fs::read(path) else { continue };
-        let content = String::from_utf8_lossy(&bytes);
-        for raw in content.lines() {
-            let line = raw.trim();
-            let mut parts = line.split_whitespace();
-            let Some(first) = parts.next() else { continue };
-            if !first.eq_ignore_ascii_case("@cert-authority") {
+        for raw in split_lines_cr_lf(&bytes) {
+            let trimmed = trim_ascii_horiz(raw);
+            if trimmed.is_empty() || trimmed.starts_with(b"#") || trimmed.contains(&0) {
                 continue;
             }
-            let Some(host_pats) = parts.next() else { continue };
+            let tokens = split_ascii_ws_bytes(trimmed);
+            if tokens.len() < 4
+                || !tokens[0].eq_ignore_ascii_case(b"@cert-authority")
+                || !is_printable_ascii_token(tokens[1])
+                || !is_printable_ascii_token(tokens[2])
+                || !is_printable_ascii_token(tokens[3])
+                || tokens[3].len() > MAX_CANONICAL_B64_BYTES
+            {
+                continue;
+            }
+            let host_pats = std::str::from_utf8(tokens[1]).unwrap_or("");
+            let key_type = std::str::from_utf8(tokens[2]).unwrap_or("");
+            let b64 = std::str::from_utf8(tokens[3]).unwrap_or("");
+            let canonical = format!("@cert-authority {host_pats} {key_type} {b64}");
             if host_pattern_matches_list(host_pats, host, port, allow_bare_on_non22)
-                && known_host_line_fingerprint(line).is_some_and(|fp| global_revoked_fps.contains(&fp))
+                && known_host_line_fingerprint(&canonical).is_some_and(|fp| global_revoked_fps.contains(&fp))
             {
                 return Ok(true);
             }
@@ -166,7 +403,7 @@ pub fn resolve_authoritative_target_lines(
     fallback_alias: Option<(&str, u16)>,
 ) -> AppResult<ResolvedTargetTrust> {
     let private_slice = [private_store.to_path_buf()];
-    ensure_known_hosts_size_bounds(&private_slice)?;
+    validate_private_trust_store(private_store)?;
     ensure_known_hosts_size_bounds(fallback_known_hosts)?;
     let private_lines = query_known_host_tier(
         &private_slice,
@@ -205,9 +442,9 @@ pub fn resolve_authoritative_jump_hops_lines(
     base_known_hosts: &[PathBuf],
 ) -> AppResult<(Vec<String>, Vec<PathBuf>)> {
     let all_paths = collect_all_trust_paths(data_dir, base_known_hosts, hops);
-    ensure_known_hosts_size_bounds(&all_paths)?;
-    let global_revoked_fps = collect_revoked_fingerprints(&all_paths);
     let private_store = pinned_known_hosts_path(data_dir);
+    validate_private_trust_store(&private_store)?;
+    let (_, global_revoked_fps) = collect_validated_revoked(&all_paths)?;
 
     let mut hop_lines = Vec::new();
     let mut seen = HashSet::new();
