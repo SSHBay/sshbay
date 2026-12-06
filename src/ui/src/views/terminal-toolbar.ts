@@ -276,3 +276,122 @@ export function renderTerminalHeaderCard(
     ),
   );
 }
+
+/** Builds toolbar buttons (Search, Export, Authorize Key, Split, Broadcast) and broadcast warning banner. */
+export function renderTerminalToolsAndBroadcast(opts: {
+  toolsSlot: HTMLElement;
+  broadcastSlot: HTMLElement;
+  mountedCount: number;
+  isSplit: boolean;
+  broadcastMode: boolean;
+  interactiveSplitBlocked: boolean;
+  hasProd: boolean;
+  canAuthorizeKey: boolean;
+  onSearch: () => void;
+  onExportLog: () => void;
+  onAuthorizeKey: () => void;
+  onToggleSplit: () => void;
+  onToggleBroadcast: () => void;
+  onResetBroadcast: () => void;
+}): void {
+  const btns: HTMLElement[] = [
+    el("button", { type: "button", className: "btn sm", onClick: opts.onSearch }, icon("search", 13), t("terminal.search")),
+    el("button", { type: "button", className: "btn sm", onClick: opts.onExportLog }, t("terminal.exportLog")),
+  ];
+  if (opts.canAuthorizeKey) {
+    btns.push(
+      el("button", { type: "button", className: "btn sm", onClick: opts.onAuthorizeKey }, icon("key", 13), t("term.authorizeKeyBtn")),
+    );
+  }
+  btns.push(
+    el(
+      "button",
+      {
+        type: "button",
+        className: "btn sm",
+        disabled: opts.mountedCount < 2,
+        "aria-pressed": opts.isSplit ? "true" : "false",
+        onClick: opts.onToggleSplit,
+      },
+      opts.isSplit ? t("terminal.singlePane") : t("terminal.splitView"),
+    ),
+  );
+  if (opts.isSplit) {
+    btns.push(
+      el(
+        "button",
+        {
+          type: "button",
+          className: opts.broadcastMode ? "btn danger sm" : "btn sm",
+          disabled: opts.interactiveSplitBlocked,
+          "aria-pressed": opts.broadcastMode ? "true" : "false",
+          onClick: opts.onToggleBroadcast,
+        },
+        opts.broadcastMode ? t("term.broadcastOn") : t("term.broadcastOff"),
+      ),
+    );
+  }
+  opts.toolsSlot.append(...btns);
+  if (opts.interactiveSplitBlocked) {
+    opts.broadcastSlot.appendChild(
+      el("div", { className: "banner warn", role: "status" }, t("term.broadcastBlockedInteractive")),
+    );
+  } else if (opts.isSplit && opts.broadcastMode) {
+    opts.broadcastSlot.appendChild(
+      el(
+        "div",
+        { className: "broadcast-banner", role: opts.hasProd ? "alert" : "status" },
+        el("strong", null, opts.hasProd ? t("term.broadcastProdWarn") : t("term.broadcastWarn")),
+        el("button", { type: "button", className: "btn sm", onClick: opts.onResetBroadcast }, t("term.broadcastTurnOff")),
+      ),
+    );
+  }
+}
+
+/** Collects active (+ broadcast secondary) aliases, endpoints, and direct hosts for the Hard Wrong-Shell Guard. */
+export function collectTerminalGuardTargets(
+  sessions: Array<TerminalSessionInfo | undefined>,
+  fleet: LiveServerSnapshot[],
+): string[] {
+  const out: string[] = [];
+  for (const info of sessions) {
+    if (!info) continue;
+    if (info.alias) out.push(info.alias);
+    if (info.endpoint) out.push(info.endpoint);
+    const prof = fleet.find((f) => f.profile.id === info.serverId)?.profile;
+    if (prof?.direct?.host) {
+      out.push(prof.direct.host);
+      out.push(`${prof.direct.user}@${prof.direct.host}`);
+    }
+  }
+  return out;
+}
+
+/** Syncs session tab buttons and pane visibility for single-pane and split-pane terminal modes. */
+export function renderTerminalSessionTabs(
+  tabsSlot: HTMLElement,
+  entries: Iterable<[string, { info: TerminalSessionInfo; shell: HTMLElement; exited: boolean }]>,
+  activeId: string | null,
+  isSplit: boolean,
+  secondaryId: string | null,
+  onSelect: (sessionId: string) => void,
+): void {
+  let idx = 1;
+  for (const [id, entry] of entries) {
+    const active = id === activeId;
+    entry.shell.hidden = !(active || (isSplit && id === secondaryId));
+    const suffix = `${entry.info.interactiveAuth ? ` (${t("term.interactiveBadge")})` : ""}${entry.exited ? " (exited)" : ""}`;
+    tabsSlot.appendChild(
+      el(
+        "button",
+        {
+          type: "button",
+          className: "tab-btn",
+          "aria-pressed": active ? "true" : "false",
+          onClick: () => onSelect(id),
+        },
+        `${entry.info.displayName} / ${entry.info.alias} #${idx++}${suffix}`,
+      ),
+    );
+  }
+}

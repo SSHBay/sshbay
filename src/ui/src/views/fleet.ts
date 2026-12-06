@@ -246,7 +246,7 @@ export function renderFleetView(
 }
 
 function renderEmptyOnboarding(discovered: DiscoveredSshHost[], cb: FleetCallbacks): HTMLElement {
-  const unregistered = discovered.filter((d) => !d.alreadyRegistered);
+  const unregistered = discovered.filter((d) => !d.alreadyRegistered && !d.managedBySshbay);
   const importButtons: HTMLButtonElement[] = [];
   let importing = false;
   const runImport = (job: () => Promise<void>) => {

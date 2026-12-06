@@ -35,10 +35,12 @@ export function openAddServerDialog(
 ): void {
   document.querySelectorAll("dialog.modal").forEach((d) => d.remove());
   let discovered = [...initialDiscovered];
-  const hasUnregistered = discovered.some((d) => !d.alreadyRegistered);
+  const hasUnregistered = discovered.some((d) => !d.alreadyRegistered && !d.managedBySshbay);
   let activeTab: AddServerTab = initialTab === "discover" && !hasUnregistered && aliases.length === 0 ? "direct" : initialTab;
 
-  const selected = new Set<string>(discovered.filter((d) => !d.alreadyRegistered).slice(0, 10).map((d) => d.alias));
+  const selected = new Set<string>(
+    discovered.filter((d) => !d.alreadyRegistered && !d.managedBySshbay).slice(0, 10).map((d) => d.alias),
+  );
   const errBox = el("div", { className: "banner err", role: "alert", hidden: true });
   const tabBar = el("div", { className: "tabs" });
   const bodyHost = el("div", { style: "display:flex;flex-direction:column;gap:12px;" });
@@ -114,7 +116,7 @@ export function openAddServerDialog(
   const aliasExtras = createSshExtraControls({ identities });
 
   function renderTabs(): void {
-    const unregCount = discovered.filter((d) => !d.alreadyRegistered).length;
+    const unregCount = discovered.filter((d) => !d.alreadyRegistered && !d.managedBySshbay).length;
     const defs: [AddServerTab, string][] = [
       ["discover", `From ~/.ssh/config${unregCount > 0 ? ` (${unregCount})` : ""}`],
       ["direct", "Quick connect"],

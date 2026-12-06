@@ -29,6 +29,10 @@ pub struct WorkspaceBackupImportResult {
     pub snippets_imported: usize,
     #[serde(default)]
     pub snippets_updated: usize,
+    #[serde(default)]
+    pub transfer_templates_imported: usize,
+    #[serde(default)]
+    pub transfer_templates_updated: usize,
     pub presets_imported: usize,
     #[serde(default)]
     pub rdp_profiles_imported: usize,
@@ -145,6 +149,11 @@ pub fn import_workspace_backup_into(
             res.snippets_imported = imp;
             res.snippets_updated = upd;
         }
+        if let Some(tarr) = obj.get("transferTemplates").and_then(Value::as_array) {
+            let (timp, tupd) = crate::transfer_templates::import_custom_templates_array(db_path, tarr, update_existing)?;
+            res.transfer_templates_imported = timp;
+            res.transfer_templates_updated = tupd;
+        }
     }
 
     if sections.rdp_profiles {
@@ -194,6 +203,15 @@ pub fn import_snippets_catalog(
     let (imp, upd) = import_snippets_array(prefs, arr, conflict_mode.eq_ignore_ascii_case("update"))?;
     res.snippets_imported = imp;
     res.snippets_updated = upd;
+    if let Some(tarr) = obj.get("transferTemplates").and_then(Value::as_array) {
+        let (timp, tupd) = crate::transfer_templates::import_custom_templates_array(
+            prefs.db_path(),
+            tarr,
+            conflict_mode.eq_ignore_ascii_case("update"),
+        )?;
+        res.transfer_templates_imported = timp;
+        res.transfer_templates_updated = tupd;
+    }
     Ok(res)
 }
 

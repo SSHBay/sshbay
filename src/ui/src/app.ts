@@ -66,10 +66,12 @@ export class App {
       onResize: (sid, c, r) => { void api.resizeTerminal(sid, c, r).catch(() => {}); },
       onClose: (sid) => { void api.closeTerminal(sid).finally(() => this.terminalCtrl.remove(sid)); },
       onSaveSnippet: async (title, cat, cmd) => { await api.saveSnippet(title, cat, cmd); await this.reloadSnippets(); },
+      onUpdateSnippet: async (id, title, cat, cmd) => { await api.updateSnippet(id, title, cat, cmd); await this.reloadSnippets(); },
       onDeleteSnippet: async (id) => {
         try { await api.deleteSnippet(id); await this.reloadSnippets(); }
         catch (err) { this.flash("err", errMsg(err), err); }
       },
+      onReloadTemplates: () => this.reloadSnippets(),
       onExportSnippets: () => exportSnippetsCatalogOp((t, m, e) => this.flash(t, m, e)),
       onImportSnippets: (txt) => importSnippetsCatalogOp(txt, () => this.reloadSnippets(), (t, m, e) => this.flash(t, m, e)),
       onFontSizeChange: (sz) => { this.ctx.terminalFontSize = sz; void api.setUiPrefs({ terminalFontSize: sz }).catch(() => {}); },
@@ -87,8 +89,12 @@ export class App {
   }
 
   private async reloadSnippets(): Promise<void> {
-    this.snippets = await api.listSnippets();
-    this.terminalCtrl.updateSnippets(this.snippets);
+    const [snips, tpls] = await Promise.allSettled([api.listSnippets(), api.listTransferTemplates()]);
+    if (snips.status === "fulfilled") { this.snippets = snips.value; this.terminalCtrl.updateSnippets(this.snippets); }
+    if (tpls.status === "fulfilled" && Array.isArray(tpls.value)) {
+      const synced = new Set(this.ctx.discoveredHosts.filter((h) => h.managedBySshbay).map((h) => h.alias.toLowerCase()));
+      this.terminalCtrl.updateTemplates(tpls.value, this.ctx.fleet, synced);
+    }
   }
 
   async start(): Promise<void> {
@@ -223,9 +229,12 @@ export class App {
   }
 
   private loadWorkspacePrefs(): Promise<void> {
-    return loadAppWorkspacePrefs(this.ctx, (snips) => {
-      this.snippets = snips;
-      this.terminalCtrl.updateSnippets(this.snippets);
+    return loadAppWorkspacePrefs(this.ctx, (snips, tpls) => {
+      if (snips.length > 0 || this.snippets.length === 0) { this.snippets = snips; this.terminalCtrl.updateSnippets(this.snippets); }
+      if (tpls) {
+        const synced = new Set(this.ctx.discoveredHosts.filter((h) => h.managedBySshbay).map((h) => h.alias.toLowerCase()));
+        this.terminalCtrl.updateTemplates(tpls, this.ctx.fleet, synced);
+      }
     });
   }
 

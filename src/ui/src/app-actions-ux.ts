@@ -3,14 +3,23 @@
 import { call } from "./ipc";
 import type {
   AuthorizeKeyResult,
+  CommandSnippet,
   CredmanInspectResult,
   DirectSshConfig,
   GeneratedSshKey,
+  HelperCommandMode,
+  HelperShellKind,
   HostKeyProbeResult,
   HostKeyVerificationMethod,
+  OpenSshSyncApplyResult,
+  OpenSshSyncPreview,
+  OpenSshSyncRemoveResult,
+  OpenSshSyncStatus,
   PinHostKeyResult,
   PreparedKeyAuthorization,
   RotateHostKeyResult,
+  TransferTemplate,
+  TransferTemplateInput,
 } from "./types";
 
 export const uxApi = {
@@ -70,4 +79,23 @@ export const uxApi = {
       ...(localPort !== undefined ? { localPort } : {}),
       ...(profileId ? { profileId } : {}),
     }),
+  openHelperPowershellConsole: (input: {
+    serverId: string;
+    allowedServices: string[];
+    shell: HelperShellKind;
+    mode: HelperCommandMode;
+    allowSshdPqKex?: boolean;
+  }) => call<{ opened: boolean; command: string }>("open_helper_powershell_console", input),
+  getOpensshConfigSyncStatus: () => call<OpenSshSyncStatus>("get_openssh_config_sync_status"),
+  previewOpensshConfigSync: () => call<OpenSshSyncPreview>("preview_openssh_config_sync"),
+  applyOpensshConfigSync: (approveInclude: boolean, overwriteExternal: boolean) =>
+    call<OpenSshSyncApplyResult>("apply_openssh_config_sync", { approveInclude, overwriteExternal }),
+  removeOpensshConfigSync: (forceExternal: boolean) =>
+    call<OpenSshSyncRemoveResult>("remove_openssh_config_sync", { forceExternal }),
+  updateSnippet: (id: string, title: string, category: string, command: string) =>
+    call<CommandSnippet>("update_snippet", { id, title, category, command }),
+  listTransferTemplates: () => call<TransferTemplate[]>("list_transfer_templates"),
+  saveTransferTemplate: (input: TransferTemplateInput) =>
+    call<TransferTemplate>("save_transfer_template", { ...input }),
+  deleteTransferTemplate: (id: string) => call<{ deleted: boolean }>("delete_transfer_template", { id }),
 };

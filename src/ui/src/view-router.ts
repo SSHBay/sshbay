@@ -29,6 +29,7 @@ import { renderRdpWorkspaceCard } from "./views/rdp-panel";
 import { renderActivityView, renderReviewView } from "./views/review-activity";
 import { renderSettingsView } from "./views/settings";
 import { renderSchemaBackupsSection } from "./views/settings-backups";
+import { renderOpenSshSyncSettingsGroup } from "./views/settings-openssh-sync";
 import { renderUpdatesView, type PackageGroup } from "./views/updates";
 import { renderWorkloadsView } from "./views/workloads";
 
@@ -180,6 +181,10 @@ export function renderActiveView(ctx: RouterContext, act: RouterActions): HTMLEl
       },
       buildSettingsRouteCallbacks(ctx, act, () => loadProExtras(ctx, () => {})),
       [
+        renderOpenSshSyncSettingsGroup({
+          onFlash: act.flash,
+          onSynced: () => { void act.loadFleet(); },
+        }),
         ...ctx.uiExtensions.settingsSections(extHost),
         renderSchemaBackupsSection(ctx.schemaBackups, ctx.schemaBackupsLoadError, {
           onRefresh: async () => {

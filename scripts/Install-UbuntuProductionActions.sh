@@ -6,6 +6,24 @@ set -eu
 umask 077
 
 test "$(id -u)" = 0
+if [ "${1:-}" = "--uninstall" ]; then
+    test "$#" -ge 1
+    if [ -e /etc/sshbay-actions.json ] || [ -L /etc/sshbay-actions.json ]; then
+        echo 'Isolated qualification policy exists; refusing production uninstall on this host.' >&2
+        exit 1
+    fi
+    for p in /etc/sudoers.d/sshbay-actions /usr/local/libexec/sshbay-action /usr/local/lib/sshbay-actions /etc/sshbay-actions; do
+        if [ -L "$p" ]; then
+            echo "Refusing to remove unexpected symlink: $p" >&2
+            exit 1
+        fi
+    done
+    rm -f /etc/sudoers.d/sshbay-actions /usr/local/libexec/sshbay-action
+    rm -rf /usr/local/lib/sshbay-actions /etc/sshbay-actions
+    printf 'PRODUCTION_HELPER_UNINSTALLED\n'
+    exit 0
+fi
+
 test "$#" -ge 3 -a "$#" -le 5
 ssh_user=$1
 stage=$2

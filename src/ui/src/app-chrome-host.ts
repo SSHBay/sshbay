@@ -10,7 +10,7 @@ import { setTimezonePref } from "./dom";
 import { hydrateCustomLocalesFromMap, setLocale } from "./i18n";
 import { applyLayoutWidth, applySidebarMode, parseThemePref, saveStoredCommanderClassicTab } from "./layout-prefs";
 import { loadRdpStateOp } from "./rdp-ops";
-import type { CommandSnippet, LiveServerSnapshot, ServerProfile } from "./types";
+import type { CommandSnippet, LiveServerSnapshot, ServerProfile, TransferTemplate } from "./types";
 import type { UiExtensionHost } from "./ui-extensions";
 import type { RouterContext } from "./view-context";
 import { openHelpModal } from "./views/help-panel";
@@ -185,10 +185,11 @@ export async function loadAppSettings(ctx: RouterContext): Promise<void> {
 
 export async function loadAppWorkspacePrefs(
   ctx: RouterContext,
-  onSnippets: (snippets: CommandSnippet[]) => void,
+  onSnippets: (snippets: CommandSnippet[], templates?: TransferTemplate[]) => void,
 ): Promise<void> {
-  const [snips, thresh, tags, tuns, ids, authModes, transferProtos, transfers, trSettings] = await Promise.allSettled([
+  const [snips, tpls, thresh, tags, tuns, ids, authModes, transferProtos, transfers, trSettings] = await Promise.allSettled([
     api.listSnippets(),
+    api.listTransferTemplates(),
     api.getThresholds(),
     api.listTags(),
     api.listTunnels(),
@@ -200,7 +201,9 @@ export async function loadAppWorkspacePrefs(
     loadRdpStateOp(ctx),
     loadAssetsStateOp(ctx),
   ]);
-  if (snips.status === "fulfilled") onSnippets(snips.value);
+  const loadedSnips = snips.status === "fulfilled" ? snips.value : null;
+  const loadedTpls = tpls.status === "fulfilled" && Array.isArray(tpls.value) ? tpls.value : undefined;
+  if (loadedSnips || loadedTpls) onSnippets(loadedSnips ?? [], loadedTpls);
   if (thresh.status === "fulfilled") ctx.thresholds = thresh.value;
   if (tags.status === "fulfilled") ctx.serverTags = tags.value;
   if (tuns.status === "fulfilled") ctx.tunnels = tuns.value;

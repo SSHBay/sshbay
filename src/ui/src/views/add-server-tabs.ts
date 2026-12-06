@@ -1,4 +1,5 @@
 import { el, statusPill } from "../dom";
+import { t } from "../i18n";
 import {
   discoveredSubtitle,
   humanizeAlias,
@@ -24,7 +25,7 @@ export interface DiscoverTabContext {
 }
 
 export function renderDiscoverModalTab(c: DiscoverTabContext): void {
-  const unregistered = c.discovered.filter((h) => !h.alreadyRegistered);
+  const unregistered = c.discovered.filter((h) => !h.alreadyRegistered && !h.managedBySshbay);
   const refreshBtn = el("button", {
     type: "button",
     className: "btn sm",
@@ -58,10 +59,11 @@ export function renderDiscoverModalTab(c: DiscoverTabContext): void {
             : host.hostKeyStatus === "hashed"
               ? statusPill("accent", "Hashed key")
               : statusPill("warn", "Key not pinned");
+          const locked = Boolean(host.alreadyRegistered || host.managedBySshbay);
           const check = el("input", {
             type: "checkbox",
-            disabled: host.alreadyRegistered,
-            checked: !host.alreadyRegistered && c.selected.has(host.alias),
+            disabled: locked,
+            checked: !locked && c.selected.has(host.alias),
             "aria-label": `Select ${host.alias}`,
             onChange: () => {
               if (check.checked) c.selected.add(host.alias);
@@ -70,7 +72,9 @@ export function renderDiscoverModalTab(c: DiscoverTabContext): void {
             },
           });
           let actionCell: HTMLElement;
-          if (host.alreadyRegistered) {
+          if (host.managedBySshbay) {
+            actionCell = statusPill("accent", t("opensshSync.managedBadge"));
+          } else if (host.alreadyRegistered) {
             actionCell = statusPill("muted", "Added");
           } else {
             const addOneBtn = el("button", {

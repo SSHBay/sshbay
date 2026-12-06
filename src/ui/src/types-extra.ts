@@ -1,4 +1,5 @@
 export * from "./types-wave3";
+export * from "./types-b5";
 import type { SshKexDiagnostic } from "./types-wave3";
 
 export interface ExtensionDescriptor {

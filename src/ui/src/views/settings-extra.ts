@@ -269,7 +269,7 @@ export function renderWorkspaceBackupGroup(
         checked: true,
         onChange: () => { sections[key] = chk.checked; },
       }) as HTMLInputElement;
-      return el("label", { className: "check-item", style: "padding:2px 4px;font-size:12.5px;" }, chk, el("span", null, label));
+      return el("label", { className: "check-item", style: "min-height:30px;padding:4px 8px;font-size:12.5px;" }, chk, el("span", null, label));
     }),
   );
 
