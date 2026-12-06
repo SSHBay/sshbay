@@ -279,3 +279,63 @@ All criteria below are mandatory gates before `WP-1b` review sign-off and before
 ### Decision status
 
 - **ADR-008 (Unified Asset Model, Schema v4 Migration & Cross-Platform Security Architecture):** Approved and implemented in standalone Core Work Package **`WP-1b` (`AR-05` + `OS-16`)** across Open Source and private Pro with automated tests for the 16 QA scenarios, Playwright/`axe-core` coverage, and `QA-04` round-trip tests. Independent read-only review sign-off passed on 2026-12-05; `WP-1b` gate cleared for `WP-2` (`PRO-03` + `PRO-06` + `PRO-19` Stages 1 & 2).
+
+## ADR-009: Opt-In Managed OpenSSH Config Drop-In (`Decision 1A`) and Private Host-Key Trust Store (`Decision 2A`) (Approved)
+
+### Context
+
+Two onboarding gaps affect first-time SSHBay users:
+
+1. **First-time host-key verification:** Previously SSHBay trusted only pre-existing entries in `~/.ssh/known_hosts` and refused to write any host key, forcing users to drop to PowerShell `ssh` before connecting to a newly provisioned VPS.
+2. **External CLI alias parity:** Users creating Direct OpenSSH (`-F none`) profiles in SSHBay asked for an optional way to reuse those server aliases from external Windows OpenSSH terminals without manually editing `~/.ssh/config`.
+
+### Decision 1A: Dedicated Opt-In OpenSSH Drop-In (`~/.ssh/config.d/sshbay.conf`, `WP-B9`)
+
+- **Isolated drop-in file:** When the operator opts in, SSHBay writes managed `Host` blocks exclusively into `~/.ssh/config.d/sshbay.conf` using atomic temp-file replacement, private file permissions, `.bak` backup, rollback, and complete removal support.
+- **Explicit one-time `Include` approval:** Prepending `Include config.d/sshbay.conf` at the top of `~/.ssh/config` requires a separate explicit user confirmation with a full diff preview and `.bak` backup. Existing user-managed entries, comments, `Match` blocks, and `Host *` precedence are preserved untouched.
+- **Conflict, precedence, and runtime safety:** Before writing, SSHBay detects existing aliases, conflicting definitions, nested `Include` directives, and external edits to `sshbay.conf`, validates effective OpenSSH resolution with `ssh -G`, and differentiates native Windows OpenSSH (`%USERPROFILE%\.ssh`) from WSL OpenSSH environments. SSHBay's own Direct OpenSSH profiles continue to run with `-F none` so external config edits cannot inject `ProxyCommand` back into SSHBay, while generated Commander/SCP/SFTP transfer templates remain aligned with managed aliases.
+
+### Decision 2A: Private Host-Key Trust Store & Verification Semantics (`WP-B1`)
+
+- **Private-DACL trust store:** Verified host keys pinned inside SSHBay are stored by default in `%LOCALAPPDATA%\SSHBay\pinned_known_hosts` using atomic replacement and private Windows DACL enforcement (`ensure_private_file`). `~/.ssh/known_hosts` remains untouched unless the user explicitly checks the optional export toggle (which creates a `.bak` backup before appending).
+- **Full OpenSSH host-identity resolution:** Host-key lookup resolves hostname, port, `HostKeyAlias`, and effective `ssh -G` configuration across `~/.ssh/known_hosts`, global OpenSSH `known_hosts`, and `pinned_known_hosts`. Existing OpenSSH trust entries, `@cert-authority` host CA lines (`*-cert-v01@openssh.com`), and `@revoked` entries are respected; `@revoked` always takes precedence and fails closed.
+- **Fail-closed mismatch & controlled rotation:** Unknown keys require explicit operator confirmation in the Host Identity Verification modal (recording `independent` out-of-band fingerprint verification separately from `tofu` trust-on-first-use acceptance in SQLite `app_meta` `host_key_trust_meta_v1`, never silently auto-accepting). Changed or conflicting keys fail closed; explicit rotation tears down active SSH and dependent RDP sessions, replaces the pinned key atomically, and bumps `servers.generation` plus `managed_assets.identity_epoch` while resetting `capabilities_json` inside a `BEGIN IMMEDIATE` transaction so `ADR-008` `CollectorFence` invalidates stale findings.
+- **Uniform enforcement:** The combined pinned trust view is enforced consistently across Terminal, Quick Connect, Commander, SFTP, SCP, SSH tunnels, ProxyJump chains, and Pro collectors.
+
+### Decision status
+
+- **ADR-009 (Managed OpenSSH Drop-In & Private Host-Key Trust Store):** Approved. Host-key trust store (`Decision 2A`) ships in `WP-B1`; opt-in managed OpenSSH drop-in (`Decision 1A`) ships in `WP-B9`.
+
+## ADR-010: Unified Secure File Transfer Architecture (`FT-1A`, `FT-2A`, `FT-3A`), Commander Keyboard Navigation (`Decision 3A`), and RDP Loopback Isolation (`Decision 4A`) (Approved)
+
+### Context
+
+SSHBay `v0.1.4` implements file browsing and transfers strictly through inline `/usr/bin/python3` scripts over SSH stdio (Linux-only, `512 MiB` ceiling, no recursive transfers, no resume, no cross-host dual-pane copy, and only 3 verified OpenSSH binaries). In parallel, Track B resolves Commander keyboard navigation accessibility, RDP multi-server tunnel credential collisions, and zero-credential-capture password-only SSH workflows without mutating `PRAGMA user_version = 4` (`ADR-008`).
+
+### Core / Pro File Transfer Boundaries (`FT-1A`)
+
+- **Open Source Core (`FUT-03`, `WP-B3A`, `WP-B3B`, `WP-B10`):** Shared SFTP/SCP `TransferService` (defaulting to a pure-Rust SFTP v3 wire codec over verified `ssh.exe -s sftp` stdio, backed by verified `scp.exe` and explicit opt-in Legacy `scp.exe -O`), bounded session Transfer Queue with speed/ETA/resume/cancellation, recursive directory transfers, parameterized SCP/SFTP transfer templates with local-vs-remote shell execution guard, and interactive client-mediated `Server A <-> Server B` copy (`ForwardAgent=no`, zero private keys on remote hosts). Basic integrity, verification, cancellation, conflict handling, error reporting, and security controls stay unrestricted in Core.
+- **SSHBay Pro (`PRO-15`):** Reuses the exact same Core `TransferService` engine without duplicating transport logic and scopes Pro-exclusive capabilities to persistent cross-restart transfer workflows, fleet-wide 1-to-N file distribution, asymmetric directory sync, multi-rename, `F4` diff edit, archive browsing, FTPS (unencrypted FTP disabled by default if ever introduced, with clear protocol limitations), and client transfer audit exports.
+
+### Zero-Credential-Capture & Password-Only Workflows (`FT-2A`)
+
+- **Strict zero-capture retention:** `SSH_ASKPASS_REQUIRE=never` remains mandatory across all background SSH, SFTP, SCP, collector, and tunnel processes. No custom `SSH_ASKPASS` or Win32 CredUI password helper is implemented in Track B; future evaluation is tracked under `FUT-06`.
+- **Interactive ConPTY Quick Connect:** Password and keyboard-interactive servers connect directly through native interactive OpenSSH inside ConPTY without requiring SSH public-key authentication first.
+- **Two explicit transfer workflows for password-only hosts:**
+  1. **Authorize an SSH Key via Active Terminal:** Explicit user consent, verified remote host identity, choice of existing or newly generated local key (`ssh-keygen`), transmits `.pub` public key only (never private keys), appends duplicate-safely to `~/.ssh/authorized_keys` preserving existing entries, verifies live `BatchMode=yes` public-key auth before reporting completion, and never modifies `sshd_config` or disables server-side password auth.
+  2. **Run via Local OpenSSH Console (`scp.exe`):** Launches verified local OpenSSH preserving SSHBay host-key verification and security flags; clearly separated from internal Transfer Queue jobs without fabricating progress, completion, cancellation, or verification states.
+
+### Protocol Selection, Binary Verification & Hardening (`FT-3A`)
+
+- **3-choice UI selector:** `Automatic - SFTP recommended`, `SFTP only (strict)`, and `Legacy SCP (-O compatibility)`, persisted per server profile in SQLite `app_meta` (`transfer_protocols_v1`, preserving `PRAGMA user_version = 4` DDL and `QA-04` round-trips) with per-transfer override and effective-protocol reporting in transfer details and diagnostics.
+- **CLI templates & strict non-downgrade:** Modern OpenSSH SCP is used for CLI command generation and templates (with an `Advanced` binary override). SSHBay never silently downgrades to Legacy SCP (`-O`) and never falls back across protocols on authentication, host-key, or security policy errors. Explicit Legacy SCP downloads use isolated per-transfer staging against `CVE-2019-6111` and strict shell metacharacter rejection against `CVE-2020-15778`.
+- **Coherent 5-binary verification:** `ssh_win32_verify.rs` verifies `ssh.exe`, `scp.exe`, `sftp.exe`, `ssh-keygen.exe`, and `ssh-add.exe` together from `%SystemRoot%\System32\OpenSSH\` or opted-in Microsoft-signed `%ProgramFiles%\OpenSSH\`.
+
+### Commander Keyboard Model (`Decision 3A`, `WP-B4`) & RDP Loopback Isolation (`Decision 4A`, `WP-B7`)
+
+- **Commander keyboard navigation (`Decision 3A`):** Accessible single-tab-stop file lists (`Left -> Tab -> Right -> Function Bar`) are the WCAG 2.2 AA default, paired with an optional **Classic Commander Keyboard Mode** (cyclic `Left <-> Right` `Tab` with documented accessible exit `Escape` / `Ctrl+F6`). `F6` stays strictly bound to Move/Rename. All shortcuts run through one context-aware capture-phase manager with deterministic post-render focus and scroll restoration.
+- **RDP per-profile loopback IP allocation (`Decision 4A`):** SSH-tunneled RDP profiles support an opt-in persistent, unique, collision-resistant loopback address (`127.0.x.y`, loopback-only listener) so Windows `mstsc.exe` isolates `TERMSRV/127.0.x.y` Credential Manager entries across concurrent tunneled servers without weakening TLS certificate checks, NLA, CredSSP, or delegation policies.
+
+### Decision status
+
+- **ADR-010 (Unified Secure File Transfer, Commander Keyboard Model & RDP Loopback Isolation):** Approved for Track B execution (`WP-B0` through `WP-B11`) on an isolated Core feature branch and worktree (`Decision 5A`), keeping `PRAGMA user_version = 4` schema DDL and `SshbayExtension` compatibility intact.
