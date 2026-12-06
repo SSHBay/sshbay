@@ -118,7 +118,9 @@ pub struct SshExecOutput {
     pub host_key: Option<String>,
 }
 
-pub use crate::ssh_win32_verify::{ssh_add_executable, ssh_executable, ssh_keygen_executable};
+pub use crate::ssh_win32_verify::{
+    scp_executable, sftp_executable, ssh_add_executable, ssh_executable, ssh_keygen_executable,
+};
 
 pub fn is_valid_alias(alias: &str) -> bool {
     static RE: OnceLock<Regex> = OnceLock::new();

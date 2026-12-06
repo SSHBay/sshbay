@@ -17,12 +17,16 @@ import {
   loadDetachedPanesOp,
   renderDetachedPlaceholder,
 } from "./detached-pane";
-import { captureFocusedLandmarkId, clearPendingFocus, restoreOrConsumeFocus } from "./diagnostic-cards";
+import { captureFocusedLandmarkId, clearPendingFocus, consumePendingFocus, restoreOrConsumeFocus } from "./diagnostic-cards";
 import { mountAppNotice } from "./diagnostic-nav";
+import { initDndBridge } from "./dnd-bridge";
 import { el, isProductionTag, setTimezonePref } from "./dom";
 import { createNotice, type NoticeState } from "./error-guidance";
+import { captureRenderSnapshot, restoreFocusedKey, restoreScrollPositions } from "./focus-restore";
 import { loadStoredLocale } from "./i18n";
 import { initTransport, subscribeEvents } from "./ipc";
+import { hydrateLayoutPrefs, loadStoredThemePref, loadStoredTimezonePref } from "./layout-prefs";
+import { installShortcutManager } from "./shortcuts";
 import type { CommandSnippet, LiveServerSnapshot } from "./types";
 import { makeExtensionHost, UiExtensionRegistry, type UiExtension, type UiExtensionHost } from "./ui-extensions";
 import {
@@ -35,12 +39,11 @@ import {
   type RouterContext,
 } from "./view-router";
 import { TerminalController } from "./views/terminal";
-import { isPaletteShortcut, isTerminalSearchShortcut } from "./views/terminal-toolbar";
 
 export class App {
   private readonly ctx: RouterContext = createInitialContext(
-    ((localStorage.getItem("sshbay_theme") || localStorage.getItem("hostward_theme") || localStorage.getItem("vps_theme")) as ThemePref) || "dark",
-    localStorage.getItem("sshbay_tz") === "utc" ? "utc" : "local",
+    loadStoredThemePref(),
+    loadStoredTimezonePref(),
     loadStoredLocale(),
   );
 
@@ -101,6 +104,7 @@ export class App {
 
   async start(): Promise<void> {
     this.applyTheme();
+    hydrateLayoutPrefs();
     setTimezonePref(this.ctx.timezone);
     const { mode, authenticated } = initTransport();
     this.runtimeMode = mode;
@@ -122,21 +126,12 @@ export class App {
     );
 
     subscribeEvents((event, payload) => this.onEvent(event, payload));
-    window.addEventListener(
-      "keydown",
-      (ev) => {
-        if (isPaletteShortcut(ev)) {
-          ev.preventDefault();
-          ev.stopPropagation();
-          this.openPalette();
-        } else if (isTerminalSearchShortcut(ev) && this.ctx.view === "terminal" && !this.terminalCtrl.element().hidden) {
-          ev.preventDefault();
-          ev.stopPropagation();
-          this.terminalCtrl.toggleSearch();
-        }
-      },
-      true,
-    );
+    initDndBridge();
+    installShortcutManager({
+      onOpenPalette: () => this.openPalette(),
+      isTerminalActive: () => this.ctx.view === "terminal" && !this.terminalCtrl.element().hidden,
+      onToggleTerminalSearch: () => this.terminalCtrl.toggleSearch(),
+    });
 
     window.matchMedia("(prefers-color-scheme: light)").addEventListener("change", () => {
       if (this.ctx.theme === "system") {
@@ -292,7 +287,12 @@ export class App {
   }
 
   private loadSettings(): Promise<void> {
-    return loadAppSettings(this.ctx).then(() => { this.terminalCtrl.setFontSize(this.ctx.terminalFontSize); });
+    const prevResolved = this.resolvedTheme();
+    return loadAppSettings(this.ctx).then(() => {
+      this.applyTheme();
+      this.terminalCtrl.setFontSize(this.ctx.terminalFontSize);
+      if (this.resolvedTheme() !== prevResolved) this.renderHeaderAndChrome();
+    });
   }
 
   private async openProUrl(): Promise<void> {
@@ -476,8 +476,12 @@ export class App {
     }
     if (fromBackground && shouldSkipBackgroundRender(this.ctx, this.contentSlot)) return;
     const prevLandmark = captureFocusedLandmarkId(this.contentSlot);
+    const renderSnap = captureRenderSnapshot(this.contentSlot);
     this.contentSlot.replaceChildren(renderActiveView(this.ctx, this.routerActions()));
-    restoreOrConsumeFocus(this.contentSlot, prevLandmark);
+    restoreScrollPositions(this.contentSlot, renderSnap);
+    if (!consumePendingFocus(this.contentSlot) && !restoreFocusedKey(this.contentSlot, renderSnap)) {
+      restoreOrConsumeFocus(this.contentSlot, prevLandmark);
+    }
   }
 }
 

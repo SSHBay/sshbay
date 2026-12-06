@@ -3,10 +3,13 @@
 
 use crate::error::{AppError, AppResult};
 use crate::observations::ObservationManager;
-use crate::ssh::{acquire_pinned_known_hosts, resolve_binding, ssh_executable, PinnedKnownHostsLease, REQUIRED_OPTIONS};
+use crate::ssh::{acquire_pinned_known_hosts, resolve_binding, ssh_executable, PinnedKnownHostsLease};
+use crate::ssh_auth::SshAuthMode;
 use crate::storage::Store;
+pub use crate::terminal_spawn::build_default_dir_command_for_os;
+use crate::terminal_spawn::{build_terminal_ssh_command, push_replay_bytes, TerminalCommandSpec};
 use base64::Engine;
-use portable_pty::{native_pty_system, ChildKiller, CommandBuilder, MasterPty, PtySize};
+use portable_pty::{native_pty_system, ChildKiller, MasterPty, PtySize};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{HashMap, VecDeque};
@@ -32,25 +35,6 @@ pub struct TerminalSessionInfo {
     pub close_on_exit: String,
 }
 
-pub fn build_default_dir_command_for_os(dir: &str, os_family: &str) -> Option<String> {
-    if !matches!(os_family, "linux" | "macos") {
-        return None;
-    }
-    let trimmed = dir.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    if trimmed == "~" {
-        return Some("cd -- \"$HOME\" 2>/dev/null || true; exec \"${SHELL:-/bin/sh}\" -l".into());
-    }
-    if let Some(rest) = trimmed.strip_prefix("~/") {
-        let escaped = rest.replace('\'', "'\\''");
-        return Some(format!("cd -- \"$HOME\"/'{escaped}' 2>/dev/null || true; exec \"${{SHELL:-/bin/sh}}\" -l"));
-    }
-    let escaped = trimmed.replace('\'', "'\\''");
-    Some(format!("cd -- '{escaped}' 2>/dev/null || true; exec \"${{SHELL:-/bin/sh}}\" -l"))
-}
-
 struct ActiveTerminal {
     info: TerminalSessionInfo,
     master: Option<Box<dyn MasterPty + Send>>,
@@ -58,19 +42,6 @@ struct ActiveTerminal {
     killer: Box<dyn ChildKiller + Send + Sync>,
     replay: Arc<Mutex<(u64, VecDeque<u8>)>>,
     _lease: PinnedKnownHostsLease,
-}
-
-pub(crate) fn push_replay_bytes(ring: &mut VecDeque<u8>, chunk: &[u8], cap: usize) {
-    if chunk.len() >= cap {
-        ring.clear();
-        ring.extend(&chunk[chunk.len() - cap..]);
-        return;
-    }
-    let excess = (ring.len() + chunk.len()).saturating_sub(cap);
-    if excess > 0 {
-        ring.drain(..excess);
-    }
-    ring.extend(chunk);
 }
 
 pub struct TerminalManager {
@@ -165,51 +136,21 @@ impl TerminalManager {
             })
             .map_err(|e| AppError::unavailable("terminalUnavailable", format!("Could not open PTY: {e}")))?;
 
-        let mut cmd = CommandBuilder::new(ssh);
-        for opt in REQUIRED_OPTIONS {
-            let effective = match *opt {
-                "RequestTTY=no" => "RequestTTY=force",
-                "StdinNull=yes" => "StdinNull=no",
-                other => other,
-            };
-            cmd.arg("-o");
-            cmd.arg(effective);
-        }
-        let kh = lease.path.to_string_lossy().replace('\\', "/");
-        cmd.arg("-o");
-        cmd.arg(format!("UserKnownHostsFile=\"{kh}\""));
-        cmd.arg("-o");
-        cmd.arg("GlobalKnownHostsFile=none");
-        cmd.arg("-o");
-        cmd.arg("LogLevel=ERROR");
-        if profile.ssh_options.keepalive_interval > 0 {
-            cmd.arg("-o");
-            cmd.arg(format!("ServerAliveInterval={}", profile.ssh_options.keepalive_interval));
-            cmd.arg("-o");
-            cmd.arg("ServerAliveCountMax=2");
+        let os_fam = if remote_cmd.is_none() && profile.ssh_options.default_remote_dir.is_some() {
+            crate::asset_query::get_server_os_family(self.store.db_path(), server_id)
+                .unwrap_or_else(|_| "unknown".into())
         } else {
-            cmd.arg("-o");
-            cmd.arg("ServerAliveInterval=0");
-        }
-        cmd.arg("-tt");
-        let mut target_args = Vec::new();
-        fresh.push_target_args_with_lease(&mut target_args, Some(&lease.path))?;
-        for arg in target_args {
-            cmd.arg(arg);
-        }
-        if let Some(rc) = remote_cmd {
-            cmd.arg(rc);
-        } else if let Some(ref dir) = profile.ssh_options.default_remote_dir {
-            let os_fam = crate::asset_query::get_server_os_family(self.store.db_path(), server_id)
-                .unwrap_or_else(|_| "unknown".into());
-            if let Some(cd_cmd) = build_default_dir_command_for_os(dir, &os_fam) {
-                cmd.arg(cd_cmd);
-            }
-        }
-        cmd.env_remove("SSH_ASKPASS");
-        cmd.env_remove("SSH_SK_PROVIDER");
-        cmd.env("SSH_ASKPASS_REQUIRE", "never");
-        cmd.env("TERM", "xterm-256color");
+            "unknown".into()
+        };
+        let cmd = build_terminal_ssh_command(TerminalCommandSpec {
+            ssh: &ssh,
+            binding: &fresh,
+            lease_path: &lease.path,
+            profile: &profile,
+            auth_mode: SshAuthMode::PublicKey,
+            os_family: &os_fam,
+            remote_cmd,
+        })?;
 
         let mut child = pair
             .slave
@@ -427,66 +368,5 @@ impl TerminalManager {
         for id in ids {
             let _ = self.close(&id);
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn terminal_replay_ringbuffer_caps_at_64_kib_preserving_tail() {
-        let mut ring = VecDeque::new();
-        let first = vec![b'A'; 40_000];
-        let second = vec![b'B'; 40_000];
-        push_replay_bytes(&mut ring, &first, REPLAY_BUFFER_BYTES);
-        push_replay_bytes(&mut ring, &second, REPLAY_BUFFER_BYTES);
-        assert_eq!(ring.len(), REPLAY_BUFFER_BYTES);
-        let collected: Vec<u8> = ring.iter().copied().collect();
-        assert_eq!(&collected[..25_536], &vec![b'A'; 25_536][..]);
-        assert_eq!(&collected[25_536..], &vec![b'B'; 40_000][..]);
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn conpty_natural_child_exit_flushes_output_and_reaches_eof_on_master_drop() {
-        let pty = native_pty_system();
-        let pair = pty
-            .openpty(PtySize { rows: 24, cols: 80, pixel_width: 0, pixel_height: 0 })
-            .unwrap();
-        let mut cmd = CommandBuilder::new("cmd.exe");
-        cmd.args(["/C", "echo logout"]);
-        let mut child = pair.slave.spawn_command(cmd).unwrap();
-        drop(pair.slave);
-        let mut reader = pair.master.try_clone_reader().unwrap();
-        let mut writer = pair.master.take_writer().unwrap();
-        // Reply to ConPTY's initial DSR cursor-position query (\x1b[6n]) just like xterm.js does.
-        let _ = writer.write_all(b"\x1b[1;1R");
-        let _ = writer.flush();
-        let master_slot = Arc::new(Mutex::new(Some(pair.master)));
-        let master_wait = master_slot.clone();
-        std::thread::spawn(move || {
-            let _ = child.wait();
-            std::thread::sleep(std::time::Duration::from_millis(40));
-            drop(writer);
-            let m = master_wait.lock().unwrap().take();
-            drop(m);
-        });
-        let (tx, rx) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            let mut all = Vec::new();
-            let mut buf = [0u8; 1024];
-            loop {
-                match reader.read(&mut buf) {
-                    Ok(0) | Err(_) => break,
-                    Ok(n) => all.extend_from_slice(&buf[..n]),
-                }
-            }
-            let _ = tx.send(String::from_utf8_lossy(&all).into_owned());
-        });
-        let output = rx
-            .recv_timeout(std::time::Duration::from_secs(5))
-            .expect("ConPTY reader must reach EOF automatically after child exits");
-        assert!(output.contains("logout"), "expected output to include logout, got: {output:?}");
     }
 }

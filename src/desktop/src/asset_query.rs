@@ -405,6 +405,7 @@ pub(crate) fn delete_asset_on(
                     tx.execute("DELETE FROM server_tags WHERE server_id = ?1", params![sid])?;
                     tx.execute("DELETE FROM tunnel_presets WHERE server_id = ?1", params![sid])?;
                     tx.execute("DELETE FROM servers WHERE id = ?1", params![sid])?;
+                    crate::ssh_auth::remove_server_ux_prefs_on(tx, sid)?;
                     torn_ssh.push(sid.clone());
                 }
             }

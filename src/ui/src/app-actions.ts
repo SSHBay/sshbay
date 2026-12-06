@@ -53,10 +53,12 @@ import type {
   ServerSshOptions,
   SshAddKeyResult,
   SshAgentInspectResult,
+  SshAuthMode,
   SshConnectionDiagnostic,
   SystemScheduleFirewallReport,
   TerminalSessionInfo,
   TimezonePref,
+  TransferProtocolPref,
   TunnelInfo,
   TunnelMode,
   TunnelPreset,
@@ -193,6 +195,12 @@ export const api = {
   setServerNotes: (serverId: string, notes: string) => call<ServerProfile>("set_server_notes", { serverId, notes }),
   setServerSshOptions: (serverId: string, options: ServerSshOptions) =>
     call<ServerProfile>("set_server_ssh_options", { serverId, ...options }),
+  getServerAuthModes: () => call<Record<string, SshAuthMode>>("get_server_auth_modes"),
+  setServerAuthMode: (serverId: string, authMode: SshAuthMode) =>
+    call<{ serverId: string; authMode: SshAuthMode }>("set_server_auth_mode", { serverId, authMode }),
+  getServerTransferProtocols: () => call<Record<string, TransferProtocolPref>>("get_server_transfer_protocols"),
+  setServerTransferProtocol: (serverId: string, protocol: TransferProtocolPref) =>
+    call<{ serverId: string; protocol: TransferProtocolPref }>("set_server_transfer_protocol", { serverId, protocol }),
   sendWakeOnLan: (serverId?: string, macAddress?: string) =>
     call<WakeOnLanResult>("send_wake_on_lan", { ...(serverId ? { serverId } : {}), ...(macAddress ? { macAddress } : {}) }),
   listIdentityProfiles: (kind?: IdentityKind) =>

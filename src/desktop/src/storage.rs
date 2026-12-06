@@ -255,6 +255,7 @@ impl Store {
         if deleted != 1 {
             return Err(AppError::conflict("staleGeneration", "The server profile has changed."));
         }
+        crate::ssh_auth::remove_server_ux_prefs_on(&tx, id)?;
         if let Some((aid, was_primary)) = prior_transport {
             if was_primary != 0 {
                 let _ = ensure_primary_transport_on(&tx, &aid, "ssh", &now)?;
