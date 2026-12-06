@@ -198,7 +198,19 @@ pub async fn list_remote(
     if use_sftp_for_server(store, server_id) {
         return crate::sftp_commander::sftp_list_remote(data_dir, store, observations, server_id, raw_path).await;
     }
-    let path = validate_remote_commander_path(raw_path)?;
+    let trimmed = raw_path.trim();
+    let path = if trimmed == "~" || trimmed.starts_with("~/") {
+        if trimmed.len() > 1024
+            || trimmed.contains('\\')
+            || trimmed.chars().any(|c| c.is_control() || c == '\0')
+            || trimmed.split('/').any(|seg| seg == "." || seg == "..")
+        {
+            return Err(AppError::bad_request("invalidPath", "Enter a safe remote path without traversal."));
+        }
+        trimmed.to_string()
+    } else {
+        validate_remote_commander_path(raw_path)?
+    };
     let root = exec_remote_op(data_dir, store, observations, server_id, false, json!({ "op": "list", "path": path }), 15, 512 * 1024).await?;
     let mut entries = Vec::new();
     if let Some(arr) = root.get("entries").and_then(Value::as_array) {

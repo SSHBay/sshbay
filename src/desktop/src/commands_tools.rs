@@ -119,6 +119,7 @@ pub async fn dispatch_tools(state: Arc<AppState>, cmd: &str, args: Value) -> Opt
                 commander_hotlist: Option<Value>,
                 custom_locales: Option<Value>,
                 prefer_program_files_openssh: Option<bool>,
+                commander_classic_tab: Option<bool>,
             }
             let input: Input = match parse(args) { Ok(v) => v, Err(e) => return Some(Err(e)) };
             let db_path = state.store.db_path();
@@ -174,6 +175,13 @@ pub async fn dispatch_tools(state: Arc<AppState>, cmd: &str, args: Value) -> Opt
                         if pref_pf { "true" } else { "false" },
                     )?;
                     crate::ssh_win32_verify::set_prefer_program_files_openssh(pref_pf);
+                }
+                if let Some(classic_tab) = input.commander_classic_tab {
+                    storage_v3::set_meta_string(
+                        db_path,
+                        "ui_commander_classic_tab",
+                        if classic_tab { "true" } else { "false" },
+                    )?;
                 }
                 read_ui_prefs_json(db_path)
             })();
@@ -355,6 +363,9 @@ fn read_ui_prefs_json(db_path: &std::path::Path) -> AppResult<Value> {
     let prefer_pf = storage_v3::get_meta_string(db_path, "prefer_program_files_openssh")?
         .as_deref()
         == Some("true");
+    let commander_classic_tab = storage_v3::get_meta_string(db_path, "ui_commander_classic_tab")?
+        .as_deref()
+        == Some("true");
     Ok(json!({
         "timezone": tz,
         "locale": locale,
@@ -364,6 +375,7 @@ fn read_ui_prefs_json(db_path: &std::path::Path) -> AppResult<Value> {
         "commanderHotlist": hotlist,
         "customLocales": custom_locales,
         "preferProgramFilesOpenSsh": prefer_pf,
+        "commanderClassicTab": commander_classic_tab,
     }))
 }
 

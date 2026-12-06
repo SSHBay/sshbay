@@ -23,6 +23,7 @@ const MAX_RETAINED_FINISHED: usize = 50;
 
 struct JobEntry {
     info: TransferInfo,
+    secondary_server_id: Option<String>,
     retry_spec: Option<TransferRetrySpec>,
     cancel_tx: Option<oneshot::Sender<CancelReason>>,
     ema: SpeedEma,
@@ -30,6 +31,12 @@ struct JobEntry {
     queued: bool,
     lock_interrupted: bool,
     history_recorded: bool,
+}
+
+impl JobEntry {
+    fn touches_host(&self, sid: &str) -> bool {
+        self.info.server_id == sid || self.secondary_server_id.as_deref() == Some(sid)
+    }
 }
 
 pub struct TransferQueueState {
@@ -147,10 +154,15 @@ impl TransferQueueState {
         ));
     }
 
-    pub fn enqueue(
+    pub fn enqueue(&self, info: TransferInfo, retry_spec: Option<TransferRetrySpec>) -> AppResult<oneshot::Receiver<CancelReason>> {
+        self.enqueue_with_secondary(info, retry_spec, None)
+    }
+
+    pub fn enqueue_with_secondary(
         &self,
         info: TransferInfo,
         retry_spec: Option<TransferRetrySpec>,
+        secondary_server_id: Option<String>,
     ) -> AppResult<oneshot::Receiver<CancelReason>> {
         let mut jobs = lock_unpoison(&self.jobs);
         let active_or_q = jobs.values().filter(|j| j.running || j.queued).count();
@@ -163,19 +175,10 @@ impl TransferQueueState {
         let (tx, rx) = oneshot::channel();
         let id = info.transfer_id.clone();
         self.emit(&info);
-        jobs.insert(
-            id.clone(),
-            JobEntry {
-                info,
-                retry_spec,
-                cancel_tx: Some(tx),
-                ema: SpeedEma::new(),
-                running: false,
-                queued: true,
-                lock_interrupted: false,
-                history_recorded: false,
-            },
-        );
+        jobs.insert(id.clone(), JobEntry {
+            info, secondary_server_id, retry_spec, cancel_tx: Some(tx),
+            ema: SpeedEma::new(), running: false, queued: true, lock_interrupted: false, history_recorded: false,
+        });
         lock_unpoison(&self.order).push_front(id);
         Ok(rx)
     }
@@ -184,6 +187,8 @@ impl TransferQueueState {
     pub async fn acquire_slot(&self, transfer_id: &str, server_id: &str) -> AppResult<()> {
         loop {
             let notified = self.slot_notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
             {
                 let mut jobs = lock_unpoison(&self.jobs);
                 let order = lock_unpoison(&self.order);
@@ -199,22 +204,13 @@ impl TransferQueueState {
                     };
                 }
                 let running_total = jobs.values().filter(|j| j.running).count();
-                let running_host = jobs
-                    .values()
-                    .filter(|j| j.running && j.info.server_id == server_id)
-                    .count();
-                if running_total < settings.max_concurrent && running_host < settings.max_per_host {
+                let host_ok = |sid: &str| jobs.values().filter(|j| j.running && j.touches_host(sid)).count() < settings.max_per_host;
+                let me_hosts_ok = host_ok(server_id) && me.secondary_server_id.as_deref().is_none_or(host_ok);
+                if running_total < settings.max_concurrent && me_hosts_ok {
                     // Strict FIFO: check whether an older queued job is also eligible to start ahead of us.
                     let earlier_eligible = order.iter().rev().take_while(|id| id.as_str() != transfer_id).any(|id| {
                         jobs.get(id).is_some_and(|j| {
-                            if !j.queued {
-                                return false;
-                            }
-                            let host_run = jobs
-                                .values()
-                                .filter(|o| o.running && o.info.server_id == j.info.server_id)
-                                .count();
-                            host_run < settings.max_per_host
+                            j.queued && host_ok(&j.info.server_id) && j.secondary_server_id.as_deref().is_none_or(host_ok)
                         })
                     });
                     if !earlier_eligible {
@@ -386,7 +382,7 @@ impl TransferQueueState {
     pub fn cancel_for_server(&self, server_id: &str) {
         let ids: Vec<String> = lock_unpoison(&self.jobs)
             .values()
-            .filter(|j| j.info.server_id == server_id && (j.running || j.queued))
+            .filter(|j| j.touches_host(server_id) && (j.running || j.queued))
             .map(|j| j.info.transfer_id.clone())
             .collect();
         for id in ids { let _ = self.cancel(&id); }

@@ -1,8 +1,10 @@
-import type { CommanderEntry, CommanderPaneState, CommanderTab, PaneMode, PaneSide } from "../commander-types";
+import type { CommanderEntry, CommanderPaneState, CommanderTab, LocalRootInfo, PaneMode, PaneSide } from "../commander-types";
 import { activeTab, formatShortBytes } from "../commander-types";
 import { registerDropZone } from "../dnd-bridge";
-import { el, formatTimestamp, icon, statusPill } from "../dom";
+import { el, formatTimestamp, icon, isProductionTag, statusPill } from "../dom";
 import { t } from "../i18n";
+import type { LiveServerSnapshot } from "../types";
+import { renderTransferOnlyPanel } from "./commander-menus";
 
 const paneDropDisposers = new Map<PaneSide, () => void>();
 
@@ -11,9 +13,17 @@ export function disposeCommanderDropZones(): void {
   paneDropDisposers.clear();
 }
 
+export interface PaneEndpointContext {
+  fleet: LiveServerSnapshot[];
+  serverTags: Record<string, string>;
+  activeServerId: string;
+  localRoots: LocalRootInfo[];
+}
+
 export interface PaneCallbacks {
-  onFocusSide: (side: PaneSide) => void;
+  onFocusSide: (side: PaneSide, silent?: boolean) => void;
   onSwitchMode: (side: PaneSide, mode: PaneMode) => void;
+  onSwitchEndpoint: (side: PaneSide, value: string) => void;
   onSelectTab: (side: PaneSide, tabId: string) => void;
   onNewTab: (side: PaneSide) => void;
   onCloseTab: (side: PaneSide, tabId: string) => void;
@@ -24,11 +34,14 @@ export interface PaneCallbacks {
   onSetCursor: (side: PaneSide, path: string) => void;
   onToggleSelect: (side: PaneSide, path: string) => void;
   onOpenEntry: (side: PaneSide, entry: CommanderEntry) => void;
-  onQuickDownload: (entry: CommanderEntry) => void;
+  onQuickDownload: (side: PaneSide, entry: CommanderEntry) => void;
   onOpenHotlist: (side: PaneSide) => void;
+  onOpenContextMenu: (side: PaneSide, entry: CommanderEntry) => void;
   onDropInternal: (fromSide: PaneSide, toSide: PaneSide, paths: string[]) => void;
   onDropExternalFiles: (toSide: PaneSide, files: FileList) => void;
   onDropNativePaths?: (toSide: PaneSide, paths: string[]) => void;
+  onTransferOnlyUpload: (side: PaneSide, remoteDir: string) => void;
+  onTransferOnlyDownload: (side: PaneSide, remotePath: string) => void;
 }
 
 export function visibleEntries(tab: CommanderTab): CommanderEntry[] {
@@ -54,19 +67,13 @@ function buildBreadcrumbs(mode: PaneMode, path: string): { label: string; path: 
       const rest = (winRemote[2] ?? "").split("/").filter(Boolean);
       const out = [{ label: winRemote[1]!, path: driveRoot }];
       let acc = driveRoot.slice(0, -1);
-      for (const part of rest) {
-        acc += `/${part}`;
-        out.push({ label: part, path: acc });
-      }
+      for (const part of rest) { acc += `/${part}`; out.push({ label: part, path: acc }); }
       return out;
     }
     const parts = path.split("/").filter(Boolean);
     const out = [{ label: "/", path: "/" }];
     let acc = "";
-    for (const part of parts) {
-      acc += `/${part}`;
-      out.push({ label: part, path: acc });
-    }
+    for (const part of parts) { acc += `/${part}`; out.push({ label: part, path: acc }); }
     return out;
   }
   if (/^\\\\wsl\.localhost\\/i.test(path)) {
@@ -75,10 +82,7 @@ function buildBreadcrumbs(mode: PaneMode, path: string): { label: string; path: 
       const root = `\\\\${parts[0]}\\${parts[1]}`;
       const out = [{ label: root, path: root }];
       let acc = root;
-      for (const part of parts.slice(2)) {
-        acc += `\\${part}`;
-        out.push({ label: part, path: acc });
-      }
+      for (const part of parts.slice(2)) { acc += `\\${part}`; out.push({ label: part, path: acc }); }
       return out;
     }
   }
@@ -87,19 +91,13 @@ function buildBreadcrumbs(mode: PaneMode, path: string): { label: string; path: 
     const rest = path.slice(2).split(/[\\/]+/).filter(Boolean);
     const out = [{ label: drive, path: drive }];
     let acc = drive;
-    for (const part of rest) {
-      acc = acc.endsWith("\\") ? `${acc}${part}` : `${acc}\\${part}`;
-      out.push({ label: part, path: acc });
-    }
+    for (const part of rest) { acc = acc.endsWith("\\") ? `${acc}${part}` : `${acc}\\${part}`; out.push({ label: part, path: acc }); }
     return out;
   }
   const parts = path.split("/").filter(Boolean);
   const out = [{ label: "/", path: "/" }];
   let acc = "";
-  for (const part of parts) {
-    acc += `/${part}`;
-    out.push({ label: part, path: acc });
-  }
+  for (const part of parts) { acc += `/${part}`; out.push({ label: part, path: acc }); }
   return out;
 }
 
@@ -111,12 +109,26 @@ function shortTabName(tab: CommanderTab): string {
   return idx >= 0 ? clean.slice(idx + 1) || clean : clean;
 }
 
+function currentEndpointValue(tab: CommanderTab, ep: PaneEndpointContext): string {
+  if (tab.mode === "remote") {
+    return `server:${tab.remoteServerId ?? ep.activeServerId}`;
+  }
+  const pathLow = tab.path.toLowerCase();
+  const wslMatch = ep.localRoots.find((r) => {
+    if (r.kind !== "wsl") return false;
+    const rootLow = r.path.toLowerCase().replace(/\\+$/, "");
+    return pathLow === rootLow || pathLow.startsWith(`${rootLow}\\`);
+  });
+  return wslMatch ? `wsl:${wslMatch.path}` : "local";
+}
+
 export function renderCommanderPane(
   side: PaneSide,
   pane: CommanderPaneState,
   isActive: boolean,
   connected: boolean,
   interactiveShell: boolean,
+  ep: PaneEndpointContext,
   cb: PaneCallbacks,
 ): HTMLElement {
   const tab = activeTab(pane);
@@ -131,42 +143,55 @@ export function renderCommanderPane(
         { className: active ? "cmd-tab active" : "cmd-tab" },
         el(
           "button",
-          {
-            type: "button",
-            "aria-pressed": active ? "true" : "false",
-            className: "cmd-tab-btn",
-            onClick: () => cb.onSelectTab(side, tb.id),
-          },
+          { type: "button", "aria-pressed": active ? "true" : "false", className: "cmd-tab-btn", onClick: () => cb.onSelectTab(side, tb.id) },
           el("span", { className: "cmd-tab-tag" }, tb.mode === "local" ? "L" : "R"),
           shortTabName(tb),
         ),
         pane.tabs.length > 1
-          ? el("button", {
-              type: "button",
-              className: "cmd-tab-close",
-              "aria-label": `Close tab ${shortTabName(tb)}`,
-              onClick: () => cb.onCloseTab(side, tb.id),
-            }, "×")
+          ? el("button", { type: "button", className: "cmd-tab-close", "aria-label": `Close tab ${shortTabName(tb)}`, onClick: () => cb.onCloseTab(side, tb.id) }, "×")
           : null,
       );
     }),
     el("button", { type: "button", className: "btn ghost sm", title: "New tab (Ctrl+T)", "aria-label": `New tab in ${side} pane`, onClick: () => cb.onNewTab(side) }, "+"),
   );
 
+  // Keep `Local` button first inside `.cmd-pane` so focusing `.cmd-grid` + Tab hits a BUTTON (WCAG + wave2 contract).
   const modeSwitch = el(
     "div",
     { className: "tabs", role: "group", "aria-label": `${side} pane source` },
     el("button", { type: "button", className: "tab-btn", "aria-pressed": tab.mode === "local" ? "true" : "false", onClick: () => cb.onSwitchMode(side, "local") }, t("cmd.local")),
-    el("button", { type: "button", className: "tab-btn", "aria-pressed": tab.mode === "remote" ? "true" : "false", disabled: !connected, onClick: () => cb.onSwitchMode(side, "remote") }, t("cmd.remote")),
+    el("button", { type: "button", className: "tab-btn", "aria-pressed": tab.mode === "remote" ? "true" : "false", disabled: !connected && ep.fleet.every((s) => s.connection.state !== "connected"), onClick: () => cb.onSwitchMode(side, "remote") }, t("cmd.remote")),
   );
 
-  const rootsRow = tab.mode === "local"
-    ? tab.roots.map((r) =>
-        el("button", { type: "button", className: "btn ghost sm", onClick: () => cb.onNavigate(side, r.path) }, r.label),
+  const wslRoots = ep.localRoots.filter((r) => r.kind === "wsl");
+  const curVal = currentEndpointValue(tab, ep);
+  const sideLabel = t(side === "left" ? "cmd.sideLeft" : "cmd.sideRight");
+  const endpointSelect = ep.fleet.length > 0 || wslRoots.length > 0
+    ? el(
+        "select",
+        {
+          className: "input sm",
+          "aria-label": t("cmd.endpointLabel", { side: sideLabel }),
+          "data-cmd-endpoint": "1",
+          style: "max-width:210px;min-height:28px;font-size:12px;",
+          onChange: (ev: Event) => {
+            cb.onSwitchEndpoint(side, (ev.currentTarget as HTMLSelectElement).value);
+          },
+        },
+        el("option", { value: "local", selected: curVal === "local" }, t("cmd.endpointLocal")),
+        ...wslRoots.map((w) => el("option", { value: `wsl:${w.path}`, selected: curVal === `wsl:${w.path}` }, w.label)),
+        ...ep.fleet.map((s) => {
+          const val = `server:${s.profile.id}`;
+          const prod = isProductionTag(ep.serverTags[s.profile.id]) ? " [Prod]" : "";
+          const st = s.connection.state === "connected" ? t("cmd.endpointConnected") : t("cmd.endpointDisconnected");
+          return el("option", { value: val, selected: curVal === val }, `${s.profile.displayName}${prod} (${st})`);
+        }),
       )
-    : ["/etc", "/var/log", "/home", "/opt", "/srv"].map((p) =>
-        el("button", { type: "button", className: "btn ghost sm", onClick: () => cb.onNavigate(side, p) }, p),
-      );
+    : null;
+
+  const rootsRow = tab.mode === "local"
+    ? tab.roots.map((r) => el("button", { type: "button", className: "btn ghost sm", onClick: () => cb.onNavigate(side, r.path) }, r.label))
+    : ["/etc", "/var/log", "/home", "/opt", "/srv"].map((p) => el("button", { type: "button", className: "btn ghost sm", onClick: () => cb.onNavigate(side, p) }, p));
 
   const pathIn = el("input", {
     className: "input cmd-path-input",
@@ -201,25 +226,49 @@ export function renderCommanderPane(
     ]),
   );
 
-  const tableHost = el("div", { className: "table-wrap cmd-table-wrap" });
+  const tableHost = el("div", {
+    className: "table-wrap cmd-table-wrap",
+    tabIndex: 0,
+    role: "region",
+    "aria-label": t("cmd.listLabel", { side: sideLabel }),
+    "data-cmd-list": side,
+    "data-focus-key": `cmd-list-${side}`,
+    "data-scroll-key": `cmd-scroll-${side}`,
+  });
   const footHost = el("div", { className: "cmd-pane-foot" });
 
   const renderRowsAndFooter = () => {
+    if (tab.transferOnlyMode) {
+      tableHost.replaceChildren(
+        renderTransferOnlyPanel({
+          side,
+          defaultRemoteDir: tab.path || "/tmp",
+          canWrite: interactiveShell,
+          onUploadLegacy: (dir) => cb.onTransferOnlyUpload(side, dir),
+          onDownloadLegacy: (rp) => cb.onTransferOnlyDownload(side, rp),
+        }),
+      );
+      footHost.replaceChildren(el("span", { className: "muted" }, t("cmd.transferOnlyTitle")));
+      return;
+    }
+
     const entries = visibleEntries(tab);
     const selectedSet = new Set(tab.selected);
     const selectedSize = tab.entries
       .filter((e) => selectedSet.has(e.path))
       .reduce((acc, e) => acc + (e.kind === "dir" ? 0 : e.size), 0);
 
-    const rows = entries.map((entry) => {
+    const rows = entries.map((entry, idx) => {
       const isDir = entry.kind === "dir";
-      const isLink = entry.kind === "link";
+      const isLink = entry.kind === "link" || entry.kind === "symlink";
       const checked = selectedSet.has(entry.path);
       const isCursor = tab.cursorPath === entry.path;
 
       return el(
         "tr",
         {
+          id: `cmd-row-${side}-${idx}`,
+          "aria-selected": checked ? "true" : "false",
           className: `${isCursor ? "cmd-row-cursor" : ""} ${checked ? "cmd-row-selected" : ""}`.trim(),
           draggable: "true",
           onClick: () => {
@@ -227,6 +276,12 @@ export function renderCommanderPane(
             cb.onSetCursor(side, entry.path);
           },
           onDblclick: () => cb.onOpenEntry(side, entry),
+          onContextmenu: (ev: MouseEvent) => {
+            ev.preventDefault();
+            cb.onFocusSide(side, true);
+            cb.onSetCursor(side, entry.path);
+            cb.onOpenContextMenu(side, entry);
+          },
           onDragstart: (ev: DragEvent) => {
             const dragPaths = selectedSet.has(entry.path) && tab.selected.length > 0 ? tab.selected : [entry.path];
             ev.dataTransfer?.setData("application/x-sshbay-commander", JSON.stringify({ side, paths: dragPaths }));
@@ -238,6 +293,7 @@ export function renderCommanderPane(
           { style: "width:30px;padding:6px 6px;" },
           el("input", {
             type: "checkbox",
+            tabIndex: -1,
             checked,
             "aria-label": `Select ${entry.name}`,
             onClick: (ev: Event) => ev.stopPropagation(),
@@ -254,6 +310,7 @@ export function renderCommanderPane(
               "button",
               {
                 type: "button",
+                tabIndex: -1,
                 className: "btn ghost sm cmd-entry-btn",
                 onClick: (ev: Event) => {
                   ev.stopPropagation();
@@ -277,11 +334,12 @@ export function renderCommanderPane(
           tab.mode === "remote" && entry.kind === "file"
             ? el("button", {
                 type: "button",
+                tabIndex: -1,
                 className: "btn sm",
                 "aria-label": `Download ${entry.name}`,
                 onClick: (ev: Event) => {
                   ev.stopPropagation();
-                  cb.onQuickDownload(entry);
+                  cb.onQuickDownload(side, entry);
                 },
               }, t("files.download"))
             : null,
@@ -301,10 +359,10 @@ export function renderCommanderPane(
                 "tr",
                 null,
                 el("th", { style: "width:30px;" }, el("span", { className: "sr-only" }, "Select")),
-                el("th", null, el("button", { type: "button", className: "cmd-sort-btn", onClick: () => cb.onSortChange(side, "name") }, `${t("cmd.colName")}${tab.sortBy === "name" ? (tab.sortAsc ? " ↑" : " ↓") : ""}`)),
-                el("th", null, el("button", { type: "button", className: "cmd-sort-btn", onClick: () => cb.onSortChange(side, "size") }, `${t("cmd.colSize")}${tab.sortBy === "size" ? (tab.sortAsc ? " ↑" : " ↓") : ""}`)),
+                el("th", null, el("button", { type: "button", tabIndex: -1, className: "cmd-sort-btn", onClick: () => cb.onSortChange(side, "name") }, `${t("cmd.colName")}${tab.sortBy === "name" ? (tab.sortAsc ? " ↑" : " ↓") : ""}`)),
+                el("th", null, el("button", { type: "button", tabIndex: -1, className: "cmd-sort-btn", onClick: () => cb.onSortChange(side, "size") }, `${t("cmd.colSize")}${tab.sortBy === "size" ? (tab.sortAsc ? " ↑" : " ↓") : ""}`)),
                 el("th", null, t("cmd.colPerms")),
-                el("th", null, el("button", { type: "button", className: "cmd-sort-btn", onClick: () => cb.onSortChange(side, "modified") }, `${t("cmd.colModified")}${tab.sortBy === "modified" ? (tab.sortAsc ? " ↑" : " ↓") : ""}`)),
+                el("th", null, el("button", { type: "button", tabIndex: -1, className: "cmd-sort-btn", onClick: () => cb.onSortChange(side, "modified") }, `${t("cmd.colModified")}${tab.sortBy === "modified" ? (tab.sortAsc ? " ↑" : " ↓") : ""}`)),
                 el("th", null, el("span", { className: "sr-only" }, t("common.actions"))),
               ),
             ),
@@ -316,6 +374,7 @@ export function renderCommanderPane(
     footHost.replaceChildren(
       el("span", { className: "muted" }, `${entries.length} item${entries.length === 1 ? "" : "s"}${tab.filter ? ` (filtered from ${tab.entries.length})` : ""}`),
       el("span", { className: "muted" }, tab.selected.length > 0 ? `${tab.selected.length} selected · ${formatShortBytes(selectedSize)}` : t("cmd.selectHint")),
+      el("span", { className: "sr-only", "aria-live": "polite", "data-cmd-sr-status": side }),
     );
   };
 
@@ -327,12 +386,29 @@ export function renderCommanderPane(
     value: tab.filter,
     placeholder: t("cmd.filterPlaceholder"),
     "aria-label": `Filter ${side} pane`,
+    "data-cmd-filter": side,
     style: "width:100%;min-height:30px;font-size:12.5px;",
     onInput: (ev: Event) => {
       const next = (ev.currentTarget as HTMLInputElement).value;
       tab.filter = next;
       cb.onFilterChange(side, next);
       renderRowsAndFooter();
+    },
+    onKeydown: (ev: KeyboardEvent) => {
+      if (ev.key === "Escape") {
+        ev.preventDefault();
+        if (filterIn.value) {
+          filterIn.value = "";
+          tab.filter = "";
+          cb.onFilterChange(side, "");
+          renderRowsAndFooter();
+        } else {
+          tableHost.focus();
+        }
+      } else if (ev.key === "ArrowDown" || ev.key === "Enter") {
+        ev.preventDefault();
+        tableHost.focus();
+      }
     },
   });
 
@@ -344,11 +420,9 @@ export function renderCommanderPane(
       "data-pane-side": side,
       "data-pane-mode": tab.mode,
       "data-drop-zone": zoneId,
+      onFocusin: () => cb.onFocusSide(side, true),
       onClick: () => cb.onFocusSide(side),
-      onDragover: (ev: DragEvent) => {
-        ev.preventDefault();
-        paneSection.classList.add("cmd-drop-target");
-      },
+      onDragover: (ev: DragEvent) => { ev.preventDefault(); paneSection.classList.add("cmd-drop-target"); },
       onDragleave: (ev: DragEvent) => {
         if (ev.relatedTarget instanceof Node && paneSection.contains(ev.relatedTarget)) return;
         paneSection.classList.remove("cmd-drop-target");
@@ -374,7 +448,13 @@ export function renderCommanderPane(
     el(
       "div",
       { className: "card-head" },
-      el("div", { className: "row-actions" }, modeSwitch, statusPill(tab.mode === "remote" ? (interactiveShell ? "ok" : "warn") : "muted", tab.mode === "remote" ? (interactiveShell ? t("cmd.remoteRw") : t("cmd.remoteRo")) : t("cmd.local"))),
+      el(
+        "div",
+        { className: "row-actions" },
+        modeSwitch,
+        endpointSelect,
+        statusPill(tab.mode === "remote" ? (interactiveShell ? "ok" : "warn") : "muted", tab.mode === "remote" ? (interactiveShell ? t("cmd.remoteRw") : t("cmd.remoteRo")) : t("cmd.local")),
+      ),
       el("div", { className: "row-actions" }, ...rootsRow),
     ),
     tabBar,
@@ -391,9 +471,7 @@ export function renderCommanderPane(
   paneDropDisposers.set(
     side,
     registerDropZone(zoneId, {
-      onHoverChange: (active) => {
-        paneSection.classList.toggle("cmd-drop-target", active);
-      },
+      onHoverChange: (active) => { paneSection.classList.toggle("cmd-drop-target", active); },
       onDrop: ({ paths }) => {
         paneSection.classList.remove("cmd-drop-target");
         if (paths.length > 0) cb.onDropNativePaths?.(side, paths);

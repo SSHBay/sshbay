@@ -212,7 +212,10 @@ impl<W: AsyncWrite + Unpin, R: AsyncRead + Unpin> SftpSession<W, R> {
                     }
                     let take = data.len().min((total_bytes - written).min(usize::MAX as u64) as usize);
                     limiter.acquire(take).await;
-                    writer.write_all(&data[..take]).await?;
+                    if let Err(e) = writer.write_all(&data[..take]).await {
+                        self.stream_dirty = !in_flight.is_empty();
+                        return Err(e.into());
+                    }
                     hasher.update(&data[..take]);
                     written += take as u64;
 
@@ -243,6 +246,7 @@ impl<W: AsyncWrite + Unpin, R: AsyncRead + Unpin> SftpSession<W, R> {
                         on_progress(written);
                         break;
                     }
+                    self.stream_dirty = !in_flight.is_empty();
                     return Err(sftp_status_to_error(&st));
                 }
                 other => {

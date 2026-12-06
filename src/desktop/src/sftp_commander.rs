@@ -132,6 +132,11 @@ pub async fn sftp_stat_remote(
     let mut client = connect_sftp_for_commander(data_dir, store, observations, server_id, false).await?;
     let (resolved, _) = resolve_sftp_path(&mut client.session, raw_path).await?;
     let attrs = client.session.lstat(&resolved).await?;
+    let symlink_target = if attrs.is_symlink() {
+        client.session.readlink(&resolved).await.ok()
+    } else {
+        None
+    };
     let sha256 = if include_sha256 && attrs.is_regular() && attrs.size.unwrap_or(0) <= MAX_STAT_SHA_BYTES {
         let handle = client.session.open(&resolved, SSH_FXF_READ, None).await?;
         let mut sink = tokio::io::sink();
@@ -160,7 +165,7 @@ pub async fn sftp_stat_remote(
         owner: attrs.uid.map(|u| u.to_string()),
         group: attrs.gid.map(|g| g.to_string()),
         modified_at: format_mtime(attrs.mtime),
-        symlink_target: None,
+        symlink_target,
         sha256,
     })
 }
@@ -393,6 +398,14 @@ pub async fn sftp_chmod(
     let (p, _) = resolve_sftp_path(&mut client.session, raw_path).await?;
     let home = client.session.realpath(".").await.ok().and_then(|h| normalize_sftp_input_path(&h).ok());
     ensure_safe_sftp_mutate(&p, home.as_deref())?;
+    let pre = client.session.lstat(&p).await?;
+    if pre.is_symlink() {
+        let _ = client.verify_and_close().await;
+        return Err(AppError::bad_request(
+            "invalidPath",
+            "Permissions cannot be changed directly on symlinks.",
+        ));
+    }
     client.session.setstat(&p, &SftpAttrs { permissions: Some(mode), ..Default::default() }).await?;
     let attrs = client.session.lstat(&p).await?;
     client.verify_and_close().await?;

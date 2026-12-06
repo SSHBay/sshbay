@@ -9,7 +9,7 @@ import { createNotice, renderNoticeBanner, runErrorGuidanceAction, type NoticeSt
 import { captureRenderSnapshot, restoreRenderSnapshot } from "./focus-restore";
 import { loadStoredLocale, setLocale, t } from "./i18n";
 import { initTransport, subscribeEvents } from "./ipc";
-import { hydrateLayoutPrefs, loadStoredThemePref, loadStoredTimezonePref, parseThemePref } from "./layout-prefs";
+import { hydrateLayoutPrefs, loadStoredCommanderClassicTab, loadStoredThemePref, loadStoredTimezonePref, parseThemePref, saveStoredCommanderClassicTab } from "./layout-prefs";
 import { installShortcutManager } from "./shortcuts";
 import type { HostDiagnostics, RdpProfile, RdpSessionInfo, ServerDetailPayload, TunnelInfo, TunnelPreset } from "./types";
 import { renderFilesView } from "./views/files";
@@ -64,6 +64,7 @@ export async function startDetachedApp(root: HTMLElement): Promise<void> {
   let detail: ServerDetailPayload | null = null;
   let serverTags: Record<string, string> = {};
   let serverTransferProtocols: Record<string, string> = {};
+  let commanderClassicTab = loadStoredCommanderClassicTab();
   let tunnels: TunnelInfo[] = [];
   let presets: TunnelPreset[] = [];
   let rdpProfiles: RdpProfile[] = [];
@@ -203,21 +204,8 @@ export async function startDetachedApp(root: HTMLElement): Promise<void> {
     }
     const connected = snap.connection.state === "connected";
     if (params.pane === "files") {
-      const host: CommanderHost = {
-        serverId: snap.profile.id,
-        connected,
-        interactiveShell: snap.profile.access.interactiveShell,
-        isProd: isProductionTag(serverTags[snap.profile.id]),
-        state: commanderState,
-        render: renderBody,
-        flash,
-        quickDownload: async (rp) => {
-          const res = await api.downloadRemoteFile(snap.profile.id, rp);
-          flash("ok", `Downloaded ${res.savedPath} (SHA-256 ${res.sha256.slice(0, 12)}).`);
-        },
-      };
       const renderSnap = captureRenderSnapshot(bodySlot);
-      bodySlot.replaceChildren(renderFilesView(host));
+      bodySlot.replaceChildren(renderFilesView(makeDetachedCommanderHost(snap)));
       restoreRenderSnapshot(bodySlot, renderSnap);
       return;
     }
@@ -316,6 +304,37 @@ export async function startDetachedApp(root: HTMLElement): Promise<void> {
     bodySlot.replaceChildren(panel ?? renderDetachedLogsFallback(params, snap.profile.displayName));
   };
 
+  const makeDetachedCommanderHost = (snap: ServerDetailPayload["snapshot"]): CommanderHost => {
+    const isPosix = snap.connection.diagnostic !== "unsupportedPlatform";
+    return {
+      serverId: snap.profile.id,
+      connected: snap.connection.state === "connected",
+      interactiveShell: snap.profile.access.interactiveShell,
+      isProd: isProductionTag(serverTags[snap.profile.id]),
+      defaultRemoteDir: isPosix ? snap.profile.sshOptions?.defaultRemoteDir : undefined,
+      fleet: [snap],
+      serverTags,
+      serverProtocols: serverTransferProtocols,
+      classicTabMode: commanderClassicTab,
+      onToggleClassicTabMode: (next) => {
+        commanderClassicTab = next;
+        saveStoredCommanderClassicTab(next);
+        void api.setUiPrefs({ commanderClassicTab: next }).catch(() => {});
+        renderBody();
+      },
+      onSaveSnippet: async (title, cat, cmd) => { await api.saveSnippet(title, cat, cmd); },
+      state: commanderState,
+      render: renderBody,
+      flash,
+      quickDownload: async (rp, sid) => {
+        try {
+          const res = await api.downloadRemoteFile(sid ?? snap.profile.id, rp);
+          flash("ok", `Downloaded ${res.savedPath} (SHA-256 ${res.sha256.slice(0, 12)}).`);
+        } catch (err) { flash("err", errMsg(err), err); }
+      },
+    };
+  };
+
   const loadDiag = async () => {
     diagLoading = true;
     renderBody();
@@ -351,23 +370,16 @@ export async function startDetachedApp(root: HTMLElement): Promise<void> {
       if (ui.value.locale) setLocale(ui.value.locale);
       const hydrated = ui.value.themeExplicit === false ? null : parseThemePref(ui.value.theme);
       if (hydrated) applyDetachedTheme(hydrated);
+      if (typeof ui.value.commanderClassicTab === "boolean") {
+        commanderClassicTab = ui.value.commanderClassicTab;
+        saveStoredCommanderClassicTab(commanderClassicTab);
+      }
     }
     if (params.pane === "terminal") {
       termCtrl.updateSnippets(await api.listSnippets().catch(() => []));
       await hydrateDetachedTerminals();
     } else if (params.pane === "files" && detail) {
-      const isPosix = detail.snapshot.connection.diagnostic !== "unsupportedPlatform";
-      await initCommanderIfNeeded({
-        serverId: params.serverId,
-        connected: detail.snapshot.connection.state === "connected",
-        interactiveShell: detail.snapshot.profile.access.interactiveShell,
-        isProd: isProductionTag(serverTags[params.serverId]),
-        defaultRemoteDir: isPosix ? detail.snapshot.profile.sshOptions?.defaultRemoteDir : undefined,
-        state: commanderState,
-        render: renderBody,
-        flash,
-        quickDownload: async (rp) => { await api.downloadRemoteFile(params.serverId, rp); },
-      });
+      await initCommanderIfNeeded(makeDetachedCommanderHost(detail.snapshot));
     } else if (params.pane === "network") {
       [tunnels, presets, rdpProfiles, rdpSessions] = await Promise.all([
         api.listTunnels().catch(() => []),

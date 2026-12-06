@@ -145,8 +145,8 @@ const HELP_DOCS: HelpTopicDoc[] = [
     intro: "Manage Local <-> Remote and Remote <-> Remote directories over pinned native OpenSSH with SHA-256 verification, multi-tabs, breadcrumbs, quick filters, and drag-and-drop.",
     recipes: [
       {
-        heading: "Keyboard shortcuts (F2, F3, F5-F9, Alt+Enter, Ctrl+D)",
-        summary: "F9 (or Alt+Left / Alt+Right) switches panes while Tab keeps standard keyboard focus navigation. Space/Insert multi-selects with byte sum, Backspace opens parent folder, Ctrl+T/Ctrl+W manage tabs, Ctrl+D opens Directory Hotlist, F2 (or Shift+F6) renames, F3 opens Text/Hex Viewer (Ctrl+F to search), F5 copies/uploads/downloads, F6 moves, F7 creates folders, F8 deletes, and Alt+Enter opens Properties, SHA-256 & chmod.",
+        heading: "Keyboard shortcuts, Classic Tab Mode & multi-endpoint transfers",
+        summary: "F9 (or Alt+Left / Alt+Right) switches panes. By default, accessible single-tab-stop navigation moves across pane headers, Left list, Right list, and Function Bar without keyboard traps. Toggle Classic Tab Mode in the Commander header to cycle Left <-> Right with Tab (press Esc for the toolbar or Ctrl+F6 for the function bar; F6 stays strictly Move). Space/Insert selects with byte sum, Home/End/PgUp/PgDn navigate rows, Ctrl+F filters, Ctrl+L focuses path, Alt+E focuses endpoint, Alt+1/2/3 sort columns, F3 opens/closes Text/Hex Viewer, F5 copies (including Local/WSL2 and client-mediated Server A -> Server B bridge with ForwardAgent=no), and Actions exports shell-quoted SCP/SFTP commands.",
       },
       {
         heading: "Permissions & safety",

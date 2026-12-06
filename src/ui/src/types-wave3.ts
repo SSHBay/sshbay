@@ -133,6 +133,7 @@ export interface UiPrefsPayload {
   themeExplicit?: boolean;
   terminalFontSize?: number;
   preferProgramFilesOpenSsh?: boolean;
+  commanderClassicTab?: boolean;
   commanderHotlist?: { label: string; path: string }[];
   customLocales?: Record<string, unknown>;
 }

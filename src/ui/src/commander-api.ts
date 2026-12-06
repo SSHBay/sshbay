@@ -107,6 +107,23 @@ export const commanderApi = {
     }),
   uploadBytes: (serverId: string, remoteDir: string, fileName: string, dataBase64: string, overwrite = false) =>
     call<TransferInfo>("commander_upload_bytes", { serverId, remoteDir, fileName, dataBase64, overwrite }),
+  bridgeTransfer: (
+    sourceServerId: string,
+    sourcePath: string,
+    destServerId: string,
+    destDir: string,
+    overwrite = false,
+    opts?: TransferCallOptions,
+  ) =>
+    call<TransferInfo>("commander_bridge_transfer", {
+      sourceServerId,
+      sourcePath,
+      destServerId,
+      destDir,
+      overwrite,
+      ...(opts?.conflictPolicy ? { conflictPolicy: opts.conflictPolicy } : {}),
+      ...(opts?.preserveTimestamps ? { preserveTimestamps: true } : {}),
+    }),
   cancelTransfer: (transferId: string) =>
     call<{ cancelled: boolean }>("commander_cancel_transfer", { transferId }),
   listTransfers: () =>

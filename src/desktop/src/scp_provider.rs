@@ -262,16 +262,27 @@ fn verify_scp_exit_and_host_key(
     Ok(())
 }
 
+/// POSIX-quotes a remote path while safely expanding a leading `~` or `~/` via `"$HOME"`.
+pub(crate) fn shell_quote_remote_path_allowing_tilde(remote_path: &str) -> String {
+    if remote_path == "~" {
+        "\"$HOME\"".into()
+    } else if let Some(rest) = remote_path.strip_prefix("~/") {
+        format!("\"$HOME\"/'{}'", rest.replace('\'', "'\\''"))
+    } else {
+        format!("'{}'", remote_path.replace('\'', "'\\''"))
+    }
+}
+
 /// Checks whether a remote target exists before `scp` upload (which has no `--no-clobber` flag)
-/// using a read-only POSIX check on strictly single-quoted paths; fails closed if indeterminate.
+/// using a read-only POSIX check on strictly quoted paths; fails closed if indeterminate.
 async fn check_remote_exists_for_scp(
     binding: &SshAliasBinding,
     lease_path: &Path,
     expected_hk: &str,
     remote_path: &str,
 ) -> AppResult<Option<bool>> {
-    let sq = remote_path.replace('\'', "'\\''");
-    let cmd = format!("if [ -e '{sq}' ]; then printf EXISTS; else printf ABSENT; fi");
+    let quoted = shell_quote_remote_path_allowing_tilde(remote_path);
+    let cmd = format!("if [ -e {quoted} ]; then printf EXISTS; else printf ABSENT; fi");
     let out = run_ssh(binding, Some(lease_path), &cmd, None, Duration::from_secs(10), 256).await?;
     if out.host_key.as_deref() != Some(expected_hk) {
         return Err(AppError::conflict("remoteIdentityChanged", "SSH host key verification mismatch."));

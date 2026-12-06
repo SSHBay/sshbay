@@ -8,6 +8,7 @@ import type { LayoutWidthMode, SidebarMode } from "./types";
 
 const LAYOUT_WIDTH_KEY = "sshbay_layout_width";
 const SIDEBAR_MODE_KEY = "sshbay_sidebar_mode";
+const COMMANDER_CLASSIC_TAB_KEY = "sshbay_commander_classic_tab";
 
 export function parseThemePref(raw: unknown): ThemePref | null {
   return raw === "dark" || raw === "light" || raw === "system" ? raw : null;
@@ -60,6 +61,20 @@ export function applySidebarMode(mode: SidebarMode): void {
   document.documentElement.setAttribute("data-sidebar-mode", mode);
   try {
     localStorage.setItem(SIDEBAR_MODE_KEY, mode);
+  } catch { /* ignore */ }
+}
+
+export function loadStoredCommanderClassicTab(): boolean {
+  try {
+    return localStorage.getItem(COMMANDER_CLASSIC_TAB_KEY) === "true";
+  } catch {
+    return false;
+  }
+}
+
+export function saveStoredCommanderClassicTab(enabled: boolean): void {
+  try {
+    localStorage.setItem(COMMANDER_CLASSIC_TAB_KEY, enabled ? "true" : "false");
   } catch { /* ignore */ }
 }
 

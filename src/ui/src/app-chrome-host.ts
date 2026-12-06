@@ -8,7 +8,7 @@ import { commanderApi } from "./commander-api";
 import type { TransferProtocolChoice } from "./commander-types";
 import { setTimezonePref } from "./dom";
 import { hydrateCustomLocalesFromMap, setLocale } from "./i18n";
-import { parseThemePref } from "./layout-prefs";
+import { parseThemePref, saveStoredCommanderClassicTab } from "./layout-prefs";
 import { loadRdpStateOp } from "./rdp-ops";
 import type { CommandSnippet, LiveServerSnapshot, ServerProfile } from "./types";
 import type { UiExtensionHost } from "./ui-extensions";
@@ -149,6 +149,10 @@ export async function loadAppSettings(ctx: RouterContext): Promise<void> {
     if (typeof ui.value.terminalFontSize === "number") ctx.terminalFontSize = ui.value.terminalFontSize;
     if (typeof ui.value.preferProgramFilesOpenSsh === "boolean") {
       ctx.preferProgramFilesOpenSsh = ui.value.preferProgramFilesOpenSsh;
+    }
+    if (typeof ui.value.commanderClassicTab === "boolean") {
+      ctx.commanderClassicTab = ui.value.commanderClassicTab;
+      saveStoredCommanderClassicTab(ui.value.commanderClassicTab);
     }
   }
   if (upd.status === "fulfilled") ctx.updateSettings = upd.value;

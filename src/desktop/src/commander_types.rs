@@ -383,13 +383,7 @@ pub fn validate_local_disk_path(raw: &str) -> AppResult<PathBuf> {
 
 #[cfg(windows)]
 pub fn is_valid_wsl_distro(distro: &str) -> bool {
-    !distro.is_empty()
-        && distro.len() <= 64
-        && distro != "."
-        && distro != ".."
-        && distro
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+    crate::commander_wsl::is_valid_wsl_distro(distro)
 }
 
 pub fn validate_local_transfer_path(raw: &str) -> AppResult<PathBuf> {
@@ -472,6 +466,7 @@ pub fn enumerate_local_roots() -> Vec<LocalRootInfo> {
                 });
             }
         }
+        roots.extend(crate::commander_wsl::enumerate_wsl_roots());
     }
     #[cfg(not(windows))]
     {

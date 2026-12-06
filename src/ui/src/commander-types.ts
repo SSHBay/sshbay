@@ -3,7 +3,7 @@ import { call } from "./ipc";
 export interface LocalRootInfo {
   label: string;
   path: string;
-  kind: "home" | "downloads" | "drive" | string;
+  kind: "home" | "downloads" | "drive" | "wsl" | string;
 }
 
 export interface CommanderEntry {
@@ -86,7 +86,7 @@ export interface ConsoleScpLaunchResult {
 export interface TransferInfo {
   transferId: string;
   serverId: string;
-  direction: "upload" | "download" | string;
+  direction: "upload" | "download" | "bridge" | string;
   sourcePath: string;
   destPath: string;
   bytesTransferred: number;
@@ -121,6 +121,9 @@ export type PaneMode = "local" | "remote";
 export interface CommanderTab {
   id: string;
   mode: PaneMode;
+  remoteServerId: string | null;
+  followActiveServer: boolean;
+  transferOnlyMode: boolean;
   path: string;
   parent: string | null;
   homeDir?: string | null;
@@ -134,6 +137,16 @@ export interface CommanderTab {
   sortAsc: boolean;
   loading: boolean;
   error: string | null;
+}
+
+export interface LastTransferSpec {
+  fromSide: PaneSide;
+  toSide: PaneSide;
+  move: boolean;
+  paths: string[];
+  srcEndpointKey: string;
+  dstEndpointKey: string;
+  destPath: string;
 }
 
 export interface CommanderPaneState {
@@ -151,6 +164,7 @@ export interface CommanderState {
   dockCollapsed: boolean;
   transferSettings: TransferSettings;
   hotlist: HotlistBookmark[];
+  lastTransferSpec: LastTransferSpec | null;
 }
 
 const HOTLIST_KEY = "sshbay_commander_hotlist";
@@ -187,14 +201,22 @@ export function saveHotlist(items: HotlistBookmark[]): void {
   try {
     localStorage.setItem(HOTLIST_KEY, JSON.stringify(bounded));
   } catch { /* ignore storage quota */ }
-  void call("set_ui_prefs", { patch: { commanderHotlist: bounded.map((b) => ({ label: b.label, path: b.path })) } }).catch(() => {});
+  void call("set_ui_prefs", { commanderHotlist: bounded.map((b) => ({ label: b.label, path: b.path })) }).catch(() => {});
 }
 
 let tabCounter = 1;
-export function createTab(mode: PaneMode, path: string): CommanderTab {
+export function createTab(
+  mode: PaneMode,
+  path: string,
+  remoteServerId: string | null = null,
+  followActiveServer = true,
+): CommanderTab {
   return {
     id: `tab-${tabCounter++}`,
     mode,
+    remoteServerId,
+    followActiveServer,
+    transferOnlyMode: false,
     path,
     parent: null,
     roots: [],
@@ -211,8 +233,8 @@ export function createTab(mode: PaneMode, path: string): CommanderTab {
 }
 
 export function createInitialCommanderState(): CommanderState {
-  const leftTab = createTab("local", "");
-  const rightTab = createTab("remote", "~");
+  const leftTab = createTab("local", "", null, false);
+  const rightTab = createTab("remote", "~", null, true);
   return {
     initializedServerId: null,
     activeSide: "right",
@@ -228,6 +250,7 @@ export function createInitialCommanderState(): CommanderState {
       preserveTimestamps: false,
     },
     hotlist: loadHotlist(),
+    lastTransferSpec: null,
   };
 }
 

@@ -139,6 +139,13 @@ pub fn is_wsl_unc_path(target: &Path) -> bool {
     norm.starts_with(r"\\wsl.localhost\") || norm.starts_with(r"\\wsl$\")
 }
 
+/// Projects `\\wsl.localhost\<distro>\mnt\<drive>\...` to a real `<drive>:\...` PathBuf
+/// so NTFS Zone.Identifier tagging still runs for WSL-mounted Windows drives.
+pub fn project_wsl_mnt_to_windows(target: &Path) -> Option<PathBuf> {
+    let norm = normalize_for_compare(target);
+    project_wsl_windows_drive(&norm).map(PathBuf::from)
+}
+
 /// Projects `\\wsl.localhost\<distro>\mnt\<drive>(\...)` onto `<drive>:\...` so Windows
 /// blocked roots (`%LOCALAPPDATA%\SSHBay`, `~/.ssh`, `C:\Windows`) cannot be bypassed via WSL2.
 fn project_wsl_windows_drive(norm: &str) -> Option<String> {
@@ -196,11 +203,7 @@ pub fn ensure_allowed_local_commander_path(target: &Path) -> AppResult<()> {
             ));
         }
         let parts: Vec<&str> = norm.trim_start_matches(r"\\").split('\\').collect();
-        let valid_distro = parts.get(1).is_some_and(|d| {
-            !d.is_empty()
-                && d.len() <= 64
-                && d.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
-        });
+        let valid_distro = parts.get(1).is_some_and(|d| crate::commander_wsl::is_valid_wsl_distro(d));
         if !valid_distro {
             return Err(AppError::forbidden("uncBlocked", "Invalid WSL distribution path in Commander."));
         }

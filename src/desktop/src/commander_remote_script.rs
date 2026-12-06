@@ -55,7 +55,12 @@ def check_copy_move_paths(src, dst_dir, overwrite):
 
 try:
     if op == 'list':
-        target = os.path.realpath(check_clean(req['path']))
+        raw_p = req['path']
+        if isinstance(raw_p, str) and (raw_p == '~' or raw_p.startswith('~/')):
+            if '\x00' in raw_p or '\\' in raw_p or any(seg in ('.', '..') for seg in raw_p.split('/')):
+                fail('invalidPath', 'Invalid remote path.')
+            raw_p = home if raw_p == '~' else os.path.join(home, raw_p[2:])
+        target = os.path.realpath(check_clean(raw_p))
         entries, truncated = [], False
         with os.scandir(target) as it:
             for e in it:

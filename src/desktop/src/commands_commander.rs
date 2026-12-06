@@ -291,6 +291,7 @@ pub async fn dispatch_commander(state: Arc<AppState>, cmd: &str, args: Value) ->
         "clear_finished_transfers" => Some(Ok(json!({ "cleared": state.transfers.clear_finished() }))),
         "get_transfer_settings" => Some(Ok(serde_json::to_value(state.transfers.get_settings()).unwrap_or(Value::Null))),
         "set_transfer_settings" => Some(handle_set_transfer_settings(state, args)),
+        "commander_bridge_transfer" => Some(handle_bridge_transfer(state, args).await),
         _ => None,
     }
 }
@@ -381,6 +382,41 @@ fn handle_set_transfer_settings(state: Arc<AppState>, args: Value) -> AppResult<
     let settings: crate::transfer_types::TransferSettings = parse(args)?;
     let saved = state.transfers.set_settings(settings)?;
     Ok(serde_json::to_value(saved).unwrap_or(Value::Null))
+}
+
+async fn handle_bridge_transfer(state: Arc<AppState>, args: Value) -> AppResult<Value> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Input {
+        source_server_id: String,
+        source_path: String,
+        dest_server_id: String,
+        dest_dir: String,
+        #[serde(default)]
+        overwrite: bool,
+        conflict_policy: Option<String>,
+        #[serde(default)]
+        preserve_timestamps: bool,
+    }
+    let input: Input = parse(args)?;
+    let opts = build_transfer_opts(
+        input.overwrite,
+        None,
+        input.conflict_policy.as_deref(),
+        false,
+        input.preserve_timestamps,
+    )?;
+    let info = state
+        .transfers
+        .bridge_remote_detached(
+            input.source_server_id,
+            input.source_path,
+            input.dest_server_id,
+            input.dest_dir,
+            opts,
+        )
+        .await?;
+    Ok(serde_json::to_value(info).unwrap_or(Value::Null))
 }
 
 fn parse<T: serde::de::DeserializeOwned>(args: Value) -> AppResult<T> {

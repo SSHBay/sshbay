@@ -194,6 +194,19 @@ export async function disconnectServerOp(host: OpsHost, p: ServerProfile): Promi
     await api.disconnectServer(p.id);
     host.resetBroadcast?.();
     host.ctx.plans.delete(p.id);
+    if (host.ctx.commanderState.initializedServerId === p.id) {
+      host.ctx.commanderState.initializedServerId = null;
+    }
+    for (const pane of [host.ctx.commanderState.left, host.ctx.commanderState.right]) {
+      for (const tb of pane.tabs) {
+        if (tb.mode === "remote" && (tb.remoteServerId === p.id || (tb.remoteServerId === null && host.ctx.serverId === p.id))) {
+          tb.entries = [];
+          tb.selected = [];
+          tb.cursorPath = null;
+          tb.transferOnlyMode = false;
+        }
+      }
+    }
     if (host.ctx.serverId === p.id) {
       const currentWorkloads = host.ctx.workloadsState;
       resetServerContext(host.ctx, p.id);
