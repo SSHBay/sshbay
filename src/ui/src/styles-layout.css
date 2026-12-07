@@ -104,7 +104,7 @@ dialog.modal.modal-wide {
 
 .settings-group,
 #schema-backups-card {
-  scroll-margin-top: 64px;
+  scroll-margin-top: 88px;
 }
 
 /* Progressive container queries override viewport media queries when supported */
