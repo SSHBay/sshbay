@@ -337,8 +337,7 @@ export function renderAutomationSettingsGroup(cb: AutomationSettingsCallbacks): 
     bodySlot.replaceChildren(...rows);
 
     if (focusKey) {
-      const escaped = typeof CSS !== "undefined" && typeof CSS.escape === "function" ? CSS.escape(focusKey) : focusKey.replace(/"/g, '\\"');
-      const restore = bodySlot.querySelector<HTMLElement>(`[data-auto-focus="${escaped}"]`);
+      const restore = Array.from(bodySlot.querySelectorAll<HTMLElement>("[data-auto-focus]")).find((n) => n.dataset.autoFocus === focusKey);
       restore?.focus();
     }
   };

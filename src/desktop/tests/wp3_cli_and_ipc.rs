@@ -41,8 +41,18 @@ async fn named_pipe_dacl_is_protected_user_only_and_blocks_squatter() {
     let pipe_name = format!(r"\\.\pipe\sshbay-test-dacl-{}", uuid::Uuid::new_v4().simple());
     let first = create_private_named_pipe_server(&pipe_name, true).unwrap();
     let sddl = read_pipe_dacl_sddl(&first).unwrap();
-    assert!(sddl.starts_with("D:P"), "Pipe DACL must be protected: {sddl}");
-    assert!(sddl.contains(&sid), "Pipe DACL must grant current user SID {sid}: {sddl}");
+    assert!(sddl.starts_with("D:P("), "Pipe DACL must be protected: {sddl}");
+    assert_eq!(
+        sddl.matches('(').count(),
+        1,
+        "Pipe DACL must contain exactly one ACE (current user only): {sddl}"
+    );
+    let raw_trustee = format!(";;;{sid})");
+    let is_local_admin_alias = sid.starts_with("S-1-5-21-") && sid.ends_with("-500") && sddl.contains(";;;LA)");
+    assert!(
+        sddl.contains(&raw_trustee) || is_local_admin_alias,
+        "Pipe DACL must grant current user SID {sid}: {sddl}"
+    );
     assert!(!sddl.contains(";;;WD)"), "Pipe DACL must block Everyone: {sddl}");
     assert!(!sddl.contains(";;;AU)"), "Pipe DACL must block Authenticated Users: {sddl}");
     assert!(!sddl.contains(";;;BU)"), "Pipe DACL must block Builtin Users: {sddl}");
