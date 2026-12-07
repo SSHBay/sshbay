@@ -52,7 +52,7 @@ if (-not $urlMatch.Success) {
 
 # 3. Source & test hygiene check
 $hygieneTargets = @(
-    Get-ChildItem (Join-Path $repoRoot "src/desktop/src") -Filter "*.rs" -File
+    Get-ChildItem (Join-Path $repoRoot "src/desktop/src") -Recurse -Filter "*.rs" -File
     Get-ChildItem (Join-Path $repoRoot "src/ui/src") -Recurse -Filter "*.ts" -File
     Get-ChildItem (Join-Path $repoRoot "src/remote") -Recurse -Filter "*.py" -File
     Get-ChildItem (Join-Path $repoRoot "tests/web") -Filter "*.mjs" -File

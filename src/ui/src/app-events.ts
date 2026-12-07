@@ -148,10 +148,21 @@ export function handleBackendEvent(bridge: EventBridge, event: string, payload: 
     );
     return;
   }
+  if (event === "automation-state-changed") {
+    window.dispatchEvent(new CustomEvent("sshbay:automation-refresh", { detail: { event, payload } }));
+    if (bridge.extHost) {
+      bridge.ctx.uiExtensions.notifyEvent(bridge.extHost(), event, payload);
+    }
+    return;
+  }
   if (event === "power-locked") {
     bridge.terminalCtrl.resetBroadcast();
     bridge.ctx.rdpSessions = [];
     bridge.flash("warn", "Active SSH and RDP sessions were closed because Windows locked or suspended.");
+    window.dispatchEvent(new CustomEvent("sshbay:automation-refresh", { detail: { event, payload } }));
+    if (bridge.extHost) {
+      bridge.ctx.uiExtensions.notifyEvent(bridge.extHost(), event, payload);
+    }
     void bridge.loadFleet(false, false);
     void bridge.loadTunnels();
     void loadRdpStateOp(bridge.ctx);

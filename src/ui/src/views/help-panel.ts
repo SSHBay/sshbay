@@ -182,7 +182,11 @@ const HELP_DOCS: HelpTopicDoc[] = [
       },
       {
         heading: "Loopback Web access (127.0.0.1) & desktop-only boundaries",
-        summary: "Browser Web access binds strictly to 127.0.0.1 and requires a rotatable 256-bit ephemeral token. Desktop-only operations (host-key pinning/rotation, active-terminal SSH key authorization, local Commander paths, launching mstsc.exe RDP, detaching windows, schema backup recovery, and installing app updates) are blocked in browser sessions. An authenticated browser session can still run server operator actions (container, Compose, process and remote file actions).",
+        summary: "Browser Web access binds strictly to 127.0.0.1 and requires a rotatable 256-bit ephemeral token. Desktop-only operations (host-key pinning/rotation, active-terminal SSH key authorization, local Commander paths, launching mstsc.exe RDP, detaching windows, schema backup recovery, local automation client management, and installing app updates) are blocked in browser sessions. An authenticated browser session can still run server operator actions (container, Compose, process and remote file actions).",
+      },
+      {
+        heading: "Local CLI & Automation (OS-14)",
+        summary: "Off by default under Settings -> Local CLI & Automation. Enabling it opens a private, current-user-SID Windows Named Pipe with mutual HMAC-SHA256 authentication for sshbay-cli. Pair clients with a 60-second one-time code stored in Windows Credential Manager or issue short-lived script tokens passed via --token-stdin (never --token). Sessions fail closed on workstation lock, suspend, revocation, or shutdown.",
       },
     ],
   },

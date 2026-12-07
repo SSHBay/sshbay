@@ -21,6 +21,21 @@ use tokio::sync::broadcast;
 pub enum CallerOrigin {
     Desktop,
     WebAccess,
+    Automation,
+}
+
+#[derive(Debug, Clone)]
+pub struct AutomationCallContext {
+    pub client_id: String,
+    pub client_slug: String,
+    pub client_kind: crate::automation_types::ClientKind,
+    pub scopes: Vec<crate::automation_types::AutomationScope>,
+    pub allowed_asset_ids: Vec<String>,
+    pub allowed_tags: Vec<String>,
+    pub require_session_prompt: bool,
+    pub lifecycle_epoch: u64,
+    pub token_fingerprint: String,
+    pub request_seq: u64,
 }
 
 pub type TeardownSessionsFn = Arc<dyn Fn(&'static str) + Send + Sync>;
@@ -158,6 +173,30 @@ pub trait SshbayExtension: Send + Sync {
         None
     }
 
+    /// Dispatches a local automation capability (`pro.*` or `mcp.*`) on behalf of an authenticated
+    /// CLI or MCP client. Core verifies `ClientKind`, scopes, rate limits, and workstation lock first.
+    fn dispatch_capability(
+        &self,
+        _ctx: ExtensionContext,
+        _caller: AutomationCallContext,
+        _capability: &str,
+        _args: Value,
+    ) -> Option<ExtFuture> {
+        None
+    }
+
+    /// Notifies extensions when local automation lifecycle is invalidated (lock, suspend, switch, shutdown).
+    fn on_automation_lifecycle_invalidated(
+        &self,
+        _ctx: ExtensionContext,
+        _reason: &'static str,
+        _lifecycle_epoch: u64,
+    ) {
+    }
+
+    /// Notifies extensions when an automation client is revoked so active MCP sessions terminate immediately.
+    fn on_automation_client_revoked(&self, _ctx: ExtensionContext, _client_id: &str) {}
+
     /// Explicit Web Access decision for a command this extension dispatches. The default `None`
     /// keeps the command desktop-only: Web Access returns `403 desktopOnlyCommand` for it.
     fn web_access_policy(&self, _cmd: &str) -> Option<WebAccessPolicy> {
@@ -237,6 +276,38 @@ impl ExtensionRegistry {
             }
         }
         None
+    }
+
+    pub async fn dispatch_capability(
+        &self,
+        ctx: ExtensionContext,
+        caller: AutomationCallContext,
+        capability: &str,
+        args: Value,
+    ) -> Option<AppResult<Value>> {
+        for ext in &self.items {
+            if let Some(fut) = ext.dispatch_capability(ctx.clone(), caller.clone(), capability, args.clone()) {
+                return Some(fut.await);
+            }
+        }
+        None
+    }
+
+    pub fn notify_automation_lifecycle_invalidated(
+        &self,
+        ctx: ExtensionContext,
+        reason: &'static str,
+        lifecycle_epoch: u64,
+    ) {
+        for ext in &self.items {
+            ext.on_automation_lifecycle_invalidated(ctx.clone(), reason, lifecycle_epoch);
+        }
+    }
+
+    pub fn notify_automation_client_revoked(&self, ctx: ExtensionContext, client_id: &str) {
+        for ext in &self.items {
+            ext.on_automation_client_revoked(ctx.clone(), client_id);
+        }
     }
 
     pub fn notify_metric_sample(&self, ctx: ExtensionContext, event: MetricAlertEvent) {

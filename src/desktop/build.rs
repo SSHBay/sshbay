@@ -13,5 +13,10 @@ fn main() {
             "cargo:rustc-link-arg-tests=/MANIFESTDEPENDENCY:type='win32' name='Microsoft.Windows.Common-Controls' version='6.0.0.0' processorArchitecture='*' publicKeyToken='6595b64144ccf1df' language='*'"
         );
     }
+    // When compiled as a library dependency (`sshbay_lib`) inside a wrapper application,
+    // ignore any parent `TAURI_CONFIG` overlay whose relative paths belong to the wrapper crate.
+    if std::env::var_os("CARGO_PRIMARY_PACKAGE").is_none() {
+        std::env::remove_var("TAURI_CONFIG");
+    }
     tauri_build::build()
 }

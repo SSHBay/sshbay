@@ -367,6 +367,11 @@ mod tests {
             "restore_schema_backup",
             "delete_schema_backup",
             "confirm_recovery_exit",
+            "automation_get_status",
+            "automation_set_config",
+            "automation_start_pairing",
+            "automation_issue_script_token",
+            "automation_revoke_client",
         ] {
             let dbody = format!(r#"{{"cmd":"{desktop_cmd}","args":{{}}}}"#);
             let mut s = TcpStream::connect(("127.0.0.1", port)).await.unwrap();

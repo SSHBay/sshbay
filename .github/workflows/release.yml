@@ -45,6 +45,7 @@ jobs:
           pwsh -NoProfile -File ./tests/scripts/Install-UbuntuProductionActions.Tests.ps1
           pwsh -NoProfile -File ./tests/scripts/Sign-WindowsArtifact.Tests.ps1
           pwsh -NoProfile -File ./tests/scripts/Prepare-ReleaseVersion.Tests.ps1
+          pwsh -NoProfile -File ./tests/scripts/Verify-BundlePackaging.Tests.ps1
 
       - name: Verify release gates before packaging
         shell: pwsh
@@ -112,6 +113,19 @@ jobs:
             Write-Host "Code signing mode is disabled; building unsigned preview installers with SHA256SUMS.txt and SLSA provenance."
           }
 
+      - name: Build sshbay-cli binary for Tauri multi-bin bundling
+        shell: pwsh
+        run: |
+          cargo build --release --locked --manifest-path src/desktop/Cargo.toml --bin sshbay-cli
+          if ($LASTEXITCODE -ne 0) {
+            throw "cargo build failed for sshbay-cli."
+          }
+          $cliBin = "src/desktop/target/release/sshbay-cli.exe"
+          if (-not (Test-Path -LiteralPath $cliBin -PathType Leaf)) {
+            throw "Expected compiled sshbay-cli binary at $cliBin"
+          }
+          Write-Host "Built $cliBin; Tauri multi-bin bundling and tauri.signing.conf.json signCommand will sign and package it into NSIS and MSI."
+
       - name: Build NSIS (.exe) & WiX (.msi) installers & signed updater metadata
         uses: tauri-apps/tauri-action@v1
         env:
@@ -143,6 +157,90 @@ jobs:
           uploadUpdaterJson: true
           updaterJsonPreferNsis: true
 
+      - name: Extract and verify packaged MSI & NSIS inner binaries
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || '' }}
+        run: |
+          $bundleRoot = "src/desktop/target/release/bundle"
+          $nsisFiles = @(Get-ChildItem (Join-Path $bundleRoot "nsis") -Filter "*.exe" -File -ErrorAction SilentlyContinue)
+          $msiFiles = @(Get-ChildItem (Join-Path $bundleRoot "msi") -Filter "*.msi" -File -ErrorAction SilentlyContinue)
+          if ($nsisFiles.Count -eq 0 -or $msiFiles.Count -eq 0) {
+            throw "Expected both .exe (NSIS) and .msi (WiX) installers under $bundleRoot."
+          }
+          $cliRelease = "src/desktop/target/release/sshbay-cli.exe"
+          if (-not (Test-Path -LiteralPath $cliRelease -PathType Leaf)) {
+            throw "Missing built binary $cliRelease."
+          }
+          $cliReleaseHash = (Get-FileHash -LiteralPath $cliRelease -Algorithm SHA256).Hash
+          $verifiedRoot = Join-Path $bundleRoot "verified-inner"
+          Remove-Item -LiteralPath $verifiedRoot -Recurse -Force -ErrorAction SilentlyContinue
+          New-Item -ItemType Directory -Path (Join-Path $verifiedRoot "msi"), (Join-Path $verifiedRoot "nsis") -Force | Out-Null
+          $extractTmp = Join-Path $env:RUNNER_TEMP ("sshbay-pkg-extract-" + [guid]::NewGuid().ToString("N"))
+          try {
+            New-Item -ItemType Directory -Path $extractTmp -Force | Out-Null
+            $msiIdx = 0
+            foreach ($msi in $msiFiles) {
+              $msiIdx++
+              $msiDir = Join-Path $extractTmp "msi-$msiIdx"
+              New-Item -ItemType Directory -Path $msiDir -Force | Out-Null
+              $proc = Start-Process -FilePath "msiexec.exe" -ArgumentList @("/a", "`"$($msi.FullName)`"", "/qn", "TARGETDIR=`"$msiDir`"") -Wait -PassThru -NoNewWindow
+              if ($proc.ExitCode -ne 0) {
+                throw "msiexec /a extraction failed for $($msi.Name) with exit code $($proc.ExitCode)."
+              }
+              foreach ($binName in @("sshbay.exe", "sshbay-cli.exe")) {
+                $found = Get-ChildItem -LiteralPath $msiDir -Recurse -Filter $binName -File | Select-Object -First 1
+                if (-not $found) {
+                  throw "Extracted MSI $($msi.Name) is missing expected binary $binName."
+                }
+                if ($binName -eq "sshbay-cli.exe") {
+                  $h = (Get-FileHash -LiteralPath $found.FullName -Algorithm SHA256).Hash
+                  if ($h -ne $cliReleaseHash) {
+                    throw "MSI-extracted sshbay-cli.exe SHA-256 ($h) differs from $cliRelease ($cliReleaseHash)."
+                  }
+                }
+                if ($msiIdx -eq 1) {
+                  Copy-Item -LiteralPath $found.FullName -Destination (Join-Path $verifiedRoot "msi/$binName") -Force
+                }
+              }
+            }
+            $nsisIdx = 0
+            foreach ($exe in $nsisFiles) {
+              $nsisIdx++
+              $nsisDir = Join-Path $extractTmp "nsis-$nsisIdx"
+              New-Item -ItemType Directory -Path $nsisDir -Force | Out-Null
+              & 7z x -y "-o$nsisDir" $exe.FullName | Out-Null
+              if ($LASTEXITCODE -ne 0) {
+                throw "7z extraction failed for NSIS installer $($exe.Name) with exit code $LASTEXITCODE."
+              }
+              foreach ($binName in @("sshbay.exe", "sshbay-cli.exe")) {
+                $found = Get-ChildItem -LiteralPath $nsisDir -Recurse -Filter $binName -File | Select-Object -First 1
+                if (-not $found) {
+                  throw "Extracted NSIS $($exe.Name) is missing expected binary $binName."
+                }
+                if ($binName -eq "sshbay-cli.exe") {
+                  $h = (Get-FileHash -LiteralPath $found.FullName -Algorithm SHA256).Hash
+                  if ($h -ne $cliReleaseHash) {
+                    throw "NSIS-extracted sshbay-cli.exe SHA-256 ($h) differs from $cliRelease ($cliReleaseHash)."
+                  }
+                }
+                if ($nsisIdx -eq 1) {
+                  Copy-Item -LiteralPath $found.FullName -Destination (Join-Path $verifiedRoot "nsis/$binName") -Force
+                }
+              }
+            }
+            Write-Host "[OK] Verified packaged sshbay.exe and sshbay-cli.exe inside MSI ($msiIdx) and NSIS ($nsisIdx) installers."
+          } catch {
+            if (-not [string]::IsNullOrWhiteSpace($env:RELEASE_TAG)) {
+              Write-Warning "Removing draft release $env:RELEASE_TAG after failed installer payload verification."
+              gh release delete "$env:RELEASE_TAG" --yes 2>$null
+            }
+            throw
+          } finally {
+            Remove-Item -LiteralPath $extractTmp -Recurse -Force -ErrorAction SilentlyContinue
+          }
+
       - name: Verify Authenticode signatures & RFC-3161 timestamps
         shell: pwsh
         env:
@@ -158,18 +256,30 @@ jobs:
             exit 0
           }
           $bundleRoot = "src/desktop/target/release/bundle"
-          $targets = @(
-            Get-ChildItem (Join-Path $bundleRoot "nsis") -Filter "*.exe" -File -ErrorAction SilentlyContinue
-            Get-ChildItem (Join-Path $bundleRoot "msi") -Filter "*.msi" -File -ErrorAction SilentlyContinue
-          )
+          $nsisFiles = @(Get-ChildItem (Join-Path $bundleRoot "nsis") -Filter "*.exe" -File -ErrorAction SilentlyContinue)
+          $msiFiles = @(Get-ChildItem (Join-Path $bundleRoot "msi") -Filter "*.msi" -File -ErrorAction SilentlyContinue)
+          $targets = @($nsisFiles) + @($msiFiles)
           if ($targets.Count -eq 0) {
             throw "No .exe or .msi installers found under $bundleRoot for Authenticode verification."
           }
+          $verifiedRoot = Join-Path $bundleRoot "verified-inner"
           try {
             foreach ($f in $targets) {
               pwsh -NoProfile -File ./scripts/Sign-WindowsArtifact.ps1 -VerifyOnly $f.FullName
               if ($LASTEXITCODE -ne 0) {
                 throw "Authenticode verification failed for $($f.Name)."
+              }
+            }
+            foreach ($inner in @(
+              "src/desktop/target/release/sshbay-cli.exe",
+              (Join-Path $verifiedRoot "msi/sshbay.exe"),
+              (Join-Path $verifiedRoot "msi/sshbay-cli.exe"),
+              (Join-Path $verifiedRoot "nsis/sshbay.exe"),
+              (Join-Path $verifiedRoot "nsis/sshbay-cli.exe")
+            )) {
+              pwsh -NoProfile -File ./scripts/Sign-WindowsArtifact.ps1 -VerifyOnly $inner
+              if ($LASTEXITCODE -ne 0) {
+                throw "Authenticode verification failed for packaged inner binary $inner."
               }
             }
           } catch {
@@ -253,6 +363,9 @@ jobs:
         uses: actions/attest@v4
         with:
           subject-path: |
+            src/desktop/target/release/bundle/verified-inner/msi/sshbay.exe
+            src/desktop/target/release/bundle/verified-inner/nsis/sshbay.exe
+            src/desktop/target/release/sshbay-cli.exe
             src/desktop/target/release/bundle/nsis/*.exe
             src/desktop/target/release/bundle/msi/*.msi
             src/desktop/target/release/bundle/SHA256SUMS.txt

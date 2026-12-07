@@ -401,6 +401,7 @@ export function renderSettingsView(
     ["settings-updates", t("layout.jumpUpdates")],
     ["settings-ssh", t("layout.jumpSsh")],
     ["settings-openssh-sync", t("layout.jumpOpensshSync")],
+    ["settings-automation", t("layout.jumpAutomation")],
     ["settings-identities", t("layout.jumpIdentities")],
     ["settings-backup", t("layout.jumpBackup")],
     ...(proStatus ? [] : [["settings-edition", t("layout.jumpEdition")] as [string, string]]),

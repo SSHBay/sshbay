@@ -273,3 +273,84 @@ pub(crate) fn verify_microsoft_authenticode(path: &Path) -> Result<String, Strin
     }
     Ok(leaf)
 }
+
+#[repr(C)]
+struct CertContextHead {
+    dw_cert_encoding_type: u32,
+    pb_cert_encoded: *const u8,
+    cb_cert_encoded: u32,
+}
+
+const TRUST_E_NOSIGNATURE: u32 = 0x800B_0100;
+
+/// Verifies Authenticode signature for `path`, returning `Ok(Some(sha256_hex))` for the verified
+/// leaf certificate, `Ok(None)` if the binary has no embedded Authenticode signature, or `Err`
+/// if a signature is present but invalid or untrusted.
+pub(crate) fn authenticode_leaf_sha256(path: &Path) -> Result<Option<String>, String> {
+    use sha2::{Digest, Sha256};
+
+    let wide: Vec<u16> = path.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
+    let mut file_info = WintrustFileInfo {
+        cb_struct: std::mem::size_of::<WintrustFileInfo>() as u32,
+        pcwsz_file_path: wide.as_ptr(),
+        h_file: std::ptr::null_mut(),
+        pg_known_subject: std::ptr::null_mut(),
+    };
+    let mut guard = WvtCloseGuard {
+        guid: WINTRUST_ACTION_GENERIC_VERIFY_V2,
+        data: WintrustData {
+            cb_struct: std::mem::size_of::<WintrustData>() as u32,
+            p_policy_callback_data: std::ptr::null_mut(),
+            p_sip_client_data: std::ptr::null_mut(),
+            dw_ui_choice: WTD_UI_NONE,
+            fdw_revocation_checks: WTD_REVOKE_NONE,
+            dw_union_choice: WTD_CHOICE_FILE,
+            p_file: &mut file_info,
+            dw_state_action: WTD_STATEACTION_VERIFY,
+            h_wvt_state_data: std::ptr::null_mut(),
+            pwsz_url_reference: std::ptr::null_mut(),
+            dw_prov_flags: WTD_REVOCATION_CHECK_NONE | WTD_CACHE_ONLY_URL_RETRIEVAL,
+            dw_ui_context: 0,
+            p_signature_settings: std::ptr::null_mut(),
+        },
+    };
+    let status = unsafe {
+        WinVerifyTrust(
+            INVALID_HANDLE_VALUE,
+            &mut guard.guid,
+            (&mut guard.data as *mut WintrustData).cast(),
+        )
+    };
+    if status as u32 == TRUST_E_NOSIGNATURE {
+        return Ok(None);
+    }
+    if status != 0 {
+        return Err(format!(
+            "Authenticode verification failed for {} (status 0x{:08X}).",
+            path.display(),
+            status as u32
+        ));
+    }
+    let prov_data = unsafe { WTHelperProvDataFromStateData(guard.data.h_wvt_state_data) };
+    if prov_data.is_null() {
+        return Err("Authenticode provider data unavailable.".into());
+    }
+    let signer = unsafe { WTHelperGetProvSignerFromChain(prov_data, 0, 0, 0) };
+    if signer.is_null() {
+        return Err("Authenticode signer chain unavailable.".into());
+    }
+    let cert_head = unsafe { WTHelperGetProvCertFromChain(signer, 0) };
+    if cert_head.is_null() {
+        return Err("Authenticode leaf certificate unavailable.".into());
+    }
+    let p_cert = unsafe { (*cert_head).p_cert as *const CertContextHead };
+    if p_cert.is_null() {
+        return Err("Authenticode leaf certificate context missing.".into());
+    }
+    let (der_ptr, der_len) = unsafe { ((*p_cert).pb_cert_encoded, (*p_cert).cb_cert_encoded as usize) };
+    if der_ptr.is_null() || der_len == 0 || der_len > 1024 * 1024 {
+        return Err("Authenticode leaf certificate DER payload invalid.".into());
+    }
+    let der = unsafe { std::slice::from_raw_parts(der_ptr, der_len) };
+    Ok(Some(hex::encode(Sha256::digest(der))))
+}

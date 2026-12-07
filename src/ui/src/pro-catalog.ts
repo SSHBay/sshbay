@@ -135,7 +135,7 @@ export const EDITION_COMPARISON: ComparisonRow[] = [
   },
   {
     area: "CLI & local automation API",
-    openSource: "Planned: single-asset CLI & opt-in 127.0.0.1 authenticated JSON API for status, connections & SSH tunnels (OS-14)",
+    openSource: "Opt-in single-asset CLI (sshbay-cli) over a mutually authenticated local Windows Named Pipe for status, inventory, checks, operations, and tunnel listing (OS-14)",
     pro: "Fleet batch CLI, scheduled workflows, policy templates, compliance checks & audit exports on the shared CLI/API core (PRO-11)",
     proStatus: "planned",
   },

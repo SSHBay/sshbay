@@ -30,6 +30,10 @@ const DESKTOP_ONLY_COMMANDS: &[&str] = &[
     "check_windows_credman_target", "open_helper_powershell_console",
     "get_openssh_config_sync_status", "preview_openssh_config_sync",
     "apply_openssh_config_sync", "remove_openssh_config_sync",
+    "automation_get_status", "automation_set_config", "automation_list_clients",
+    "automation_start_pairing", "automation_cancel_pairing", "automation_issue_script_token",
+    "automation_update_client", "automation_revoke_client", "automation_delete_client",
+    "automation_list_audit", "automation_clear_audit", "automation_verify_unlock",
 ];
 
 /// Core commands that browser Web Access may invoke.
@@ -109,9 +113,10 @@ mod tests {
     use std::collections::HashSet;
     use std::sync::Arc;
 
-    const DISPATCHER_SOURCES: [(&str, &str); 9] = [
+    const DISPATCHER_SOURCES: [(&str, &str); 10] = [
         ("commands.rs", include_str!("commands.rs")),
         ("commands_assets.rs", include_str!("commands_assets.rs")),
+        ("commands_automation.rs", include_str!("commands_automation.rs")),
         ("commands_b5.rs", include_str!("commands_b5.rs")),
         ("commands_commander.rs", include_str!("commands_commander.rs")),
         ("commands_extra.rs", include_str!("commands_extra.rs")),

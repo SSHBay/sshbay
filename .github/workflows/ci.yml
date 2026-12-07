@@ -69,6 +69,9 @@ jobs:
       - name: Test release version sync & changelog extractor
         shell: pwsh
         run: pwsh -NoProfile -File tests/scripts/Prepare-ReleaseVersion.Tests.ps1
+      - name: Test bundle packaging & signing layout
+        shell: pwsh
+        run: pwsh -NoProfile -File tests/scripts/Verify-BundlePackaging.Tests.ps1
       - name: Source files stay under 500 lines
         shell: pwsh
         run: |

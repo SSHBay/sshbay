@@ -8,6 +8,7 @@ import { DE_B567_STRINGS } from "./i18n-locale-de-b567";
 import { DE_B8910_STRINGS } from "./i18n-locale-de-b8910";
 import { DE_WAVE3_STRINGS } from "./i18n-locale-de-wave3";
 import { DE_WP1B_STRINGS } from "./i18n-locale-de-wp1b";
+import { DE_WP3_STRINGS } from "./i18n-wp3";
 
 export const DE_LOCALE: LocalePack = {
   code: "de",
@@ -262,5 +263,6 @@ export const DE_LOCALE: LocalePack = {
     ...DE_B3B_STRINGS,
     ...DE_B567_STRINGS,
     ...DE_B8910_STRINGS,
+    ...DE_WP3_STRINGS,
   },
 };

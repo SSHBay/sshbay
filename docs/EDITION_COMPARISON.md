@@ -103,7 +103,7 @@ Status values: `Implemented (OS)`, `Planned (OS)`, `Planned (Pro)`, `Planned (OS
 | Signed, opt-in GitHub Releases updater (off by default, zero background phone-home) | Yes | Same (Pro channel) | Implemented (OS) |
 | Encrypted multi-device settings sync (E2EE), shared zero-secret baseline/policy packs | No | Yes | Planned (Pro) |
 | Self-hosted 24/7 headless monitor & team RBAC server + external HTTPS probes | No | Yes | Planned (Pro) |
-| Local CLI (`sshbay-cli`) and opt-in loopback automation API | Single-asset connection, `os_family`/`management_state` status, SSH tunnel control, and machine-readable JSON output atop Unified Assets (disabled by default, `127.0.0.1`-only, authenticated; `OS-14`) | Extends the shared CLI/API core with fleet batch operations, cross-platform posture/advisory queries, scheduled workflows, advanced policy templates, compliance checks, and extended audit exports (`PRO-11`) | Planned (OS & Pro) |
+| Local CLI (`sshbay-cli`) and opt-in local automation engine (`ADR-011`) | Single-asset Unified Asset queries (`os_family`/`management_state`), asset status, read-only health checks, tunnel and operation listing, doctor diagnostics, and JSON output over an opt-in mutually authenticated Windows Named Pipe (disabled by default; `OS-14`) | Extends the shared CLI/Named Pipe engine with fleet status summaries, cross-platform posture and advisory queries/collection, fleet diagnostics, and scoped client audit report exports (`PRO-11`) | Implemented (OS, Unreleased post-`v0.1.4`) / Planned (Pro) |
 
 ### AI assistance and controlled AI-agent integration
 
