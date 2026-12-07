@@ -6,7 +6,7 @@ use std::fs;
 use std::os::windows::ffi::OsStrExt;
 use std::os::windows::fs::MetadataExt;
 use std::path::Path;
-use windows_sys::Win32::Foundation::{LocalFree, ERROR_SUCCESS, INVALID_HANDLE_VALUE};
+use windows_sys::Win32::Foundation::{GetLastError, LocalFree, ERROR_SUCCESS, INVALID_HANDLE_VALUE};
 use windows_sys::Win32::Security::Authorization::{
     ConvertSidToStringSidW, GetNamedSecurityInfoW, SE_FILE_OBJECT,
 };
@@ -322,7 +322,16 @@ pub(crate) fn authenticode_leaf_sha256(path: &Path) -> Result<Option<String>, St
         )
     };
     if status as u32 == TRUST_E_NOSIGNATURE {
-        return Ok(None);
+        let last_err = unsafe { GetLastError() };
+        if last_err == TRUST_E_NOSIGNATURE {
+            return Ok(None);
+        }
+        return Err(format!(
+            "Authenticode verification failed for {} (status 0x{:08X}, last_error 0x{:08X}).",
+            path.display(),
+            status as u32,
+            last_err
+        ));
     }
     if status != 0 {
         return Err(format!(
@@ -353,4 +362,86 @@ pub(crate) fn authenticode_leaf_sha256(path: &Path) -> Result<Option<String>, St
     }
     let der = unsafe { std::slice::from_raw_parts(der_ptr, der_len) };
     Ok(Some(hex::encode(Sha256::digest(der))))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::authenticode_leaf_sha256;
+    use std::fs;
+    use std::path::PathBuf;
+
+    fn unique_temp_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "sshbay-wintrust-{tag}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        fs::create_dir_all(&dir).expect("create temp dir");
+        dir
+    }
+
+    fn inject_malformed_security_directory(pe_bytes: &mut Vec<u8>) {
+        assert!(pe_bytes.len() > 0x40, "PE too small");
+        let e_lfanew = u32::from_le_bytes(pe_bytes[0x3C..0x40].try_into().unwrap()) as usize;
+        assert_eq!(&pe_bytes[e_lfanew..e_lfanew + 4], b"PE\0\0");
+        let opt_off = e_lfanew + 24;
+        let magic = u16::from_le_bytes(pe_bytes[opt_off..opt_off + 2].try_into().unwrap());
+        let data_dir_off = match magic {
+            0x010B => opt_off + 96,
+            0x020B => opt_off + 112,
+            other => panic!("unexpected PE optional header magic 0x{other:04X}"),
+        };
+        let sec_dir_off = data_dir_off + 4 * 8;
+        while !pe_bytes.len().is_multiple_of(8) {
+            pe_bytes.push(0);
+        }
+        let cert_off = pe_bytes.len() as u32;
+        let cert_len = 32u32;
+        // WIN_CERTIFICATE header (dwLength=32, wRevision=0x0200, wCertificateType=PKCS_SIGNED_DATA)
+        // followed by invalid DER garbage.
+        pe_bytes.extend_from_slice(&cert_len.to_le_bytes());
+        pe_bytes.extend_from_slice(&0x0200u16.to_le_bytes());
+        pe_bytes.extend_from_slice(&0x0002u16.to_le_bytes());
+        pe_bytes.extend_from_slice(&[0xAA; 24]);
+        pe_bytes[sec_dir_off..sec_dir_off + 4].copy_from_slice(&cert_off.to_le_bytes());
+        pe_bytes[sec_dir_off + 4..sec_dir_off + 8].copy_from_slice(&cert_len.to_le_bytes());
+    }
+
+    #[test]
+    fn unsigned_pe_returns_none_while_missing_non_pe_and_malformed_signature_fail_closed() {
+        let exe = std::env::current_exe().expect("current_exe");
+        assert_eq!(
+            authenticode_leaf_sha256(&exe).expect("unsigned test PE should verify as Ok(None)"),
+            None
+        );
+
+        let dir = unique_temp_dir("fail-closed");
+
+        let missing = dir.join("does-not-exist.exe");
+        assert!(
+            authenticode_leaf_sha256(&missing).is_err(),
+            "missing path must fail closed rather than Ok(None)"
+        );
+
+        let non_pe = dir.join("not-a-pe.exe");
+        fs::write(&non_pe, b"not a valid PE binary").expect("write non-PE");
+        assert!(
+            authenticode_leaf_sha256(&non_pe).is_err(),
+            "non-PE file must fail closed rather than Ok(None)"
+        );
+
+        let mut tampered_bytes = fs::read(&exe).expect("read current_exe");
+        inject_malformed_security_directory(&mut tampered_bytes);
+        let tampered_pe = dir.join("malformed-sig.exe");
+        fs::write(&tampered_pe, &tampered_bytes).expect("write malformed-sig PE");
+        assert!(
+            authenticode_leaf_sha256(&tampered_pe).is_err(),
+            "PE with malformed embedded security directory must fail closed rather than Ok(None)"
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
 }
