@@ -4,10 +4,19 @@ version = "0.1.4"
 description = "SSHBay - calm native desktop workspace for managing Linux servers over OpenSSH"
 license = "Apache-2.0"
 edition = "2021"
+default-run = "sshbay"
 
 [lib]
 name = "sshbay_lib"
 crate-type = ["rlib"]
+
+[[bin]]
+name = "sshbay"
+path = "src/main.rs"
+
+[[bin]]
+name = "sshbay-cli"
+path = "src/bin/sshbay_cli.rs"
 
 [features]
 default = ["custom-protocol"]
@@ -29,7 +38,9 @@ rusqlite = { version = "0.43", features = ["bundled"] }
 uuid = { version = "1", features = ["v4"] }
 chrono = { version = "0.4", default-features = false, features = ["clock", "serde"] }
 sha2 = "0.10"
+hmac = "0.12"
 subtle = "2"
+zeroize = { version = "1", features = ["derive"] }
 rand = "0.9"
 hex = "0.4"
 base64 = "0.22"
@@ -48,11 +59,15 @@ windows-sys = { version = "0.59", features = [
     "Win32_Security",
     "Win32_Security_Authorization",
     "Win32_Security_Credentials",
+    "Win32_Security_Cryptography",
     "Win32_Storage_FileSystem",
+    "Win32_System_Console",
     "Win32_System_JobObjects",
     "Win32_System_LibraryLoader",
+    "Win32_System_Pipes",
     "Win32_System_RemoteDesktop",
     "Win32_System_Threading",
+    "Win32_System_Memory",
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }

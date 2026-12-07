@@ -6,6 +6,7 @@ import { EN_B8910_STRINGS } from "./i18n-en-b8910";
 import { EN_WAVE2_STRINGS } from "./i18n-en-wave2";
 import { EN_WAVE3_STRINGS } from "./i18n-en-wave3";
 import { EN_WP1B_STRINGS } from "./i18n-en-wp1b";
+import { EN_WP3_STRINGS } from "./i18n-wp3";
 
 export interface LocalePack {
   code: string;
@@ -165,4 +166,5 @@ export const EN_STRINGS: Record<string, string> = {
   ...EN_B3B_STRINGS,
   ...EN_B567_STRINGS,
   ...EN_B8910_STRINGS,
+  ...EN_WP3_STRINGS,
 };

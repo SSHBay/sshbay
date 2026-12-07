@@ -36,6 +36,12 @@ pub async fn dispatch_command_with_origin(
             "SSHBay is in database recovery mode. Exit and restart SSHBay to continue.",
         ));
     }
+    if origin == crate::extensions::CallerOrigin::Automation {
+        return Err(AppError::forbidden(
+            "desktopOnlyCommand",
+            "Desktop UI commands are blocked for automation clients.",
+        ));
+    }
     if origin == crate::extensions::CallerOrigin::WebAccess
         && !crate::web_command_policy::web_access_allowed(cmd, &state.extensions)
     {
@@ -66,6 +72,9 @@ pub async fn dispatch_command_with_origin(
         return res;
     }
     if let Some(res) = crate::commands_b5::dispatch_b5(state.clone(), cmd, args.clone()).await {
+        return res;
+    }
+    if let Some(res) = crate::commands_automation::dispatch_automation(state.clone(), cmd, args.clone()).await {
         return res;
     }
     match cmd {

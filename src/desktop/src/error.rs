@@ -23,7 +23,7 @@ impl AppError {
         Self {
             code: code.into(),
             message: message.into(),
-            status,
+            status: if status == 0 { 400 } else { status },
         }
     }
 

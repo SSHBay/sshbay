@@ -156,6 +156,7 @@ pwsh -NoProfile -File tests/scripts/Install-SSHBay.Tests.ps1
 pwsh -NoProfile -File tests/scripts/Install-UbuntuProductionActions.Tests.ps1
 pwsh -NoProfile -File tests/scripts/Sign-WindowsArtifact.Tests.ps1
 pwsh -NoProfile -File tests/scripts/Prepare-ReleaseVersion.Tests.ps1
+pwsh -NoProfile -File tests/scripts/Verify-BundlePackaging.Tests.ps1
 npm --prefix src/ui test                     # Playwright + axe-core (WCAG 2.2 AA)
 ./scripts/Check-ReleaseGates.ps1 -Release   # <500 lines/file, URL, hygiene & license audit
 node scripts/Capture-DocsScreenshots.mjs    # Refresh docs/assets/*.png

@@ -33,7 +33,10 @@ pub fn prepare_data_dir() -> AppResult<PathBuf> {
             }
         }
     }
-    for name in ["control.sqlite3", "control.sqlite3-wal", "control.sqlite3-shm", "web-server.json"] {
+    for name in [
+        "control.sqlite3", "control.sqlite3-wal", "control.sqlite3-shm", "web-server.json",
+        "automation-config.json", "automation-clients.json", "automation-audit.json",
+    ] {
         ensure_private_file(&path.join(name))?;
     }
     Ok(path)
@@ -48,7 +51,10 @@ fn prepare_isolated_data_dir(path: &Path) -> AppResult<PathBuf> {
         ));
     }
     ensure_private_dir(path)?;
-    for name in ["control.sqlite3", "control.sqlite3-wal", "control.sqlite3-shm", "web-server.json"] {
+    for name in [
+        "control.sqlite3", "control.sqlite3-wal", "control.sqlite3-shm", "web-server.json",
+        "automation-config.json", "automation-clients.json", "automation-audit.json",
+    ] {
         ensure_private_file(&path.join(name))?;
     }
     Ok(path.to_path_buf())
@@ -186,6 +192,53 @@ pub fn is_reparse_point_meta(meta: &fs::Metadata) -> bool {
     is_reparse_point(meta)
 }
 
+/// Returns the current Windows user SID string (e.g. `S-1-5-21-...`) or POSIX UID string.
+pub fn current_user_sid_string() -> AppResult<String> {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Foundation::{CloseHandle, LocalFree, HANDLE};
+        use windows_sys::Win32::Security::Authorization::ConvertSidToStringSidW;
+        use windows_sys::Win32::Security::{GetTokenInformation, TokenUser, TOKEN_QUERY, TOKEN_USER};
+        use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+
+        unsafe {
+            let mut token: HANDLE = std::ptr::null_mut();
+            if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 {
+                return Err(AppError::forbidden("aclError", "Could not query current Windows user token."));
+            }
+            let mut needed: u32 = 0;
+            GetTokenInformation(token, TokenUser, std::ptr::null_mut(), 0, &mut needed);
+            if (needed as usize) < std::mem::size_of::<TOKEN_USER>() {
+                CloseHandle(token);
+                return Err(AppError::forbidden("aclError", "Could not read current Windows user SID."));
+            }
+            let words = (needed as usize).div_ceil(std::mem::size_of::<usize>());
+            let mut buf = vec![0usize; words];
+            let ok = GetTokenInformation(token, TokenUser, buf.as_mut_ptr().cast(), needed, &mut needed);
+            CloseHandle(token);
+            if ok == 0 || (needed as usize) < std::mem::size_of::<TOKEN_USER>() {
+                return Err(AppError::forbidden("aclError", "Could not read current Windows user SID."));
+            }
+            let sid = (*(buf.as_ptr() as *const TOKEN_USER)).User.Sid;
+            let mut sid_ptr: *mut u16 = std::ptr::null_mut();
+            if ConvertSidToStringSidW(sid, &mut sid_ptr) == 0 || sid_ptr.is_null() {
+                return Err(AppError::forbidden("aclError", "Could not format current Windows user SID."));
+            }
+            let mut len = 0usize;
+            while *sid_ptr.add(len) != 0 {
+                len += 1;
+            }
+            let text = String::from_utf16_lossy(std::slice::from_raw_parts(sid_ptr, len));
+            LocalFree(sid_ptr.cast());
+            Ok(text)
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        Ok(std::env::var("USER").unwrap_or_else(|_| "local-user".into()))
+    }
+}
+
 #[cfg(windows)]
 fn is_reparse_point(meta: &fs::Metadata) -> bool {
     use std::os::windows::fs::MetadataExt;
@@ -222,16 +275,15 @@ fn apply_windows_private_acl(path: &Path, is_dir: bool) -> AppResult<()> {
         }
         let mut needed: u32 = 0;
         GetTokenInformation(token, TokenUser, std::ptr::null_mut(), 0, &mut needed);
-        let mut buf = vec![0u8; needed as usize];
-        let ok = GetTokenInformation(
-            token,
-            TokenUser,
-            buf.as_mut_ptr().cast(),
-            needed,
-            &mut needed,
-        );
+        if (needed as usize) < std::mem::size_of::<TOKEN_USER>() {
+            CloseHandle(token);
+            return Err(AppError::forbidden("aclError", "Could not read current Windows user SID."));
+        }
+        let words = (needed as usize).div_ceil(std::mem::size_of::<usize>());
+        let mut buf = vec![0usize; words];
+        let ok = GetTokenInformation(token, TokenUser, buf.as_mut_ptr().cast(), needed, &mut needed);
         CloseHandle(token);
-        if ok == 0 {
+        if ok == 0 || (needed as usize) < std::mem::size_of::<TOKEN_USER>() {
             return Err(AppError::forbidden("aclError", "Could not read current Windows user SID."));
         }
         let token_user = &*(buf.as_ptr() as *const TOKEN_USER);

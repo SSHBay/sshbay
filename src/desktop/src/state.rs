@@ -1,6 +1,7 @@
 use crate::acl::prepare_data_dir;
 use crate::actions::ActionManager;
 use crate::asset_store::AssetStore;
+use crate::automation_service::AutomationManager;
 use crate::commander_transfer::TransferManager;
 use crate::error::AppResult;
 use crate::extensions::{ExtensionContext, ExtensionRegistry, SshbayExtension};
@@ -39,6 +40,7 @@ pub struct AppState {
     pub transfers: Arc<TransferManager>,
     pub log_streams: Arc<LogStreamManager>,
     pub web_access: Arc<WebAccessManager>,
+    pub automation: Arc<AutomationManager>,
     pub windows: Arc<WindowManager>,
     pub app_handle: OnceLock<tauri::AppHandle>,
     pub updater_registered: AtomicBool,
@@ -163,6 +165,7 @@ impl AppState {
             asset_loader,
             events_tx.clone(),
         ));
+        let automation = Arc::new(AutomationManager::new(data_dir.clone(), events_tx.clone())?);
         let windows = Arc::new(WindowManager::new(events_tx.clone()));
         Ok(Arc::new(Self {
             data_dir,
@@ -181,6 +184,7 @@ impl AppState {
             transfers,
             log_streams,
             web_access,
+            automation,
             windows,
             app_handle: OnceLock::new(),
             updater_registered: AtomicBool::new(false),
@@ -216,6 +220,7 @@ impl AppState {
     }
 
     pub async fn shutdown_for_recovery(&self) {
+        self.automation.shutdown_async(Some(self)).await;
         self.web_access.stop_and_wait(std::time::Duration::from_secs(3)).await;
         self.teardown_epoch.fetch_add(1, Ordering::SeqCst);
         self.terminals.close_all();

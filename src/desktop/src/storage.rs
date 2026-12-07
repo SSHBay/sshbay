@@ -286,6 +286,26 @@ impl Store {
         self.list_all_operations(Some(server_id), 64)
     }
 
+    pub fn get_operation(&self, operation_id: &str) -> AppResult<Option<(String, String)>> {
+        let conn = self.conn()?;
+        Ok(conn
+            .query_row("SELECT server_id, payload FROM operations WHERE id = ?1", params![operation_id], |r| Ok((r.get(0)?, r.get(1)?)))
+            .optional()?)
+    }
+
+    pub fn list_operations_for_servers(&self, server_ids: &[String], limit: usize) -> AppResult<Vec<String>> {
+        if server_ids.is_empty() { return Ok(Vec::new()); }
+        let conn = self.conn()?;
+        let cap = (limit.clamp(1, 2000)) as i64;
+        let ph = (1..=server_ids.len()).map(|i| format!("?{i}")).collect::<Vec<_>>().join(",");
+        let sql = format!("SELECT payload FROM operations WHERE server_id IN ({ph}) ORDER BY updated_at DESC LIMIT ?{}", server_ids.len() + 1);
+        let mut p: Vec<rusqlite::types::Value> = server_ids.iter().cloned().map(rusqlite::types::Value::Text).collect();
+        p.push(rusqlite::types::Value::Integer(cap));
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt.query_map(rusqlite::params_from_iter(p), |r| r.get::<_, String>(0))?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
+    }
+
     pub fn list_all_operations(&self, server_id: Option<&str>, limit: usize) -> AppResult<Vec<String>> {
         let conn = self.conn()?;
         let cap = (limit.clamp(1, 2000)) as i64;

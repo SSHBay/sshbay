@@ -10,10 +10,26 @@ pub mod asset_query;
 pub mod asset_store;
 pub mod asset_sync;
 pub mod asset_target_bind;
+pub mod automation_core_ops;
+pub mod automation_credman;
+pub mod automation_crypto;
+pub mod automation_dpapi;
+pub mod automation_pipe;
+pub mod automation_pipe_client;
+mod automation_pipe_pair;
+pub mod automation_pipe_win;
+pub mod automation_policy;
+pub mod automation_service;
+pub mod automation_store;
+mod automation_store_pair;
+pub mod automation_types;
 pub mod backup;
 pub mod backup_import;
 mod backup_server_import;
 pub mod checks;
+pub mod cli_doctor;
+pub mod cli_output;
+pub mod cli_parse;
 pub mod collector_fence;
 pub mod collector_scripts;
 pub mod collectors;
@@ -28,6 +44,7 @@ pub mod commander_types;
 pub mod commander_wsl;
 pub mod commands;
 pub mod commands_assets;
+pub mod commands_automation;
 pub mod commands_b5;
 pub mod commands_commander;
 pub mod commands_extra;
@@ -284,7 +301,22 @@ pub fn run_with_context(
                 }
             });
 
-            app.manage(power::PowerWatcher::start(app_state.clone()));
+            let (watcher, watcher_ready_rx) = power::PowerWatcher::start(app_state.clone());
+            app.manage(watcher);
+            let state_auto = app_state.clone();
+            tauri::async_runtime::spawn(async move {
+                // Wait until WTSRegisterSessionNotification finishes before probing desktop unlock.
+                let watcher_ok = tokio::task::spawn_blocking(move || {
+                    watcher_ready_rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap_or(false)
+                })
+                .await
+                .unwrap_or(false);
+                let epoch_before = state_auto.automation.lifecycle_epoch();
+                let unlocked = watcher_ok && power::is_workstation_unlocked();
+                state_auto
+                    .automation
+                    .mark_ready_if_epoch(state_auto.clone(), unlocked, epoch_before);
+            });
             app.manage(app_state);
             Ok(())
         })
@@ -306,6 +338,7 @@ pub fn run_with_context(
                         state.windows.close_all(app);
                     }
                     window.state::<power::PowerWatcher>().stop();
+                    state.automation.shutdown(Some(&state));
                     state.teardown_all_sessions("app-exit");
                     state.web_access.stop();
                 } else if let Some(info) = state.windows.on_window_destroyed(window.label()) {
